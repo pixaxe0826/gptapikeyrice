@@ -1,0 +1,48 @@
+name: Publish verified native release
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+        description: Successful native build run ID
+      commit:
+        required: true
+        description: Exact tested source commit
+      version:
+        required: true
+        default: v0.1.0
+        description: Release version
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify upstream run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.run_id }}
+          BUILD_COMMIT: ${{ inputs.commit }}
+        run: |
+          python3 - <<'PY'
+          import json,os,re,subprocess
+          run=os.environ['BUILD_RUN'];commit=os.environ['BUILD_COMMIT']
+          assert run.isdigit() and re.fullmatch('[0-9a-f]{40}',commit)
+          info=json.loads(subprocess.check_output(['gh','run','view',run,'--json','conclusion,headSha,workflowName']))
+          assert info['conclusion']=='success' and info['headSha']==commit and info['workflowName']=='Native release builds',info
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: artifacts
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.run_id }}
+          BUILD_COMMIT: ${{ inputs.commit }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: python3 scripts/publish_release.py
