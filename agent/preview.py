@@ -1,5 +1,6 @@
 """Separate loopback origins for generated project previews."""
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from http_runtime import LocalHTTPServer as ThreadingHTTPServer
 from http.cookies import SimpleCookie
 import http.client
 import mimetypes

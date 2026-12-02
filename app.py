@@ -28,6 +28,7 @@ from agent.processes import WindowsJob
 from types import SimpleNamespace
 from runtime_paths import resource_root,default_data_dir
 from server_auth import ServerAuth
+from http_runtime import LocalHTTPServer
 
 MODEL = DEFAULT_MODEL
 ROOT = resource_root()
@@ -149,7 +150,7 @@ def validate_messages(value: object) -> list[dict]:
     return messages
 
 
-class ChatServer(ThreadingHTTPServer):
+class ChatServer(LocalHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 

@@ -1,6 +1,7 @@
 """Optional remote preview origin. Never serve generated HTML at the app origin."""
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from http_runtime import LocalHTTPServer as ThreadingHTTPServer
 import http.client
 import threading
 from urllib.parse import urlsplit

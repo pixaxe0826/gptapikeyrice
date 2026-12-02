@@ -62,9 +62,11 @@ class NetworkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=os.environ.get('GPT_TEST_TMP')) as tmp:
             base=Path(tmp);store=RunStore(base/'data');projects=Workspaces(store,base/'data',base/'app');files=Files(store,projects)
             project=projects.create('dev server');pid=project['id'];processes=Processes(store,files);previews=Previews(files,processes);browser=Browser(store,previews,projects)
-            script='''import faulthandler
-faulthandler.dump_traceback_later(5,repeat=True)
-from http.server import BaseHTTPRequestHandler,HTTPServer
+            script='''from http.server import BaseHTTPRequestHandler,HTTPServer
+from socketserver import TCPServer
+class Server(HTTPServer):
+ def server_bind(self):
+  TCPServer.server_bind(self);self.server_name='127.0.0.1';self.server_port=self.server_address[1]
 class H(BaseHTTPRequestHandler):
  def log_message(self,*a): pass
  def do_GET(self):
@@ -72,12 +74,12 @@ class H(BaseHTTPRequestHandler):
   self.send_response(200);self.send_header('Content-Type','text/html' if self.path=='/index.html' else 'text/javascript');self.end_headers();self.wfile.write(body)
  def do_POST(self):
   body=self.rfile.read(int(self.headers.get('Content-Length',0)));self.send_response(200);self.end_headers();self.wfile.write(body)
-s=HTTPServer(('127.0.0.1',0),H);print(s.server_port,flush=True);s.serve_forever()
+s=Server(('127.0.0.1',0),H);print(s.server_port,flush=True);s.serve_forever()
 '''
             files.write(pid,'server.py',script)
             command=processes.start(pid,'dev',[sys.executable,'-u','server.py'],background=True,timeout_seconds=60)
             try:
-                end=time.monotonic()+15
+                end=time.monotonic()+5
                 while not command['stdout'].strip() and command['status'] in ('running','prepared') and time.monotonic()<end:command=processes.poll(command['id'],1)
                 self.assertTrue(command['stdout'].strip(),{'status':command['status'],'stderr':command['stderr']})
                 port=int(command['stdout'].strip());preview=previews.open(pid,'index.html',command['id'],port)

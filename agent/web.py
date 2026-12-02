@@ -2,7 +2,8 @@
 import base64
 import gzip
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from http_runtime import LocalHTTPServer as ThreadingHTTPServer
 from html.parser import HTMLParser
 import ipaddress
 import select
