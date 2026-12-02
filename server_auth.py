@@ -18,20 +18,31 @@ class ServerAuth:
     def set_password(self,password):
         if not isinstance(password,str) or not 12<=len(password)<=1024:raise APIError('로그인 비밀번호는 12자 이상이어야 합니다.')
         salt=secrets.token_bytes(32);iterations=600000
-        private_write(self.path,json.dumps(dict(version=1,salt=base64.b64encode(salt).decode(),
-            iterations=iterations,hash=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,iterations).hex())).encode())
-        with self.lock:self.sessions.clear()
+        with self.lock:
+            private_write(self.path,json.dumps(dict(version=1,salt=base64.b64encode(salt).decode(),
+                iterations=iterations,hash=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,iterations).hex())).encode())
+            self.sessions.clear();self.failures.clear()
+    def _verify(self,password):
+        if not isinstance(password,str) or len(password)>1024:raise APIError('비밀번호를 확인하세요.',401)
+        now=time.monotonic();self.failures=[t for t in self.failures if now-t<60]
+        if len(self.failures)>=10:raise APIError('잠시 후 다시 시도하세요.',429)
+        raw=self.path.read_bytes();config=json.loads(raw)
+        digest=hashlib.pbkdf2_hmac('sha256',password.encode(),base64.b64decode(config['salt']),config['iterations']).hex()
+        if not hmac.compare_digest(digest,config['hash']):
+            self.failures.append(now);raise APIError('비밀번호가 맞지 않습니다.',401)
+        return hashlib.sha256(raw).hexdigest()
+    def change_password(self,current,password,confirmation):
+        if not self.required:raise APIError('서버 로그인 모드에서만 비밀번호를 변경할 수 있습니다.')
+        if not isinstance(password,str) or not 12<=len(password)<=1024:raise APIError('새 비밀번호는 12자 이상이어야 합니다.')
+        if password!=confirmation:raise APIError('새 비밀번호가 일치하지 않습니다.')
+        with self.lock:
+            self._verify(current)
+            self.set_password(password)
     def login(self,password):
         if not self.required:raise APIError('로컬 모드에서는 로그인이 필요하지 않습니다.')
-        if not isinstance(password,str) or len(password)>1024:raise APIError('비밀번호를 확인하세요.',401)
         with self.lock:
-            now=time.monotonic();self.failures=[t for t in self.failures if now-t<60]
-            if len(self.failures)>=10:raise APIError('잠시 후 다시 로그인하세요.',429)
-            config=json.loads(self.path.read_text(encoding='utf-8'))
-            digest=hashlib.pbkdf2_hmac('sha256',password.encode(),base64.b64decode(config['salt']),config['iterations']).hex()
-            if not hmac.compare_digest(digest,config['hash']):
-                self.failures.append(now);raise APIError('비밀번호가 맞지 않습니다.',401)
-            token=secrets.token_urlsafe(32);self.sessions[token]=time.time()+7*86400
+            stamp=self._verify(password)
+            token=secrets.token_urlsafe(32);self.sessions[token]=(time.time()+7*86400,stamp)
             if len(self.sessions)>128:self.sessions.pop(next(iter(self.sessions)))
             return token
     def authorized(self,cookie):
@@ -40,8 +51,11 @@ class ServerAuth:
             parsed=SimpleCookie();parsed.load(cookie or '');token=parsed['gpt_local_session'].value
         except (CookieError,KeyError):return False
         with self.lock:
-            expires=self.sessions.get(token,0)
-            if expires<time.time():self.sessions.pop(token,None);return False
+            session=self.sessions.get(token)
+            if not session:return False
+            try:current=hashlib.sha256(self.path.read_bytes()).hexdigest()
+            except OSError:return False
+            if session[0]<time.time() or not hmac.compare_digest(session[1],current):self.sessions.pop(token,None);return False
             return True
     def logout(self,cookie):
         try:

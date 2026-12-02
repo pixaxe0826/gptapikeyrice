@@ -1,4 +1,8 @@
 "use strict";
+if(new URLSearchParams(location.search).get('changed')==='1'){
+  const notice=document.createElement('p');notice.setAttribute('role','status');notice.textContent='비밀번호가 변경되었습니다. 다시 로그인하세요.';
+  document.getElementById('login').prepend(notice);
+}
 document.getElementById('login').onsubmit=async event=>{
   event.preventDefault();const error=document.getElementById('error');error.textContent='';
   const input=document.getElementById('password'),password=input.value;input.value='';

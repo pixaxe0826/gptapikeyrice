@@ -96,6 +96,45 @@ class HostingTests(unittest.TestCase):
                        {'host':'127.0.0.1','public_origin':'https://example.test'}):
             with self.assertRaises(APIError):app.ChatServer(0,self.root/'other',**kwargs)
 
+    def login(self,password='Disposable-test-password-1026'):
+        status,body,headers=self.call('/api/auth/login',{'password':password})
+        self.assertEqual(status,200,body)
+        self.cookie=headers['Set-Cookie'].split(';')[0]
+        return self.cookie
+
+    def test_password_change_revokes_all_sessions_and_preserves_user_data(self):
+        first=self.login();second=self.login()
+        key=self.server.store.path;key.parent.mkdir(parents=True,exist_ok=True);key.write_bytes(b'OPAQUE_EXISTING_KEY')
+        chat=self.root/'chats/keep.md';chat.parent.mkdir(exist_ok=True);chat.write_text('Existing conversation',encoding='utf-8')
+        self.server.settings.save({'model':'gpt-6.1-sol','max_output_tokens':8192})
+        paths=[key,chat,self.root/'settings.json'];before={p:p.read_bytes() for p in paths}
+        body={'current_password':'Disposable-test-password-1026','new_password':'New-disposable-password-2026','confirmation':'New-disposable-password-2026'}
+        status,result,headers=self.call('/api/auth/password',body)
+        self.assertEqual(status,200,result);self.assertIn('Max-Age=0',headers['Set-Cookie'])
+        self.assertNotIn(b'New-disposable',result)
+        for cookie in (first,second):
+            self.cookie=cookie;self.assertEqual(self.call('/api/runtime')[0],401)
+        self.assertEqual(before,{p:p.read_bytes() for p in paths})
+        self.assertEqual(self.call('/api/auth/login',{'password':'Disposable-test-password-1026'})[0],401)
+        self.login(body['new_password']);self.assertEqual(self.call('/api/runtime')[0],200)
+
+    def test_password_change_requires_auth_current_password_confirmation_and_origin(self):
+        body={'current_password':'Disposable-test-password-1026','new_password':'New-disposable-password-2026','confirmation':'New-disposable-password-2026'}
+        original=(self.root/'auth.json').read_bytes()
+        self.assertEqual(self.call('/api/auth/password',body)[0],401)
+        self.login()
+        self.assertEqual(self.call('/api/auth/password',body,Origin='https://evil.test')[0],403)
+        for changes,expected in (({'current_password':'wrong'},401),({'confirmation':'different'},400),({'new_password':'short','confirmation':'short'},400)):
+            status,result,_=self.call('/api/auth/password',{**body,**changes});self.assertEqual(status,expected,result)
+            self.assertEqual((self.root/'auth.json').read_bytes(),original)
+            self.assertEqual(self.call('/api/runtime')[0],200)
+
+    def test_cli_password_reset_also_revokes_running_server_sessions(self):
+        self.login()
+        ServerAuth(self.root).set_password('External-disposable-reset-2026')
+        self.assertEqual(self.call('/api/runtime')[0],401)
+        self.login('External-disposable-reset-2026');self.assertEqual(self.call('/api/runtime')[0],200)
+
     def test_remote_preview_gateway_uses_separate_origin_and_no_app_routes(self):
         from preview_gateway import PreviewGateway
         gateway=PreviewGateway(self.server.agent.router.previews,'127.0.0.1',0,'http://127.0.0.1:1')

@@ -374,6 +374,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Set-Cookie','gpt_local_session='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800'+('; Secure' if self.server.public_origin.startswith('https:') else ''))
                 self.end_headers();self.wfile.write(b'{"ok":true}');return
             if not self.server.auth.authorized(self.headers.get('Cookie')):raise AppError('로그인이 필요합니다.',401)
+            if path=='/api/auth/password':
+                if int(self.headers.get('Content-Length','0'))>16384:raise AppError('요청이 너무 큽니다.',413)
+                body=self.read_json()
+                self.server.auth.change_password(body.get('current_password'),body.get('new_password'),body.get('confirmation'))
+                payload=b'{"ok":true}'
+                self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(payload)))
+                self.send_header('Set-Cookie','gpt_local_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+('; Secure' if self.server.public_origin.startswith('https:') else ''))
+                self.end_headers();self.wfile.write(payload);return
             if path=='/api/auth/logout':
                 self.read_json()
                 self.server.auth.logout(self.headers.get('Cookie'));self.send_response(200);self.send_header('Set-Cookie','gpt_local_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');self.send_header('Content-Length','0');self.end_headers();return

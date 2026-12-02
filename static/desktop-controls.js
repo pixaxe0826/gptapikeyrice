@@ -4,6 +4,24 @@
     const response=await fetch('/api/runtime');if(!response.ok)return;
     const runtime=await response.json(),form=document.getElementById('key-form');
     if(runtime.login_required){
+      const change=document.createElement('button');change.id='change-password';change.type='button';change.textContent='비밀번호 변경';
+      const dialog=document.getElementById('password-dialog'),passwordForm=document.getElementById('password-change-form'),error=document.getElementById('password-error');
+      change.onclick=()=>{passwordForm.reset();error.hidden=true;dialog.showModal();};form.append(change);
+      document.getElementById('close-password').onclick=()=>dialog.close();
+      dialog.addEventListener('close',()=>passwordForm.reset());
+      passwordForm.onsubmit=async event=>{
+        event.preventDefault();error.hidden=true;
+        const current=document.getElementById('current-password'),next=document.getElementById('new-password'),repeat=document.getElementById('confirm-password');
+        if(next.value!==repeat.value){error.textContent='새 비밀번호가 일치하지 않습니다.';error.hidden=false;repeat.focus();return;}
+        const submit=document.getElementById('save-password');submit.disabled=true;
+        try{
+          const response=await fetch('/api/auth/password',{method:'POST',headers:{'X-GPT-Request':'1','Content-Type':'application/json'},body:JSON.stringify({current_password:current.value,new_password:next.value,confirmation:repeat.value})});
+          const result=await response.json();
+          if(!response.ok){if(result.login_required){passwordForm.reset();location.replace('/login');return;}throw Error(result.error||'비밀번호를 변경하지 못했습니다.');}
+          passwordForm.reset();location.replace('/login?changed=1');
+        }catch(exc){current.value='';error.textContent=exc.message;error.hidden=false;}
+        finally{submit.disabled=false;}
+      };
       const button=document.createElement('button');button.type='button';button.textContent='로그아웃';
       button.onclick=async()=>{await fetch('/api/auth/logout',{method:'POST',headers:{'X-GPT-Request':'1','Content-Type':'application/json'},body:'{}'});location.replace('/login');};form.append(button);
     }
