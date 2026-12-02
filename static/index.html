@@ -89,7 +89,7 @@
       <section class="settings-section">
       <label class="field-label" for="api-key">OpenAI API 키 <span id="saved-label" class="badge"></span></label>
       <div class="key-input-wrap"><input id="api-key" type="password" name="openai-api-key" placeholder="sk-…" autocomplete="off" spellcheck="false" maxlength="512"><button id="reveal-key" type="button" aria-label="입력 중인 키 표시">보기</button></div>
-      <p class="field-hint">Windows 계정에 암호화 저장</p>
+      <p class="field-hint">운영체제 보안 저장소에 보관</p>
       </section><section class="settings-section">
         <div class="field-label"><label for="model-list">계정 모델</label><button id="refresh-models" class="icon-button" type="button" title="키 저장 후 모델 새로고침" aria-label="키 저장 후 모델 새로고침">↻</button></div>
         <input id="model-search" type="search" placeholder="모델 검색" aria-label="모델 검색" autocomplete="off">
@@ -132,7 +132,7 @@
     <details id="admin-settings" class="admin-settings"><summary>관리자 키 <span id="admin-key-status" class="badge">선택</span></summary>
       <form id="admin-key-form" autocomplete="off"><label class="field-label" for="admin-key">사용량·비용 읽기 권한</label><div class="admin-key-row"><input id="admin-key" type="password" placeholder="Admin API key" autocomplete="off" spellcheck="false" maxlength="512" required><button id="save-admin-key" class="primary-button" type="submit">연결</button></div></form>
       <div class="usage-links"><a href="https://platform.openai.com/settings/organization/admin-keys" target="_blank" rel="noopener noreferrer">관리자 키 관리 ↗</a><button id="delete-admin-key" class="text-button" hidden>키 삭제</button></div>
-      <p class="field-hint">Windows 계정에 암호화 저장 · 채팅 키와 별도</p>
+      <p class="field-hint">운영체제 보안 저장소에 보관 · 채팅 키와 별도</p>
     </details>
     <p id="usage-error" class="settings-error" role="alert" hidden></p>
   </dialog>
@@ -149,5 +149,5 @@
   </dialog>
   <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">확인</h2><p id="confirm-text"></p><div><button id="confirm-cancel" class="secondary-button">취소</button><button id="confirm-ok" class="primary-button">삭제</button></div></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
-</body>
+<script src="/static/desktop-controls.js" defer></script></body>
 </html>

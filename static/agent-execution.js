@@ -6,7 +6,7 @@
     const button=document.createElement("button");button.dataset.tab=name;button.textContent=label;$("agent-tabs").append(button);
     const section=document.createElement("section");section.id="agent-"+name;section.className="agent-section";section.hidden=true;section.innerHTML=html;workspace.panel.append(section);
   }
-  tab("commands","실행",`<div id="agent-approvals"></div><form id="agent-command-form" class="agent-command-form"><input id="agent-command-input" placeholder="PowerShell 명령" aria-label="실행할 명령"><button type="submit">실행</button></form><div id="agent-command-list"></div><div class="agent-actions"><button id="agent-stop-command">선택 명령 중단</button><button id="agent-command-log">전체 로그</button></div><pre id="agent-command-output" class="agent-log"></pre><details><summary>도구 실행 기록</summary><div id="agent-tool-events"></div></details>`);
+  tab("commands","실행",`<div id="agent-approvals"></div><form id="agent-command-form" class="agent-command-form"><input id="agent-command-input" placeholder="셸 명령" aria-label="실행할 명령"><button type="submit">실행</button></form><div id="agent-command-list"></div><div class="agent-actions"><button id="agent-stop-command">선택 명령 중단</button><button id="agent-command-log">전체 로그</button></div><pre id="agent-command-output" class="agent-log"></pre><details><summary>도구 실행 기록</summary><div id="agent-tool-events"></div></details>`);
   tab("git","Git",`<div class="agent-actions"><button data-git="git_status">상태</button><button data-git="git_diff">변경</button><button data-git="git_log">기록</button><button data-git="git_init">초기화</button></div><div class="agent-git-fields"><input id="agent-git-remote" value="origin" aria-label="Git remote"><input id="agent-git-branch" value="main" aria-label="Git branch"></div><div class="agent-actions"><button data-git="git_fetch">fetch</button><button data-git="git_pull">pull</button><button data-git="git_push">push</button></div><form id="agent-git-clone"><input id="agent-git-url" placeholder="저장소 URL" aria-label="clone 저장소 주소"><button type="submit">clone</button></form><form id="agent-git-commit"><input id="agent-git-message" placeholder="커밋 메시지" required><textarea id="agent-git-paths" rows="2" placeholder="커밋할 파일 경로, 줄마다 하나" required></textarea><button type="submit">commit</button></form><pre id="agent-git-output" class="agent-log"></pre>`);
   const settingsButton=document.createElement("button");settingsButton.className="icon-button";settingsButton.id="agent-project-settings";settingsButton.title="프로젝트 설정";settingsButton.textContent="⚙";$("agent-refresh").before(settingsButton);
   const dialog=document.createElement("dialog");dialog.className="agent-project-dialog";dialog.id="agent-policy-dialog";
@@ -46,7 +46,8 @@
   $("agent-command-form").onsubmit=event=>{event.preventDefault();workspace.action(async()=>{
     if(!workspace.projectId)throw new Error("프로젝트를 먼저 연결하세요.");
     const command=$("agent-command-input").value.trim();if(!command)return;
-    const result=await agent.api("/api/commands/start",{project_id:workspace.projectId,argv:["powershell.exe","-NoProfile","-NonInteractive","-Command",command],cwd:".",timeout_seconds:120,background:false});
+    const prefix=agent.runtime?.shell_prefix||["powershell.exe","-NoProfile","-NonInteractive","-Command"];
+    const result=await agent.api("/api/commands/start",{project_id:workspace.projectId,argv:[...prefix,command],cwd:".",timeout_seconds:120,background:false});
     selectedCommand=result.id;draw(result);await commands();
   });};
   $("agent-stop-command").onclick=()=>workspace.action(async()=>{if(selectedCommand){await agent.api("/api/commands/stop",{command_id:selectedCommand});await commands();}});

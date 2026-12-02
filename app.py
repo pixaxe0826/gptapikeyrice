@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 import os
+import sys
 from pathlib import Path
 import socket
 import sqlite3
@@ -25,9 +26,11 @@ from agent import api as agent_api
 from agent.tools import ToolRouter
 from agent.processes import WindowsJob
 from types import SimpleNamespace
+from runtime_paths import resource_root,default_data_dir
+from server_auth import ServerAuth
 
 MODEL = DEFAULT_MODEL
-ROOT = Path(__file__).resolve().parent
+ROOT = resource_root()
 MAX_BODY = 12_000_000
 MAX_TEXT = 1_000_000
 APP_ID = "openai-local-chat-v1"
@@ -81,12 +84,21 @@ def validate_key(value: object) -> str:
 
 
 class SecretStore:
-    def __init__(self, directory: Path, filename="openai-key.dpapi"):
+    def __init__(self, directory: Path, filename="openai-key.dpapi",keychain_path=None):
         self.path = directory / filename
         self.lock = threading.RLock()
+        self.backend=None
+        if sys.platform=='darwin':
+            from secure_backends import MacKeychain
+            self.backend=MacKeychain(directory,filename,keychain_path)
+        elif sys.platform.startswith('linux'):
+            from secure_backends import LinuxEncryptedStore
+            self.backend=LinuxEncryptedStore(directory,filename)
+        if self.backend:self.path=self.backend.path
 
     def load(self) -> str:
         with self.lock:
+            if self.backend:return validate_key(self.backend.load())
             if not self.path.exists():
                 raise AppError("먼저 설정에서 OpenAI API 키를 저장하세요.", 401)
             try:
@@ -96,6 +108,9 @@ class SecretStore:
 
     def save(self, value: object):
         key = validate_key(value)
+        if self.backend:
+            with self.lock:self.backend.save(key)
+            return
         encrypted = dpapi(key.encode("utf-8"))
         with self.lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -113,6 +128,7 @@ class SecretStore:
 
     def delete(self):
         with self.lock:
+            if self.backend:self.backend.delete();return
             self.path.unlink(missing_ok=True)
 
 
@@ -142,8 +158,19 @@ class ChatServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
-    def __init__(self, port: int, directory: Path):
-        super().__init__(("127.0.0.1", port), Handler)
+    def __init__(self, port: int, directory: Path,host="127.0.0.1",public_origin=None,auth_required=None):
+        from urllib.parse import urlsplit
+        remote=host not in ('127.0.0.1','localhost')
+        if remote and not public_origin:raise AppError('외부 수신에는 --public-origin과 --set-password가 필요합니다.',400)
+        if public_origin:
+            p=urlsplit(public_origin)
+            if p.scheme not in ('http','https') or not p.hostname or p.username or p.password or p.path not in ('','/') or p.query or p.fragment:
+                raise AppError('공개 접속 URL을 확인하세요.')
+            if p.scheme!='https' and p.hostname not in ('127.0.0.1','localhost'):raise AppError('외부 URL에는 HTTPS 리버스 프록시를 사용하세요.')
+            public_origin=public_origin.rstrip('/')
+        if remote and auth_required is False:raise AppError('외부 수신에서 로그인을 끌 수 없습니다.')
+        self.auth=ServerAuth(directory,remote if auth_required is None else auth_required)
+        super().__init__((host, port), Handler)
         self.store = SecretStore(directory)
         self.admin_store = SecretStore(directory, "openai-admin-key.dpapi")
         self.account = AccountService()
@@ -153,6 +180,10 @@ class ChatServer(ThreadingHTTPServer):
         self.state_lock = threading.RLock()
         self.active_chats = set()
         self.origin = f"http://127.0.0.1:{self.server_port}"
+        self.public_origin=public_origin or self.origin
+        self.allowed_origins={self.origin,self.public_origin}
+        self.allowed_hosts={urlsplit(o).netloc for o in self.allowed_origins}
+        self.instance_id=str(uuid4());self.desktop_launcher=False
         try:
             self.agent = RunManager(self, directory)
             self.agent.router = ToolRouter(self.agent, directory, ROOT)
@@ -171,13 +202,13 @@ class ChatServer(ThreadingHTTPServer):
         print("Request interrupted. Please retry in the browser.")
 
 
-def create_server(port: int | None, directory: Path) -> ChatServer:
+def create_server(port: int | None, directory: Path,**kwargs) -> ChatServer:
     """Bind directly: do not check availability and then race another process."""
     if port is not None:
-        return ChatServer(port, directory)
+        return ChatServer(port, directory,**kwargs)
     for candidate in range(3000, 5001):
         try:
-            return ChatServer(candidate, directory)
+            return ChatServer(candidate, directory,**kwargs)
         except OSError:
             continue
     raise OSError("No available local port in 3000-5000")
@@ -206,6 +237,8 @@ class Handler(BaseHTTPRequestHandler):
         super().end_headers()
 
     def json(self, value: dict, status: int = 200):
+        if status==401 and self.server.auth.required and not self.server.auth.authorized(self.headers.get('Cookie')):
+            value=dict(value,login_required=True)
         data = json.dumps(value, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -214,11 +247,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def guard(self, *, mutation=False):
-        if self.headers.get("Host") != urlsplit(self.server.origin).netloc:
+        if self.headers.get("Host") not in self.server.allowed_hosts:
             raise AppError("허용되지 않은 접속 주소입니다. 127.0.0.1 주소를 사용하세요.", 403)
         if self.headers.get("Sec-Fetch-Site") == "cross-site":
             raise AppError("외부 사이트의 요청은 허용되지 않습니다.", 403)
-        if mutation and (self.headers.get("Origin") != self.server.origin or
+        if mutation and (self.headers.get("Origin") not in self.server.allowed_origins or
                          self.headers.get("X-GPT-Request") != "1"):
             raise AppError("페이지를 새로고침한 뒤 다시 시도하세요.", 403)
 
@@ -245,6 +278,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.guard()
             path = urlsplit(self.path).path
+            if path=='/health':
+                self.json({'app':APP_ID,'instance_id':self.server.instance_id,'ready':True});return
+            if path=='/login':
+                data=(ROOT/'static/login.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data);return
+            if not path.startswith('/static/') and not self.server.auth.authorized(self.headers.get('Cookie')):
+                if path=='/':
+                    self.send_response(303);self.send_header('Location','/login');self.end_headers();return
+                raise AppError('로그인이 필요합니다.',401)
             if agent_api.get(self, path, parse_qs(urlsplit(self.path).query)):
                 return
             if path == "/api/settings":
@@ -323,6 +364,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             self.guard(mutation=True)
+            path=urlsplit(self.path).path
+            if path=='/api/auth/login':
+                if int(self.headers.get('Content-Length','0'))>8192:raise AppError('요청이 너무 큽니다.',413)
+                token=self.server.auth.login(self.read_json().get('password'))
+                self.send_response(200);self.send_header('Content-Type','application/json')
+                self.send_header('Set-Cookie','gpt_local_session='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800'+('; Secure' if self.server.public_origin.startswith('https:') else ''))
+                self.end_headers();self.wfile.write(b'{"ok":true}');return
+            if not self.server.auth.authorized(self.headers.get('Cookie')):raise AppError('로그인이 필요합니다.',401)
+            if path=='/api/auth/logout':
+                self.server.auth.logout(self.headers.get('Cookie'));self.send_response(200);self.send_header('Set-Cookie','gpt_local_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');self.end_headers();return
             body = self.read_json()
             path = urlsplit(self.path).path
             if agent_api.post(self, path, body):
@@ -517,15 +568,15 @@ def main():
     parser = argparse.ArgumentParser(description="Local GPT Local")
     parser.add_argument("--port", type=int, default=None,
                         help="Optional fixed port; default: a free port in 3000-5000")
-    parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
+    parser.add_argument("--data-dir", type=Path, default=default_data_dir())
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--host",default="127.0.0.1")
+    parser.add_argument("--public-origin",default=None)
     args = parser.parse_args()
-    if os.name != "nt":
-        parser.error("Windows is required for current-user DPAPI key storage.")
     if args.port is not None and not 1024 <= args.port <= 65535:
         parser.error("Port must be between 1024 and 65535.")
     try:
-        server = create_server(args.port, args.data_dir.resolve())
+        server = create_server(args.port, args.data_dir.resolve(),host=args.host,public_origin=args.public_origin)
     except AppError as exc:
         print(exc.message,flush=True)
         return 1

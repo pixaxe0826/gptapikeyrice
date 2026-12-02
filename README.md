@@ -1,3 +1,31 @@
+# GPT Local — Windows · macOS · Linux
+
+[배포본 다운로드](https://github.com/pixaxe0826/gptapikeyrice/releases) · [Linux 서버 배포](deploy/README.md)
+
+- Windows: Release의 windows-x64.exe를 더블클릭하면 콘솔 없이 서버와 기본 브라우저가 열립니다.
+- macOS: CPU에 맞는 macos-arm64(Apple Silicon) 또는 macos-x64(Intel) ZIP을 풀어 GPTLocal.app을 Applications로 옮겨 실행합니다. Apple Developer ID 서명·공증은 포함하지 않습니다. 최초 실행이 차단되면 시스템 설정 → 개인정보 보호 및 보안에서 해당 앱의 실행을 허용합니다. Gatekeeper 전체를 끄지 마세요.
+- Linux: Linux x64 tar.gz를 풀고 GPTLocal/GPTLocal을 실행합니다. 서버는 [Docker Compose 안내](deploy/README.md)에 따라 clone/pull 후 실행합니다.
+
+앱 자체는 Python 설치가 필요하지 않습니다. 프로젝트의 Python·Node·Git 명령 및 Chromium 검사는 해당 외부 도구가 필요합니다. Docker 이미지에는 이 도구들이 포함됩니다. 데스크톱에서는 Chrome/Edge를 사용하거나 Python Playwright의 Chromium을 설치할 수 있습니다. 앱을 종료하려면 설정의 **앱 종료**를 누릅니다. 실행 중인 작업이 있으면 종료를 거부합니다. 창을 닫아도 백그라운드 서버는 유지되며 다시 실행하면 기존 서버를 엽니다.
+
+## 데이터와 키
+
+| 실행 환경 | 기본 데이터 경로 | API 키 저장 |
+| --- | --- | --- |
+| 기존 Windows 소스/bat | 저장소의 data/ (유지) | 현재 Windows 계정 DPAPI |
+| Windows exe | %LOCALAPPDATA%/GPTLocal/data | 현재 Windows 계정 DPAPI |
+| macOS | ~/Library/Application Support/GPT Local/data | macOS Keychain, 디렉터리별 항목 분리 |
+| Linux | $XDG_DATA_HOME/gpt-local 또는 ~/.local/share/gpt-local | AES-256-GCM, 계정 전용 700/600 저장소 |
+| Docker | /data (영구 app-data 볼륨) | Linux 방식 |
+
+GPT_LOCAL_DATA_DIR 또는 --data-dir로 경로를 지정할 수 있습니다. 기존 Windows 대화·설정·키를 exe에서도 그대로 사용하려면 기존 서버를 종료한 뒤 GPTLocal.exe --data-dir "기존저장소/data"로 실행합니다. 같은 데이터 디렉터리의 서버를 동시에 실행하지 않도록 소유 잠금을 사용합니다. 다른 OS로 옮긴 대화·설정은 사용할 수 있지만 DPAPI·Keychain 키는 다른 OS로 자동 변환하지 않으므로 API 키를 새 환경에서 다시 입력하세요. 키를 GitHub에 업로드하지 않습니다.
+
+소스 실행: Windows는 기존 start.bat, macOS는 start.command, Linux는 bash start.sh를 사용합니다. macOS 소스를 git clone한 경우 chmod +x start.command 후 더블클릭할 수 있습니다. Python 3.10+가 필요하며 macOS/Linux의 첫 실행에 .venv와 의존성을 설치합니다.
+
+네이티브 빌드는 각 OS의 GitHub Actions 러너에서 PyInstaller로 수행합니다. OS별 실제 실행 검사 결과는 Release의 verification.zip에 포함합니다. 실제 OpenAI 호출 및 사용자 Mac/Linux 기기에서의 사용 확인과는 구분됩니다. 배포본의 PDF 읽기는 pypdf를 사용하며 텍스트·인쇄 쪽 번호·목차·암호/스캔 감지를 지원합니다. 기존 소스 설치에 PyMuPDF가 있으면 기존 엔진을 계속 사용합니다. 각 파서의 텍스트 순서는 문서에 따라 다를 수 있습니다.
+
+---
+
 # GPT Local — OpenAI API 로컬 채팅
 
 Windows PC의 브라우저에서 사용하는 개인용 OpenAI 코딩 에이전트입니다. 프로젝트별 여러 채팅이 같은 작업 폴더에서 파일을 작성·실행하고, 기억·근거 기록·답변 검증을 사용할 수 있습니다. 웹 서버와 저장소는 이 PC에서 실행하며 모델 추론은 OpenAI API로 처리합니다. **Windows와 Python 3.10 이상**이 필요합니다. 기본 실행기는 표준 라이브러리로 동작하고, 브라우저 검사는 선택 설치한 Playwright 구성 요소를 사용합니다.

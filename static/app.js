@@ -45,6 +45,7 @@
   async function readJSON(path) {
     const response = await fetch(path);
     const data = await response.json();
+    if(!response.ok&&data.login_required){location.replace('/login');throw new Error('다시 로그인하세요.');}
     if (!response.ok) throw new Error(data.error || "로컬 저장소를 읽지 못했습니다.");
     return data;
   }
@@ -245,6 +246,7 @@
       body: JSON.stringify(body),
     });
     const data = await response.json();
+    if(!response.ok&&data.login_required){location.replace('/login');throw new Error('다시 로그인하세요.');}
     if (!response.ok) throw new Error(data.error || "요청을 처리하지 못했습니다.");
     return data;
   }

@@ -20,3 +20,8 @@ here; the original development directory is not required at runtime.
 Optional Python dependencies are installed separately with
 requirements-browser.txt and requirements-verification.txt. Downloaded
 packages, model files and runtime data are not vendored into this repository.
+
+
+## Native application dependencies
+
+Native bundles include Python, OpenAI SDK, pypdf (BSD-3-Clause), cryptography, certifi, Playwright and their runtime dependencies. Their distribution license files and installed version inventory are preserved inside THIRD_PARTY_LICENSES in each application bundle. PyMuPDF is optional for source installs and is not redistributed in native applications or the Docker image. Playwright includes its Node driver and corresponding upstream notices. PyInstaller bootloader is used under its distribution exception; see https://pyinstaller.org/en/stable/license.html. This notice does not change the license of the application source.

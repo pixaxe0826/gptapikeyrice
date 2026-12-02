@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from config import validate_effort, validate_model
 from provider import API_URL, APIError, output_text, read_events, terminal
+from runtime_paths import tls_context
 
 
 class Cancelled(Exception):
@@ -31,7 +32,7 @@ class ResponsesTransport:
             'Authorization':'Bearer '+key, 'Content-Type':'application/json', 'Accept':'text/event-stream', 'User-Agent':'GPTLocalAgent/2.0'})
         class NoRedirect(request.HTTPRedirectHandler):
             def redirect_request(self, *args, **kwargs): return None
-        opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
+        opener = request.build_opener(request.ProxyHandler({}), NoRedirect(),request.HTTPSHandler(context=tls_context()))
         try:
             upstream = opener.open(req, timeout=180)
         except error.HTTPError as exc:

@@ -1,0 +1,37 @@
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:3000:3000'
+    environment:
+      GPT_LOCAL_DATA_DIR: /data
+    command: ['--no-browser', '--host', '0.0.0.0', '--port', '3000', '--public-origin', '${PUBLIC_ORIGIN:-http://127.0.0.1:3000}']
+    volumes:
+      - app-data:/data
+      - workspaces:/workspace
+    healthcheck:
+      test: ['CMD', 'python', '-c', "import urllib.request;urllib.request.urlopen('http://127.0.0.1:3000/health',timeout=3).read()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    stop_grace_period: 30s
+  caddy:
+    image: caddy:2
+    profiles: [https]
+    restart: unless-stopped
+    ports: ['80:80', '443:443']
+    environment:
+      CHAT_DOMAIN: ${CHAT_DOMAIN:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [app]
+volumes:
+  app-data:
+  workspaces:
+  caddy-data:
+  caddy-config:

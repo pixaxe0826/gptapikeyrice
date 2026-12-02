@@ -156,7 +156,10 @@ def make_open_uri(path: Path, doc_type: str, page: int | None = None, line: int 
 # ──────────────────────────── 형식별 파서 ────────────────────────────
 
 def _parse_pdf(path: Path) -> ParsedDocument:
-    import pymupdf
+    try:
+        import pymupdf
+    except ImportError:
+        return _parse_pdf_portable(path)
 
     with pymupdf.open(path) as doc:
         if doc.is_encrypted and not doc.authenticate(""):
@@ -201,6 +204,30 @@ def _parse_pdf(path: Path) -> ParsedDocument:
             has_reliable_pages=True,
             unverifiable_reason=unverifiable,
         )
+
+
+def _parse_pdf_portable(path: Path) -> ParsedDocument:
+    """Permissively licensed PDF reader used in redistributable native builds."""
+    from pypdf import PdfReader
+    with path.open('rb') as stream:
+        doc=PdfReader(stream)
+        if doc.is_encrypted and not doc.decrypt(''):
+            return ParsedDocument(path=path,doc_type='pdf',unverifiable_reason='암호가 설정된 PDF 파일이라 내용을 읽을 수 없습니다.')
+        total=len(doc.pages);labels=doc.page_labels;toc=[]
+        def walk(items,level=1):
+            for item in items:
+                if isinstance(item,list):walk(item,level+1)
+                else:
+                    page=doc.get_destination_page_number(item)
+                    if page is not None and 0<=page<total:toc.append((level,str(item.title),page))
+        walk(doc.outline)
+        sections=[]
+        for i,(level,title,page) in enumerate(toc):
+            end=next((other[2]-1 for other in toc[i+1:] if other[0]<=level),total-1)
+            sections.append(SectionSpan(title,level,page,max(page,end),'chunk'))
+        chunks=[DocumentChunk(index=i+1,unit_kind='page',text=unicodedata.normalize('NFC',page.extract_text() or '').strip(),page=i+1,page_label=labels[i] or None) for i,page in enumerate(doc.pages)]
+        return ParsedDocument(path=path,doc_type='pdf',chunks=chunks,sections=sections,total_pages=total,has_reliable_pages=True,
+            unverifiable_reason='스캔본 PDF이거나 추출 가능한 텍스트 레이어가 없습니다.' if total and not any(c.text for c in chunks) else None)
 
 
 def _parse_markdown(path: Path) -> ParsedDocument:

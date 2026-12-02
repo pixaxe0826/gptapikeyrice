@@ -1,0 +1,5 @@
+-r requirements-browser.txt
+openai>=2.0,<4
+pypdf>=6,<8
+cryptography>=43,<51
+certifi>=2024.8.30

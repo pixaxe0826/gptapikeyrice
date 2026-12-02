@@ -33,3 +33,7 @@ cookies*.json
 storage-state*.json
 .DS_Store
 Thumbs.db
+build/
+dist/
+release-out/
+*.spec

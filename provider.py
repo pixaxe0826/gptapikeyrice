@@ -3,6 +3,7 @@ import json
 from urllib import error, request
 from urllib.parse import urlencode
 from config import DEFAULT_MODEL, DEFAULT_OUTPUT_LIMIT, validate_model, validate_effort
+from runtime_paths import tls_context
 
 API_URL = "https://api.openai.com/v1/responses"
 MAX_RESPONSE_CHARS = 1_000_000
@@ -27,7 +28,7 @@ def openai_get(key, path, params=None):
         def redirect_request(self, *args, **kwargs):
             return None
 
-    opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
+    opener = request.build_opener(request.ProxyHandler({}), NoRedirect(),request.HTTPSHandler(context=tls_context()))
     try:
         with opener.open(req, timeout=25) as response:
             raw = response.read(4_000_001)
@@ -72,7 +73,7 @@ def openai_request(key, messages, streaming, model=DEFAULT_MODEL, max_output_tok
             return None
 
     # API keys must only reach the fixed HTTPS endpoint, with certificate verification.
-    opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
+    opener = request.build_opener(request.ProxyHandler({}), NoRedirect(),request.HTTPSHandler(context=tls_context()))
     try:
         return opener.open(req, timeout=180)
     except error.HTTPError as exc:

@@ -1,0 +1,64 @@
+name: Native release builds
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version
+        required: true
+        default: v0.1.0
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15, macos-15-intel, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt 'pyinstaller>=6.11,<7' 'pymupdf>=1.24'
+      - name: Create isolated test keychain
+        if: runner.os == 'macOS'
+        run: |
+          security create-keychain -p '' "$RUNNER_TEMP/gpt-local-test.keychain-db"
+          security unlock-keychain -p '' "$RUNNER_TEMP/gpt-local-test.keychain-db"
+      - name: Offline regression tests
+        run: python -m unittest discover -s tests
+        env:
+          GPT_TEST_KEYCHAIN: ${{ runner.temp }}/gpt-local-test.keychain-db
+      - name: Build native application
+        run: python scripts/build_native.py --version '${{ inputs.version }}'
+      - name: Verify Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath ./dist/GPTLocal.exe -ArgumentList '--smoke-test','--data-dir',"${{ runner.temp }}/packaged-qa",'--result',"${{ github.workspace }}/release-out/smoke.json" -WindowStyle Hidden -PassThru -Wait
+          Get-Content release-out/smoke.json
+          if ($process.ExitCode -ne 0) { exit 1 }
+      - name: Verify macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          security create-keychain -p '' "$RUNNER_TEMP/packaged-qa.keychain-db"
+          security unlock-keychain -p '' "$RUNNER_TEMP/packaged-qa.keychain-db"
+          dist/GPTLocal.app/Contents/MacOS/GPTLocal --smoke-test --data-dir "$RUNNER_TEMP/packaged-qa" --test-keychain "$RUNNER_TEMP/packaged-qa.keychain-db" --result release-out/smoke.json || { cat release-out/smoke.json; exit 1; }
+          cat release-out/smoke.json
+          codesign --verify --deep --strict dist/GPTLocal.app
+          security delete-keychain "$RUNNER_TEMP/packaged-qa.keychain-db"
+      - name: Verify Linux application
+        if: runner.os == 'Linux'
+        run: |
+          dist/GPTLocal/GPTLocal --smoke-test --data-dir "$RUNNER_TEMP/packaged-qa" --result release-out/smoke.json || { cat release-out/smoke.json; exit 1; }
+          cat release-out/smoke.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-${{ matrix.os }}
+          path: release-out/
+          if-no-files-found: warn

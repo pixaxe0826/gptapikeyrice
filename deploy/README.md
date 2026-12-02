@@ -1,0 +1,66 @@
+# Linux 서버
+
+Docker Engine과 Compose 플러그인이 설치된 x86_64/arm64 서버에서 실행합니다. Python·Node 22·Git·빌드 도구·Chromium은 이미지에 설치됩니다. 서버에는 이 앱 전용 계정을 권장합니다. 단일 사용자가 파일·명령 실행 권한을 가진 서비스입니다.
+
+## 설치와 첫 실행
+
+~~~bash
+git clone https://github.com/pixaxe0826/gptapikeyrice.git
+cd gptapikeyrice
+docker compose build
+docker compose run --rm -it app --set-password
+docker compose up -d
+~~~
+
+입력한 로그인 비밀번호는 해시로 저장됩니다. 브라우저에서 로그인 후 OpenAI API 키를 입력합니다. API 키를 명령·환경 변수·저장소에 넣지 마세요. 대화·설정·API 키·실행 기록은 app-data 볼륨에, 연결할 작업 공간은 workspaces 볼륨의 /workspace에 보존됩니다. 새 프로젝트도 기본 데이터 볼륨 안에 저장됩니다.
+
+기본 포트는 서버의 루프백에만 열립니다. PC에서 다음 터널을 유지하고 [http://127.0.0.1:3000](http://127.0.0.1:3000)에 접속합니다.
+
+~~~bash
+ssh -N -L 3000:127.0.0.1:3000 user@server
+~~~
+
+## 도메인과 HTTPS
+
+서버로 향하는 DNS A/AAAA 레코드와 80/443 포트가 필요합니다. 저장소 루트에 .env를 만들고 본인 도메인을 입력합니다(이 파일은 Git에서 제외).
+
+~~~dotenv
+CHAT_DOMAIN=chat.example.com
+PUBLIC_ORIGIN=https://chat.example.com
+~~~
+
+~~~bash
+docker compose --profile https up -d --build
+~~~
+
+Caddy가 HTTPS 인증서를 발급하고 스트리밍 응답을 프록시합니다. 애플리케이션 3000 포트를 인터넷에 직접 개방하지 마세요. 외부 수신은 비밀번호 설정 없이 시작하지 않으며, 외부 공개 URL은 HTTPS가 필요합니다. 세션은 HttpOnly·SameSite=Strict 쿠키로 관리하고 재시작하면 다시 로그인합니다. 프록시는 원래 Host와 Origin을 유지해야 합니다.
+
+## 업데이트·로그·정지
+
+진행 중인 작업을 마친 후 업데이트합니다. 볼륨은 삭제하지 않습니다.
+
+~~~bash
+git pull --ff-only
+docker compose up -d --build
+docker compose logs --tail=100 app
+docker compose stop
+~~~
+
+HTTPS 구성은 업데이트 시에도 --profile https를 함께 사용합니다. docker compose down은 볼륨을 보존하지만 down -v는 사용자 데이터를 지우므로 사용하지 마세요. API 키·로그인 비밀번호를 포함한 /data 전체를 비공개로 백업하세요. 다른 OS의 암호화 키를 자동 이식하지 않으며 새 OS에서 API 키를 다시 입력합니다.
+
+Linux 키는 AES-256-GCM으로 암호화하고 credentials 디렉터리는 700, 키·암호문 파일은 600으로 제한합니다. 마스터 키도 같은 비공개 볼륨에 있으므로 계정·root가 탈취되면 복호화할 수 있습니다. 디스크 유출 보호가 필요하면 호스트의 디스크 암호화를 함께 사용하세요. 대화·프로젝트 파일은 기존과 같이 일반 로컬 파일입니다.
+
+## 네이티브 Linux 실행
+
+Release의 Linux x64 tar.gz를 풀고 GPTLocal/GPTLocal을 실행합니다. 기본적으로 본인 계정의 브라우저를 열며 데이터는 ~/.local/share/gpt-local에 저장합니다. 헤드리스 서버에서는 다음처럼 실행합니다. Python 3.10+, Git, Node와 Chromium은 프로젝트 실행·브라우저 검사용 외부 도구로 별도 설치합니다.
+
+~~~bash
+./GPTLocal/GPTLocal --set-password
+./GPTLocal/GPTLocal --no-browser --host 0.0.0.0 --port 3000 --public-origin https://chat.example.com
+~~~
+
+Docker 없이 소스 실행은 Python 3.10+에서 bash start.sh로 시작합니다. 첫 실행은 .venv를 만들고 requirements.txt를 설치합니다. Chromium이 없으면 .venv/bin/python -m playwright install --with-deps chromium을 실행하세요. 상시 서비스는 본인 서비스 매니저에서 위 명령을 실행하고 데이터 경로를 GPT_LOCAL_DATA_DIR로 고정합니다.
+
+프로젝트 미리보기는 메인 앱과 분리된 루프백 origin을 사용합니다. 원격 서버의 미리보기 URL은 서버의 주소이므로 PC에서 보려면 해당 포트도 SSH 전달해야 합니다. 서버 내부 Chromium의 DOM·스크린샷 검사는 그대로 실행됩니다. 메인 앱 origin으로 생성 HTML을 합치는 프록시는 보안 경계를 깨므로 사용하지 마세요.
+
+Git 인증은 컨테이너/서비스 계정에 별도 설정합니다. 호스트의 SSH 키 전체나 Docker 소켓을 앱에 자동 공유하지 않습니다. 기존 프로젝트 연결이 필요하면 본인이 선택한 디렉터리만 추가 볼륨으로 /workspace/프로젝트에 연결하세요.

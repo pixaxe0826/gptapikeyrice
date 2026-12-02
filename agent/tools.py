@@ -26,6 +26,7 @@ from .web import fetch
 from .memory import MemoryService
 from .organizer import MemoryOrganizer
 from .chat_catalog import ChatCatalog
+from runtime_paths import coding_python
 from .context import compact
 from .backend import LocalBackend
 from .filelinks import resolve_links
@@ -67,7 +68,7 @@ COMMAND_TOOLS=[
         {'argv':{'type':'array','items':S},'cwd':S,'timeout_seconds':I,'background':{'type':'boolean'}}),
     function('poll_command','Wait for an existing command and read its real logs/exit status. Use returned command_id, never PID. wait_seconds=30 avoids repeated immediate polls; returns sooner on completion.',{'command_id':S,'wait_seconds':{'type':'integer','minimum':0,'maximum':60}}),
     function('stop_command','Stop this project command and its child process group.',{'command_id':S}),
-    function('shell_script','Run a shell script in the project. Foreground waits up to 60 seconds; background returns immediately. Prefer run_command argv and file tools. language is powershell on Windows or bash on Linux.',
+    function('shell_script','Run a shell script in the project. Foreground waits up to 60 seconds; background returns immediately. Prefer run_command argv and file tools. language is powershell on Windows or bash on macOS/Linux.',
         {'script':S,'language':{'type':'string','enum':['powershell','bash']},'cwd':S,'timeout_seconds':I,'background':{'type':'boolean'}}),
     function('git_status','Get repository status, current commit hash and remotes.',{}),
     function('git_diff','Read unstaged Git changes. stat=true returns only file statistics.',{'stat':{'type':'boolean'}}),
@@ -154,7 +155,7 @@ class ToolRouter:
 
     def context(self,run):
         project=self.projects.get(run['project_id'])
-        return ('Current project: '+project['name']+'\nProject root: '+project['root']+'\nOS: '+os.name+'; Python interpreter: '+sys.executable+
+        return ('Current project: '+project['name']+'\nProject root: '+project['root']+'\nOS: '+sys.platform+'; Python interpreter: '+str(coding_python() or 'not installed; install Python for Python project commands')+
                 '\nUse project-relative paths and actual available executables. Write runnable files, run checks, inspect failure logs, then fix them.'+
                 '\nThis directory is shared by project chats. Other chats may edit files concurrently. Read current content/hash before edits; on a conflict read again and merge. Never force-overwrite another chat or assume its work is complete.'+
                 '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+
@@ -222,7 +223,7 @@ class ToolRouter:
             return {'text':response['text'],'sources':sources,'source_type':'untrusted_web'}
         if name=='preview_open':return self.previews.open(project_id,**args)
         if name.startswith('browser_'):return self.browser.call(name,args,project_id,run['chat_id'])
-        if name=='runtime_info':return {'platform':sys.platform,'python':sys.executable,'backend':self.backend.name,'isolation':self.backend.isolation,'executables':{key:shutil.which(key) for key in ('python','node','npm','git','powershell','bash','ssh')},'project':self.projects.get(project_id)}
+        if name=='runtime_info':return {'platform':sys.platform,'python':coding_python(),'backend':self.backend.name,'isolation':self.backend.isolation,'executables':{key:shutil.which(key) for key in ('python','node','npm','git','powershell','bash','ssh')},'project':self.projects.get(project_id)}
         if name in ('run_command','shell_script'):
             command=' '.join(args.get('argv',[])) if name=='run_command' else args['script']
             if re.search(r'\bgit\s+(?:-[^\s]+\s+)*push\b',command,re.I) and not self.projects.get(project_id)['config']['git_push']:

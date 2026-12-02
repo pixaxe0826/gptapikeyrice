@@ -11,6 +11,7 @@ import threading
 from urllib.parse import urlsplit, urljoin
 
 from provider import APIError
+from runtime_paths import tls_context
 from .store import now
 
 
@@ -31,7 +32,7 @@ def destination(url, allowed=None):
 
 def connection(parsed,ip,port):
     cls=http.client.HTTPSConnection if parsed.scheme=='https' else http.client.HTTPConnection
-    result=cls(parsed.hostname,port,timeout=25)
+    result=cls(parsed.hostname,port,timeout=25,**({'context':tls_context()} if parsed.scheme=='https' else {}))
     result._create_connection=lambda address,timeout,*args,**kwargs:socket.create_connection((ip,port),timeout)
     return result
 

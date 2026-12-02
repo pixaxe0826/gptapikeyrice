@@ -8,6 +8,7 @@
   const api = async (path, body) => {
     const response = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json","X-GPT-Request":"1"}, body:JSON.stringify(body)});
     const value = await response.json();
+    if(!response.ok&&value.login_required){location.replace('/login');throw new Error('다시 로그인하세요.');}
     if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
     return value;
   };

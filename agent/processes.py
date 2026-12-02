@@ -16,6 +16,7 @@ from uuid import uuid4
 from provider import APIError
 from .files import redact
 from .store import encode, now
+from runtime_paths import external_environment
 
 LOG_LIMIT=50_000_000
 FOREGROUND_WAIT_SECONDS=60
@@ -58,7 +59,7 @@ class WindowsJob:
 
 
 def environment():
-    result={k:v for k,v in os.environ.items() if not re.search(r'(?:API.?KEY|TOKEN|SECRET|PASSWORD)',k,re.I)}
+    result={k:v for k,v in external_environment().items() if not re.search(r'(?:API.?KEY|TOKEN|SECRET|PASSWORD)',k,re.I)}
     result.update(PYTHONUTF8='1',PYTHONIOENCODING='utf-8',NO_COLOR='1',GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='Never')
     return result
 
@@ -99,7 +100,8 @@ class Processes:
                 (command_id,run_id,project_id,encode([redact(a) for a in argv]),str(workdir),'prepared',None,str(stdout_path),str(stderr_path),None,now(),None,''))
         with self.lock:
             if run_id in self.cancelled_runs:raise APIError('이미 중단된 작업입니다.')
-        try:process=subprocess.Popen(actual,**kwargs)
+        from runtime_paths import external_popen
+        try:process=external_popen(actual,**kwargs)
         except OSError:
             with self.store.connect() as db:db.execute("UPDATE processes SET status='failed',note=? WHERE id=?",('프로세스를 시작하지 못했습니다.',command_id))
             raise APIError('명령을 시작하지 못했습니다.') from None

@@ -1,0 +1,1 @@
+body{min-height:100dvh;display:grid;place-items:center}main{width:min(380px,90vw)}h1{margin-bottom:30px}form{display:grid;gap:16px}input{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--line);padding:12px;border-radius:8px}#error{color:var(--danger)}

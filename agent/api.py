@@ -2,6 +2,8 @@
 import json
 import time
 import threading
+import sys
+from runtime_paths import shell_prefix,coding_python
 from urllib.parse import parse_qs
 
 from provider import APIError
@@ -12,6 +14,9 @@ def get(handler, path, query):
     manager=handler.server.agent
     if path=='/api/runtime':
         handler.json({'app':'openai-local-chat-v1','agent_version':1,'active_runs':len(manager.store.active()),
+                      'platform':sys.platform,'shell_prefix':shell_prefix(),'python':coding_python(),
+                      'instance_id':handler.server.instance_id,'desktop_launcher':handler.server.desktop_launcher,
+                      'login_required':handler.server.auth.required,
                       'process_job_bound':getattr(handler.server,'process_job_bound',False),
                       'active_legacy':len(handler.server.active_chats-set(r['chat_id'] for r in manager.store.active())),
                       'active_verifications':manager.router.verification.active() if hasattr(manager.router,'verification') else 0,
@@ -66,6 +71,8 @@ def post(handler, path, body):
     if path=='/api/runtime/shutdown':
         checking=manager.router.verification.active() if hasattr(manager.router,'verification') else 0
         checking+=manager.router.organizer.active() if hasattr(manager.router,'organizer') else 0
+        if hasattr(manager.router,'processes'):
+            with manager.store.connect() as db:checking+=db.execute("SELECT COUNT(*) FROM processes WHERE status IN ('running','prepared','starting')").fetchone()[0]
         if not body.get('cancel') and (manager.store.active() or handler.server.active_chats or checking):raise APIError('진행 중인 작업이 있습니다.',409)
         handler.json({'ok':True})
         threading.Thread(target=handler.server.shutdown,daemon=True).start();return True

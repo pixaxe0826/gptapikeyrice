@@ -8,6 +8,7 @@ from uuid import uuid4
 from urllib.parse import urlsplit
 
 from provider import APIError
+from runtime_paths import browser_executable
 from .preview import packages
 from .web import EgressProxy,destination
 from .files import redact
@@ -41,7 +42,7 @@ class Browser:
                 if scope not in self.sessions:
                     if len(self.sessions)>=3:
                         oldest=min(self.sessions,key=lambda k:self.sessions[k]['used']);self.sessions.pop(oldest)['browser'].close()
-                    executable=next((str(p) for p in (Path('C:/Program Files/Google/Chrome/Application/chrome.exe'),Path('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')) if p.is_file()),None)
+                    executable=browser_executable()
                     options={'headless':True,'proxy':self.proxy.credentials_for(project),'args':['--proxy-bypass-list=<-loopback>','--disable-extensions']}
                     if executable:options['executable_path']=executable
                     browser=playwright.chromium.launch(**options)
