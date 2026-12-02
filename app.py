@@ -152,7 +152,7 @@ def validate_messages(value: object) -> list[dict]:
 
 class ChatServer(LocalHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    allow_reuse_address = os.name != 'nt'
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):

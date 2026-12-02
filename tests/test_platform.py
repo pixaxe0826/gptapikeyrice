@@ -135,6 +135,18 @@ class HostingTests(unittest.TestCase):
         self.assertEqual(self.call('/api/runtime')[0],401)
         self.login('External-disposable-reset-2026');self.assertEqual(self.call('/api/runtime')[0],200)
 
+    @unittest.skipIf(os.name=='nt','Windows retains exclusive socket ownership')
+    def test_posix_fixed_port_restarts_after_http_without_stealing_live_listener(self):
+        first=app.ChatServer(0,self.root/'rebind-first')
+        thread=threading.Thread(target=first.serve_forever,daemon=True);thread.start();port=first.server_port
+        try:
+            with self.assertRaises(OSError):app.ChatServer(port,self.root/'competing-listener')
+            with self.opener.open(first.origin+'/health',timeout=5) as response:self.assertEqual(response.status,200);response.read()
+        finally:first.shutdown();first.server_close();thread.join(3)
+        second=app.ChatServer(port,self.root/'rebind-second')
+        try:self.assertEqual(second.server_port,port)
+        finally:second.server_close()
+
     def test_remote_preview_gateway_uses_separate_origin_and_no_app_routes(self):
         from preview_gateway import PreviewGateway
         gateway=PreviewGateway(self.server.agent.router.previews,'127.0.0.1',0,'http://127.0.0.1:1')
