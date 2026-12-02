@@ -62,7 +62,9 @@ class NetworkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=os.environ.get('GPT_TEST_TMP')) as tmp:
             base=Path(tmp);store=RunStore(base/'data');projects=Workspaces(store,base/'data',base/'app');files=Files(store,projects)
             project=projects.create('dev server');pid=project['id'];processes=Processes(store,files);previews=Previews(files,processes);browser=Browser(store,previews,projects)
-            script='''from http.server import BaseHTTPRequestHandler,HTTPServer
+            script='''import faulthandler
+faulthandler.dump_traceback_later(5,repeat=True)
+from http.server import BaseHTTPRequestHandler,HTTPServer
 class H(BaseHTTPRequestHandler):
  def log_message(self,*a): pass
  def do_GET(self):

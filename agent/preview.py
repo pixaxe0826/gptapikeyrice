@@ -28,8 +28,12 @@ class Previews:
             packages()
             try:
                 import psutil
-                parent=psutil.Process(command['pid']);owned={parent.pid,*[p.pid for p in parent.children(recursive=True)]}
-                if not any(c.pid in owned and c.status=='LISTEN' and c.laddr.port==port for c in psutil.net_connections(kind='tcp')):raise APIError('이 명령이 소유한 수신 포트가 아닙니다.',403)
+                parent=psutil.Process(command['pid']);owned=[parent,*parent.children(recursive=True)]
+                listening=False
+                for process in owned:
+                    try:listening|=any(c.status=='LISTEN' and c.laddr.port==port for c in process.net_connections(kind='tcp'))
+                    except (psutil.NoSuchProcess,psutil.AccessDenied):continue
+                if not listening:raise APIError('이 명령이 소유한 수신 포트가 아닙니다.',403)
             except ImportError:raise APIError('브라우저 구성 요소를 설치하세요.') from None
         else:
             target=self.files.path(project_id,path)

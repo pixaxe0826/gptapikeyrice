@@ -82,6 +82,15 @@ jobs:
         run: |
           dist/GPTLocal/GPTLocal --smoke-test --data-dir "$RUNNER_TEMP/packaged-qa" --result release-out/smoke.json || { cat release-out/smoke.json; exit 1; }
           cat release-out/smoke.json
+      - name: Verify actual launcher on Windows
+        if: runner.os == 'Windows'
+        run: python scripts/check_desktop.py dist/GPTLocal.exe
+      - name: Verify actual launcher on macOS
+        if: runner.os == 'macOS'
+        run: python scripts/check_desktop.py dist/GPTLocal.app/Contents/MacOS/GPTLocal
+      - name: Verify actual launcher on Linux
+        if: runner.os == 'Linux'
+        run: python scripts/check_desktop.py dist/GPTLocal/GPTLocal
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -17,7 +17,7 @@ def main():
     distributions=[]
     for dist in metadata.distributions():
         name=dist.metadata['Name']
-        if name.lower() in ('pymupdf','pip','setuptools','pyinstaller','pyinstaller-hooks-contrib'):continue
+        if name.lower() in ('pymupdf','pip','setuptools','pyinstaller-hooks-contrib'):continue
         distributions.append({'name':name,'version':dist.version,'license':str(dist.metadata.get('License-Expression') or dist.metadata.get('License') or ''),'project_url':str(dist.metadata.get('Home-page') or '')})
         for file in dist.files or []:
             if '.dist-info/' in str(file) and any(k in file.name.lower() for k in ('license','copying','notice')):
