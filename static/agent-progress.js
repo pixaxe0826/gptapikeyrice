@@ -1,0 +1,113 @@
+"use strict";
+(() => {
+  const terminal=new Set(["completed","failed","cancelled","recovery_required","budget_exhausted"]);
+  const ended={completed:"작업 완료",failed:"작업 중 오류 발생",cancelled:"작업 중단",recovery_required:"재개 전 상태 확인 필요",budget_exhausted:"설정한 한도에서 일시 정지"};
+  const runs=new Map(),latest=new Map();let chat=null;
+  const status=document.createElement("span");status.id="agent-progress";status.role="status";status.hidden=true;
+  document.getElementById("agent-open").after(status);
+  const resume=document.createElement("button");resume.id="agent-resume";resume.className="agent-open-button";resume.textContent="이어서";resume.hidden=true;status.after(resume);
+  resume.onclick=()=>window.GPTWorkspace.action(async()=>{
+    resume.disabled=true;
+    try{await window.GPTAgent.resumeChat(chat);}finally{resume.disabled=false;}
+  });
+  function remember(run) {
+    let state=runs.get(run.id);
+    if(!state) {
+      state={run:{...run},entries:new Map(),revision:0,drawn:-1};
+      runs.set(run.id,state);
+    } else if(Date.parse(run.updated_at)>=Date.parse(state.run.updated_at))Object.assign(state.run,run);
+    for(const entry of run.progress||[])add(state,entry);
+    const previous=runs.get(latest.get(run.chat_id));
+    if(!previous||Date.parse(run.created_at)>=Date.parse(previous.run.created_at))latest.set(run.chat_id,run.id);
+    return state;
+  }
+  function add(state,entry) {
+    if(!Number.isInteger(entry.seq)||typeof entry.text!=="string"||!entry.text.trim())return;
+    if(state.entries.has(entry.seq))return;
+    state.entries.set(entry.seq,entry);state.revision++;
+    if(state.entries.size>40)state.entries.delete(Math.min(...state.entries.keys()));
+  }
+  function duration(seconds) {
+    seconds=Math.max(0,Math.floor(seconds));
+    return seconds<60?seconds+"초":Math.floor(seconds/60)+"분"+(seconds%60?" "+seconds%60+"초":"");
+  }
+  function view(state) {
+    if(state.card)return;
+    const card=state.card=document.createElement("section");card.className="agent-work-progress";
+    card.setAttribute("aria-label","작업 진행 상황");card.dataset.runId=state.run.id;
+    const row=document.createElement("div");row.className="agent-progress-row";row.role="status";
+    const dot=document.createElement("span");dot.className="agent-progress-dot";dot.ariaHidden="true";
+    const label=state.label=document.createElement("strong");
+    const elapsed=state.elapsed=document.createElement("time");elapsed.className="agent-progress-elapsed";
+    row.append(dot,label,elapsed);
+    const message=state.message=document.createElement("p");message.className="agent-progress-message";
+    const details=document.createElement("details");details.className="agent-progress-history";
+    const summary=state.summary=document.createElement("summary");
+    const records=state.records=document.createElement("ol");records.className="agent-progress-records";
+    details.append(summary,records);card.append(row,message,details);
+  }
+  function draw() {
+    const current=runs.get(latest.get(chat));
+    status.textContent=current&&!terminal.has(current.run.status)?current.lastLabel||"작업 준비 중":"";
+    status.hidden=!status.textContent;
+    resume.hidden=!current||!terminal.has(current.run.status)||current.run.status==="completed";
+    for(const state of runs.values()) {
+      if(state.run.chat_id!==chat)continue;
+      const article=[...document.querySelectorAll(".message.assistant")].find(node=>node.dataset.messageId===state.run.answer_id);
+      if(!article)continue;
+      view(state);
+      if(state.card.parentElement!==article)article.querySelector(".message-content").before(state.card);
+      const entries=[...state.entries.values()].sort((a,b)=>a.seq-b.seq),last=entries.at(-1);
+      const done=terminal.has(state.run.status);
+      state.card.classList.toggle("is-finished",done);
+      const label=state.connectionLost?"진행 상황 연결 확인 필요":done?ended[state.run.status]:last?.kind==="message"?"작업 중":last?.text||"작업 준비 중";
+      state.label.textContent=label;state.lastLabel=label;
+      const finish=done?Date.parse(state.run.updated_at):Date.now();
+      state.elapsed.textContent=duration((finish-Date.parse(state.run.created_at))/1000);
+      const message=[...entries].reverse().find(entry=>entry.kind==="message");
+      state.message.textContent=message?.text||"";state.message.hidden=!message||done;
+      if(state.drawn!==state.revision) {
+        state.records.replaceChildren();
+        for(const entry of entries) {
+          const li=document.createElement("li");
+          li.className="agent-progress-record"+(entry.kind==="message"?" is-message":"");
+          const time=document.createElement("time");time.textContent=new Date(entry.created_at).toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+          const text=document.createElement("span");text.textContent=entry.text+(entry.kind==="waiting"?" · "+duration(entry.elapsed_seconds||0)+" 경과":"");
+          li.append(time,text);state.records.append(li);
+        }
+        state.summary.textContent="진행 기록"+(entries.length?" · "+entries.length:"");
+        state.drawn=state.revision;
+      }
+    }
+    if(current&&!terminal.has(current.run.status)) {
+      status.textContent=current.lastLabel||"작업 준비 중";status.hidden=false;
+    }
+  }
+  window.addEventListener("gpt-agent-chat",async event=>{
+    chat=event.detail.chatId;draw();
+    if(chat&&await window.GPTAgent.ready) {
+      const target=chat;
+      try {
+        const {run}=await window.GPTAgent.api("/api/runs?chat_id="+encodeURIComponent(target));
+        if(run)remember(run);
+        if(chat===target)draw();
+      } catch { /* A disconnected stream must not erase saved reports. */ }
+    }
+  });
+  window.addEventListener("gpt-agent-run-started",event=>{remember(event.detail.run);draw();});
+  window.addEventListener("gpt-conversation-rendered",draw);
+  window.addEventListener("gpt-agent-event",event=>{
+    const {run,event:item}=event.detail,state=remember(run);
+    if(item.type==="settled")Object.assign(state.run,item.data);
+    else if(item.type.startsWith("run.")&&item.data.status) {
+      state.run.status=item.data.status;state.run.updated_at=item.created_at||state.run.updated_at;
+    }
+    if(item.type==="progress.report"||item.type==="assistant.commentary") {
+      add(state,{...item.data,seq:item.seq,created_at:item.created_at,
+                 kind:item.type==="assistant.commentary"?"message":item.data.kind||"activity"});
+    }
+    state.connectionLost=item.type==="connection.error";
+    draw();
+  });
+  setInterval(draw,1000);
+})();

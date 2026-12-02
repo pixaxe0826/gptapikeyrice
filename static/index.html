@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ChatGPT와 함께하는 나만의 코딩 작업 공간">
+  <title>GPT Local</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/vendor/highlight-dark.css">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/layout.css">
+  <link rel="stylesheet" href="/static/agent.css">
+  <link rel="stylesheet" href="/static/personal-memory.css">
+  <link rel="stylesheet" href="/static/projects.css">
+  <link rel="stylesheet" href="/static/chat-actions.css">
+  <script src="/static/vendor/marked.js" defer></script>
+  <script src="/static/vendor/purify.min.js" defer></script>
+  <script src="/static/vendor/highlight.min.js" defer></script>
+  <script src="/static/agent.js" defer></script>
+  <script src="/static/agent-panel.js" defer></script>
+  <script src="/static/file-links.js" defer></script>
+  <script src="/static/agent-execution.js" defer></script>
+  <script src="/static/agent-preview.js" defer></script>
+  <script src="/static/agent-memory.js" defer></script>
+  <script src="/static/personal-memory.js" defer></script>
+  <script src="/static/verification.js" defer></script>
+  <script src="/static/evidence.js" defer></script>
+  <script src="/static/agent-progress.js" defer></script>
+  <script src="/static/app.js" defer></script>
+  <script src="/static/projects.js" defer></script>
+  <script src="/static/chat-actions.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <button id="sidebar-overlay" class="sidebar-overlay" aria-label="메뉴 닫기" hidden></button>
+    <aside id="sidebar" class="sidebar" aria-label="대화 메뉴">
+      <a class="brand" href="/" aria-label="GPT Local 홈"><span class="spark-logo">✳</span> gpt<span class="brand-dot">.</span></a>
+      <button id="new-chat" class="new-chat"><span>＋</span> 새 대화 <kbd>Ctrl K</kbd></button>
+      <div class="sidebar-label">대화 <span id="chat-count">0</span></div>
+      <nav id="chat-list" class="chat-list" aria-label="대화 기록"></nav>
+      <div class="sidebar-bottom">
+        <button id="usage" class="sidebar-action"><span aria-hidden="true">▥</span> 사용량 <small id="usage-badge">—</small></button>
+        <button id="knowledge" class="sidebar-action"><span aria-hidden="true">⌘</span> 기억</button>
+        <button id="settings" class="sidebar-action"><span aria-hidden="true">⚙</span> 설정 <span id="key-dot" class="key-dot" aria-hidden="true"></span></button>
+        <button id="theme" class="sidebar-action"><span>◐</span> <span id="theme-label">라이트 모드</span></button>
+      </div>
+    </aside>
+    <main class="main is-empty">
+      <header class="topbar">
+        <div class="topbar-left"><button id="menu" class="icon-button mobile-only" aria-label="대화 메뉴 열기">☰</button><button id="open-model-settings" class="model-switch" title="모델·추론 설정" aria-label="모델 설정"><span id="model-badge">gpt-6.1-sol</span><small id="effort-badge" hidden></small><span aria-hidden="true">⌄</span></button><button id="connection" class="connection" title="API 키 설정" aria-label="API 키 설정"><i></i></button></div>
+        <div class="topbar-right">
+          <span id="storage-status" class="storage-status" role="status" title="불러오는 중" aria-label="불러오는 중">…</span>
+          <details id="chat-memory-controls" class="chat-memory-controls" hidden>
+            <summary class="icon-button" title="대화 설정" aria-label="대화 설정">⋯</summary>
+            <div class="chat-options-panel"><label class="field-label" for="chat-concepts">개념</label><input id="chat-concepts" placeholder="Nova, FastAPI" maxlength="2400"><label class="toggle-row"><strong>다른 대화와 공유</strong><input id="chat-shared" type="checkbox" checked></label><button id="save-chat-memory" class="primary-button" type="button">저장</button></div>
+          </details>
+          <button id="export" class="icon-button" title="Markdown 내보내기" aria-label="Markdown 내보내기">↧</button>
+        </div>
+      </header>
+      <div id="scroll-area" class="scroll-area">
+        <section id="welcome" class="welcome">
+          <h1>새 대화</h1>
+        </section>
+        <section id="messages" class="messages" aria-label="대화 내용" hidden></section>
+      </div>
+      <div class="composer-area">
+        <button id="jump-bottom" class="jump-bottom" title="최신 응답으로" aria-label="최신 응답으로" hidden>↓</button>
+        <div id="error-banner" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" aria-label="오류 알림 닫기">×</button></div>
+        <form id="composer" class="composer">
+          <label class="sr-only" for="prompt">메시지</label>
+          <textarea id="prompt" rows="1" maxlength="900000" placeholder="메시지 또는 코드" title="Enter 전송 · Shift+Enter 줄바꿈" spellcheck="false"></textarea>
+          <div class="composer-toolbar">
+            <div class="composer-tools"><button id="attach" class="icon-button" type="button" title="파일 첨부" aria-label="파일 첨부"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg></button><span id="char-count" class="char-count"></span></div>
+            <div class="send-tools"><button id="send" class="send-button" type="submit" title="전송" aria-label="메시지 보내기" disabled>↑</button><button id="stop" class="stop-button" type="button" title="응답 중단" aria-label="응답 중단" hidden>■</button></div>
+          </div>
+        </form>
+        <div id="starter-actions" class="suggestions">
+          <button class="suggestion" data-prompt="Python 코드를 작성하려고 해. 구현하려는 기능을 설명할 테니, 먼저 필요한 요구사항을 질문해 줘."><span aria-hidden="true">&lt;/&gt;</span>코드 작성</button>
+          <button class="suggestion" data-prompt="코드의 오류를 함께 찾아 줘. 이어서 코드와 오류 메시지를 붙여넣을게."><span aria-hidden="true">⌘</span>오류 수정</button>
+          <button class="suggestion" data-prompt="코드를 리뷰해 줘. 이어서 붙여넣는 코드에서 가독성과 안정성을 개선할 부분을 알려 줘."><span aria-hidden="true">◇</span>코드 리뷰</button>
+        </div>
+        <input id="file-input" type="file" accept=".txt,.md,.py,.js,.ts,.jsx,.tsx,.json,.html,.css,.sql,.sh,.c,.cpp,.h,.cs,.java,.go,.rs,.yaml,.yml,.toml,.xml,.csv,.log,.vue,.svelte,.rb,.php,.swift,.kt,.bat,.ps1" multiple hidden>
+      </div>
+    </main>
+  </div>
+  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+    <form id="key-form" autocomplete="off">
+      <div class="dialog-heading"><h2 id="settings-title">설정</h2><button id="close-settings" class="icon-button" type="button" aria-label="설정 닫기">×</button></div>
+      <section class="settings-section">
+      <label class="field-label" for="api-key">OpenAI API 키 <span id="saved-label" class="badge"></span></label>
+      <div class="key-input-wrap"><input id="api-key" type="password" name="openai-api-key" placeholder="sk-…" autocomplete="off" spellcheck="false" maxlength="512"><button id="reveal-key" type="button" aria-label="입력 중인 키 표시">보기</button></div>
+      <p class="field-hint">Windows 계정에 암호화 저장</p>
+      </section><section class="settings-section">
+        <div class="field-label"><label for="model-list">계정 모델</label><button id="refresh-models" class="icon-button" type="button" title="키 저장 후 모델 새로고침" aria-label="키 저장 후 모델 새로고침">↻</button></div>
+        <input id="model-search" type="search" placeholder="모델 검색" aria-label="모델 검색" autocomplete="off">
+        <select id="model-list" size="5" aria-label="계정 모델 목록"></select>
+        <p id="models-status" class="field-hint" role="status">키 저장 후 조회</p>
+        <p class="field-hint">현재·새 대화에 적용 · 질문·코드는 OpenAI로 전송</p>
+        <input id="model-id" type="hidden" value="gpt-6.1-sol">
+        <details class="manual-model"><summary>모델 ID 직접 입력</summary><label class="sr-only" for="model-manual">모델 ID</label><input id="model-manual" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]{0,127}" maxlength="128" autocomplete="off" spellcheck="false"></details>
+        <label class="field-label reasoning-label" for="reasoning-effort">추론 수준</label><select id="reasoning-effort" aria-describedby="reasoning-hint"><option value="default">모델 기본</option></select><p id="reasoning-hint" class="field-hint">모델별로 기억 · 다음 요청부터 적용</p>
+      </section><section class="settings-section">
+      <label class="toggle-row"><div><strong>대화 간 지식 공유</strong><small>관련 발췌를 함께 전송</small></div><input id="use-knowledge" type="checkbox" checked></label>
+      <div class="setting-value"><span>대화 저장</span><span class="badge">이 PC · Markdown</span></div>
+      </section>
+      <details class="advanced-settings"><summary>고급 설정</summary>
+        <label class="field-label" for="output-limit">출력 토큰 <span>추론 포함</span></label><input id="output-limit" type="number" min="1024" max="128000" step="1" value="16384" required>
+        <label class="toggle-row"><strong>스트리밍</strong><input id="streaming" type="checkbox" checked></label>
+        <div class="settings-secondary"><button id="delete-key" type="button" hidden>키 삭제</button><button id="clear-history" type="button">전체 대화 삭제</button></div>
+      </details>
+      <p id="settings-error" class="settings-error" role="alert" hidden></p>
+      <button id="save-key" class="primary-button settings-save" type="submit">저장</button>
+    </form>
+  </dialog>
+  <dialog id="usage-dialog" class="usage-dialog" aria-labelledby="usage-title">
+    <div class="dialog-heading"><h2 id="usage-title">사용량</h2><div class="dialog-tools"><button id="refresh-usage" class="icon-button" title="사용량 새로고침" aria-label="사용량 새로고침">↻</button><button id="close-usage" class="icon-button" aria-label="사용량 닫기">×</button></div></div>
+    <div class="usage-heading"><h3>이 PC</h3><span id="usage-period" class="badge"></span></div>
+    <div class="usage-grid">
+      <div class="usage-metric"><span>입력 토큰</span><strong id="local-input">—</strong></div><div class="usage-metric"><span>출력 토큰</span><strong id="local-output">—</strong></div><div class="usage-metric"><span>합계 토큰</span><strong id="local-total">—</strong></div><div class="usage-metric"><span>응답</span><strong id="local-requests">—</strong></div>
+    </div>
+    <p id="local-usage-note" class="field-hint">API가 반환한 토큰 기록</p>
+    <section class="organization-usage">
+      <div class="usage-heading"><h3>조직 전체</h3><span id="organization-status" class="badge">관리자 키 필요</span></div>
+      <div class="usage-grid org-grid">
+        <div class="usage-metric"><span>이번 달 비용</span><strong id="org-cost">—</strong><small id="costs-note">관리자 키로 조회</small></div>
+        <div class="usage-metric"><span>크레딧 잔액</span><a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank" rel="noopener noreferrer">잔액 확인 ↗</a><small>자동 조회 미지원</small></div>
+        <div class="usage-metric"><span>합계 토큰</span><strong id="org-tokens">—</strong><small id="org-token-details"></small></div>
+        <div class="usage-metric"><span>텍스트 요청</span><strong id="org-requests">—</strong><small id="org-usage-note">관리자 키로 조회</small></div>
+      </div>
+      <div class="usage-links"><a href="https://platform.openai.com/usage" target="_blank" rel="noopener noreferrer">공식 사용량 ↗</a><span id="usage-updated"></span></div>
+    </section>
+    <details id="admin-settings" class="admin-settings"><summary>관리자 키 <span id="admin-key-status" class="badge">선택</span></summary>
+      <form id="admin-key-form" autocomplete="off"><label class="field-label" for="admin-key">사용량·비용 읽기 권한</label><div class="admin-key-row"><input id="admin-key" type="password" placeholder="Admin API key" autocomplete="off" spellcheck="false" maxlength="512" required><button id="save-admin-key" class="primary-button" type="submit">연결</button></div></form>
+      <div class="usage-links"><a href="https://platform.openai.com/settings/organization/admin-keys" target="_blank" rel="noopener noreferrer">관리자 키 관리 ↗</a><button id="delete-admin-key" class="text-button" hidden>키 삭제</button></div>
+      <p class="field-hint">Windows 계정에 암호화 저장 · 채팅 키와 별도</p>
+    </details>
+    <p id="usage-error" class="settings-error" role="alert" hidden></p>
+  </dialog>
+  <dialog id="knowledge-dialog" class="knowledge-dialog" aria-labelledby="knowledge-title">
+    <div class="dialog-heading"><h2 id="knowledge-title">공유 지식</h2><div class="dialog-tools"><button id="reload-vault" class="icon-button" title="기록 새로 불러오기" aria-label="기록 새로 불러오기">↻</button><button id="close-knowledge" class="icon-button" aria-label="공유 지식 닫기">×</button></div></div>
+    <form id="knowledge-search" class="knowledge-search"><label class="sr-only" for="knowledge-query">대화 검색</label><input id="knowledge-query" placeholder="대화 검색" maxlength="8000"><button class="primary-button" type="submit">검색</button></form>
+    <div id="knowledge-results" class="knowledge-results" aria-live="polite"></div>
+    <div id="knowledge-stats" class="knowledge-stats"></div>
+    <h3>개념</h3><div id="concept-graph" class="concept-graph"></div>
+    <details class="alias-editor"><summary>개념·별칭</summary><label class="sr-only" for="concept-definitions">개념과 별칭</label><textarea id="concept-definitions" rows="5" placeholder="노바 = Nova, Nova 프로젝트&#10;서버 = backend, 백엔드" spellcheck="false"></textarea><button id="save-definitions" class="primary-button">저장</button></details>
+    <details class="storage-details"><summary>저장 위치</summary><code id="vault-folder"></code></details>
+    <button id="restore-recovery" class="secondary-button" hidden>임시본 복원</button>
+    <p id="knowledge-error" class="settings-error" role="alert" hidden></p>
+  </dialog>
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">확인</h2><p id="confirm-text"></p><div><button id="confirm-cancel" class="secondary-button">취소</button><button id="confirm-ok" class="primary-button">삭제</button></div></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

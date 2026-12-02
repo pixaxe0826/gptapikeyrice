@@ -1,0 +1,4 @@
+# Existing installations can run local text/Office checks without these packages.
+# PDF extraction and explicit AI/web verification use the original hallucheck dependencies.
+openai>=2.0
+pymupdf>=1.24

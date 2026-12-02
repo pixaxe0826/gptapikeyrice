@@ -1,0 +1,81 @@
+"""HTTP routes for the native runner, before legacy chat routes."""
+import json
+import time
+import threading
+from urllib.parse import parse_qs
+
+from provider import APIError
+from .store import TERMINAL
+
+
+def get(handler, path, query):
+    manager=handler.server.agent
+    if path=='/api/runtime':
+        handler.json({'app':'openai-local-chat-v1','agent_version':1,'active_runs':len(manager.store.active()),
+                      'process_job_bound':getattr(handler.server,'process_job_bound',False),
+                      'active_legacy':len(handler.server.active_chats-set(r['chat_id'] for r in manager.store.active())),
+                      'active_verifications':manager.router.verification.active() if hasattr(manager.router,'verification') else 0,
+                      'active_memory_jobs':manager.router.organizer.active() if hasattr(manager.router,'organizer') else 0,
+                      'features':['runs','replay','cancellation','progress_reports','auto_continuation']+getattr(manager.router,'capabilities',[])})
+        return True
+    if path=='/api/runs':
+        chat_id=query.get('chat_id',[None])[0]
+        if chat_id:
+            run=manager.store.latest(chat_id)
+            handler.json({'run':manager.store.public(run['id']) if run else None})
+        else:
+            handler.json({'runs':[manager.store.public(r['id']) for r in manager.store.active()]})
+        return True
+    if path.startswith('/api/runs/'):
+        parts=path.split('/')
+        run_id=parts[3]
+        manager.store.get(run_id)
+        if len(parts)==4:
+            handler.json({'run':manager.store.public(run_id)}); return True
+        if len(parts)==5 and parts[4]=='events':
+            try:
+                after=max(int(query.get('after',['0'])[0]),int(handler.headers.get('Last-Event-ID','0')))
+                if after<0: raise ValueError()
+            except ValueError: raise APIError('사건 순서를 확인하세요.') from None
+            handler.send_response(200)
+            handler.send_header('Content-Type','text/event-stream; charset=utf-8')
+            handler.send_header('Connection','close')
+            handler.end_headers(); handler.close_connection=True
+            deadline=time.monotonic()+22
+            try:
+                while time.monotonic()<deadline:
+                    events=manager.store.events(run_id,after)
+                    for event in events:
+                        after=event['seq']
+                        data=json.dumps(event,ensure_ascii=False)
+                        handler.wfile.write(('id: '+str(after)+'\ndata: '+data+'\n\n').encode('utf-8'))
+                    handler.wfile.flush()
+                    run=manager.store.get(run_id)
+                    if run['status'] in TERMINAL and not events:
+                        break
+                    if not events:
+                        handler.wfile.write(b': heartbeat\n\n'); handler.wfile.flush()
+                        time.sleep(.2)
+            except (BrokenPipeError,ConnectionResetError,OSError): pass
+            return True
+    return manager.router.http_get(handler,path,query) if hasattr(manager.router,'http_get') else False
+
+
+def post(handler, path, body):
+    manager=handler.server.agent
+    if path=='/api/runtime/shutdown':
+        checking=manager.router.verification.active() if hasattr(manager.router,'verification') else 0
+        checking+=manager.router.organizer.active() if hasattr(manager.router,'organizer') else 0
+        if not body.get('cancel') and (manager.store.active() or handler.server.active_chats or checking):raise APIError('진행 중인 작업이 있습니다.',409)
+        handler.json({'ok':True})
+        threading.Thread(target=handler.server.shutdown,daemon=True).start();return True
+    if path=='/api/runs':
+        handler.json({'run':manager.create(body)}); return True
+    if path.startswith('/api/runs/') and path.endswith('/cancel'):
+        parts=path.split('/')
+        if len(parts)==5:
+            handler.json({'run':manager.cancel(parts[3])}); return True
+    if path.startswith('/api/runs/') and path.endswith('/resume'):
+        parts=path.split('/')
+        if len(parts)==5:handler.json({'run':manager.resume(parts[3],body)});return True
+    return manager.router.http_post(handler,path,body) if hasattr(manager.router,'http_post') else False

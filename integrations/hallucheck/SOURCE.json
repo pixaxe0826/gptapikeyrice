@@ -1,0 +1,85 @@
+{
+  "source": "https://github.com/pixaxe0826/hallucheck",
+  "commit": "ff6fb42b4284ed73f04ca6de7685b2aeae47c182",
+  "modules": [
+    {
+      "path": "__init__.py",
+      "source_sha256": "cd19d57ff0c8f9bb44761bec5dc2b67aa41a9cefeeee1381b5e1992c4d8d25a0",
+      "ported_sha256": "cd19d57ff0c8f9bb44761bec5dc2b67aa41a9cefeeee1381b5e1992c4d8d25a0"
+    },
+    {
+      "path": "config.py",
+      "source_sha256": "9045e63eb0b4daa79be9ede1990b03a7bd66d8b60f4ce4c89b0762d2c2f1f3ee",
+      "ported_sha256": "9045e63eb0b4daa79be9ede1990b03a7bd66d8b60f4ce4c89b0762d2c2f1f3ee"
+    },
+    {
+      "path": "citations.py",
+      "source_sha256": "d639aeaffd0be618c122d30f159cf1c5f048199b5b0ccbab1c8172a93feb91ad",
+      "ported_sha256": "d639aeaffd0be618c122d30f159cf1c5f048199b5b0ccbab1c8172a93feb91ad"
+    },
+    {
+      "path": "documents.py",
+      "source_sha256": "2ef8a82e795c311b1ca61e00660536499059f6356521ece7a2220619293d50d8",
+      "ported_sha256": "2ef8a82e795c311b1ca61e00660536499059f6356521ece7a2220619293d50d8"
+    },
+    {
+      "path": "permissions.py",
+      "source_sha256": "d3a412dbfdadab2da8b66f7d2d8374e2a094e81572a16e828e980caf3ace9f56",
+      "ported_sha256": "d3a412dbfdadab2da8b66f7d2d8374e2a094e81572a16e828e980caf3ace9f56"
+    },
+    {
+      "path": "resolver.py",
+      "source_sha256": "d38c765f6ca151a846a39b756baa269e7767cd9d8b633fb67a487d5ee23a4b8a",
+      "ported_sha256": "19ad2151ef6b22a5c6551c5d48d6301d24501a0aaacbd4afd7eb630510952931"
+    },
+    {
+      "path": "router.py",
+      "source_sha256": "9cdee0d260a298a94b2d1f4c31321d8f155fb44af231079540d74edfa388c4e6",
+      "ported_sha256": "9cdee0d260a298a94b2d1f4c31321d8f155fb44af231079540d74edfa388c4e6"
+    },
+    {
+      "path": "local_verifier.py",
+      "source_sha256": "3325fb2ff727701e5073be872685e7b7c51f54e953e2aab250b88553c9f11741",
+      "ported_sha256": "6257dead15c66fe42c6e1c111c8373aa6ea59da7f02ba8e96a4a48dae9bf54d9"
+    },
+    {
+      "path": "local_report.py",
+      "source_sha256": "5001a88a6cafa44a603ab1a5c41a099d321f566327618e1b4242d254410a4f6d",
+      "ported_sha256": "5001a88a6cafa44a603ab1a5c41a099d321f566327618e1b4242d254410a4f6d"
+    },
+    {
+      "path": "models.py",
+      "source_sha256": "adfbc7ce145cff51664df2d30279efe9eb7df07421620babb16c582875b31855",
+      "ported_sha256": "adfbc7ce145cff51664df2d30279efe9eb7df07421620babb16c582875b31855"
+    },
+    {
+      "path": "openai_backend.py",
+      "source_sha256": "e956d09374f6238fc8e3a7a95e9942cfce872987dd8e4b4a0d8264cd4f772a65",
+      "ported_sha256": "0f01378347874b7b6e5e060399f58975e3189aa593a5af425827f9ff47dcc78b"
+    },
+    {
+      "path": "pipeline.py",
+      "source_sha256": "462f451c4f3a7b8b0d42c65a7f697ad458d26df0beffef22f45a24e2c8571f45",
+      "ported_sha256": "f74e697efe6cc61833b3993bac99d21f357a1aea022bad6a833117bab3095302"
+    },
+    {
+      "path": "report.py",
+      "source_sha256": "058c402bafe6b862ccee1e08a9673b1fe3feaa3adc9d67d3c0000c2d63a3f1f0",
+      "ported_sha256": "058c402bafe6b862ccee1e08a9673b1fe3feaa3adc9d67d3c0000c2d63a3f1f0"
+    }
+  ],
+  "scope": "Verification engine only; no clipboard overlay, Claude configuration, global hooks or second-brain indexing.",
+  "port_changes": {
+    "openai_backend.py": "Inject existing DPAPI-backed client; original role models and dynamic routing preserved.",
+    "local_verifier.py": "Inject resolver/judge, sequential execution in daemon job worker; ungrounded judge quote cannot pass.",
+    "pipeline.py": "Use sequential execution when max_workers=1; no nested non-daemon job pool.",
+    "resolver.py": "Enforce platform project/secret-file guard during filename lookup as well as direct lookup."
+  },
+  "integration": "agent/verification.py; static/verification.js",
+  "excluded": [
+    "clipboard/hotkey/overlay",
+    "MCP and Claude configuration",
+    "second-brain indexing/search design",
+    "Gemini/Modal"
+  ]
+}

@@ -1,0 +1,145 @@
+"""User-selected project roots, distinct from the application's private data."""
+import json
+from pathlib import Path
+import re
+from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
+
+from provider import APIError
+from .store import encode, now
+
+
+def execution_config(raw):
+    # Legacy projects gain continuation without rewriting their stored settings.
+    return {'auto_continue':True,'max_total_steps':200,**json.loads(raw)}
+
+
+class Workspaces:
+    def __init__(self, store, data_dir, app_root):
+        self.store=store
+        self.home=Path(data_dir).resolve()/'workspaces'
+        self.home.mkdir(parents=True,exist_ok=True)
+        self.private=Path(data_dir).resolve()
+        self.app_root=Path(app_root).resolve()
+        with self.store.connect() as db:db.execute('CREATE TABLE IF NOT EXISTS chat_projects(chat_id TEXT PRIMARY KEY,project_id TEXT)')
+        with self.store.connect() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS project_details(project_id TEXT PRIMARY KEY,description TEXT,instructions TEXT,version INTEGER,listed INTEGER,updated_at TEXT)')
+
+    def unpack(self,row,db):
+        value=dict(row);value['config']=execution_config(value['config'])
+        value['description']=value.get('description') or '';value['instructions']=value.get('instructions') or ''
+        value['details_version']=value.get('details_version') or 0
+        if value.get('listed') is None:
+            members=[r[0] for r in db.execute('SELECT chat_id FROM chat_projects WHERE project_id=?',(value['id'],))]
+            value['listed']=not any(value['id']==str(uuid5(NAMESPACE_URL,'gpt-local-chat:'+chat)) for chat in members)
+        value['listed']=bool(value['listed'])
+        return value
+
+    def get(self, project_id):
+        try: project_id=str(UUID(project_id))
+        except (ValueError, TypeError, AttributeError): raise APIError('프로젝트 ID를 확인하세요.') from None
+        with self.store.connect() as db:
+            row=db.execute('SELECT p.*,d.description,d.instructions,d.version AS details_version,d.listed FROM projects p LEFT JOIN project_details d ON d.project_id=p.id WHERE p.id=?',(project_id,)).fetchone()
+            if not row: raise APIError('프로젝트를 찾을 수 없습니다.',404)
+            return self.unpack(row,db)
+
+    def all(self):
+        with self.store.connect() as db:
+            rows=db.execute('SELECT p.*,d.description,d.instructions,d.version AS details_version,d.listed FROM projects p LEFT JOIN project_details d ON d.project_id=p.id ORDER BY p.created_at DESC').fetchall()
+            return [self.unpack(row,db) for row in rows]
+
+    def create(self, name='새 프로젝트', root=None, project_id=None,description='',instructions='',listed=True):
+        if not isinstance(name,str) or not name.strip() or len(name)>120: raise APIError('프로젝트 이름을 확인하세요.')
+        self.check_details(description,instructions)
+        project_id=str(UUID(project_id)) if project_id else str(uuid4())
+        managed=not root
+        if managed:
+            path=self.home/project_id
+        else:
+            if not isinstance(root,str) or len(root)>4096: raise APIError('작업 폴더를 확인하세요.')
+            path=Path(root).expanduser().resolve()
+            if path==self.private or self.private.is_relative_to(path) or path.is_relative_to(self.private):
+                # Managed roots are intentionally below data/workspaces; arbitrary data paths are not.
+                raise APIError('앱의 데이터·키 저장 폴더는 작업 폴더로 선택할 수 없습니다.')
+            if path==self.app_root or self.app_root.is_relative_to(path) or path.is_relative_to(self.app_root):
+                raise APIError('앱 자체 폴더 대신 별도의 프로젝트 폴더를 선택하세요.')
+        path.mkdir(parents=True,exist_ok=True)
+        path=path.resolve()
+        if not path.is_dir(): raise APIError('작업 폴더가 디렉터리가 아닙니다.')
+        config={'commands':True,'internet':True,'git_push':False,'max_steps':40,'auto_continue':True,'max_total_steps':200,
+                'context_chars':180000,'memory':True,'managed':managed,'backend':'local'}
+        with self.store.connect() as db:
+            inserted=db.execute('INSERT OR IGNORE INTO projects VALUES(?,?,?,?,?)',(project_id,name.strip(),str(path),encode(config),now())).rowcount
+            if inserted:db.execute('INSERT INTO project_details VALUES(?,?,?,?,?,?)',(project_id,description.strip(),instructions.strip(),1,int(listed),now()))
+        return self.get(project_id)
+
+    def for_chat(self, project_id, chat_id, title='새 프로젝트'):
+        if project_id:
+            project_id=self.get(project_id)['id']
+            with self.store.connect() as db:db.execute('INSERT OR REPLACE INTO chat_projects VALUES(?,?)',(chat_id,project_id))
+            return project_id
+        with self.store.connect() as db:linked=db.execute('SELECT project_id FROM chat_projects WHERE chat_id=?',(chat_id,)).fetchone()
+        if linked:return self.get(linked['project_id'])['id']
+        project_id=str(uuid5(NAMESPACE_URL,'gpt-local-chat:'+chat_id))
+        try:self.get(project_id)
+        except APIError as exc:
+            if exc.status!=404: raise
+            self.create(title[:120],project_id=project_id,listed=False)
+        with self.store.connect() as db:db.execute('INSERT OR REPLACE INTO chat_projects VALUES(?,?)',(chat_id,project_id))
+        return project_id
+
+    @staticmethod
+    def check_details(description,instructions):
+        from .files import redact
+        for value,limit in ((description,2000),(instructions,12000)):
+            if not isinstance(value,str) or len(value)>limit:raise APIError('프로젝트 설명·지침 길이를 확인하세요.')
+            if redact(value)!=value:raise APIError('프로젝트 지침에 비밀값을 저장할 수 없습니다.')
+
+    def update(self,project_id,name,description,instructions,expected_version):
+        project=self.get(project_id);self.check_details(description,instructions)
+        if not isinstance(name,str) or not name.strip() or len(name)>120:raise APIError('프로젝트 이름을 확인하세요.')
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT version FROM project_details WHERE project_id=?',(project['id'],)).fetchone()
+            version=row[0] if row else 0
+            if expected_version!=version:raise APIError('프로젝트 설정이 변경됐습니다. 다시 불러오세요.',409)
+            db.execute('UPDATE projects SET name=? WHERE id=?',(name.strip(),project['id']))
+            db.execute('INSERT OR REPLACE INTO project_details VALUES(?,?,?,?,?,?)',(project['id'],description.strip(),instructions.strip(),version+1,1,now()))
+        return self.get(project['id'])
+
+    def assignments(self):
+        with self.store.connect() as db:return dict(db.execute('SELECT chat_id,project_id FROM chat_projects').fetchall())
+
+    def assign(self,chat_id,project_id,expected_project_id,title='새 대화'):
+        with self.store.connect() as db:
+            current=db.execute('SELECT project_id FROM chat_projects WHERE chat_id=?',(chat_id,)).fetchone()
+            if (current[0] if current else None)!=expected_project_id:raise APIError('대화의 프로젝트가 변경됐습니다. 다시 불러오세요.',409)
+        if project_id:project_id=self.get(project_id)['id']
+        else:
+            project_id=str(uuid5(NAMESPACE_URL,'gpt-local-chat:'+chat_id))
+            try:home=self.get(project_id)
+            except APIError as exc:
+                if exc.status!=404:raise
+                home=None
+            with self.store.connect() as db:
+                others=db.execute('SELECT 1 FROM chat_projects WHERE project_id=? AND chat_id!=?',(project_id,chat_id)).fetchone()
+            if home and (home['listed'] or others):project_id=str(uuid4());home=None
+            if not home:self.create(title[:120],project_id=project_id,listed=False)
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT project_id FROM chat_projects WHERE chat_id=?',(chat_id,)).fetchone()
+            if (row[0] if row else None)!=expected_project_id:raise APIError('대화의 프로젝트가 변경됐습니다. 다시 불러오세요.',409)
+            db.execute('INSERT OR REPLACE INTO chat_projects VALUES(?,?)',(chat_id,project_id))
+        return self.get(project_id)
+
+    def configure(self, project_id, body):
+        project=self.get(project_id); config=project['config']
+        for key in ('commands','internet','git_push','memory','auto_continue'):
+            if key in body:
+                if type(body[key]) is not bool: raise APIError('프로젝트 권한 값을 확인하세요.')
+                config[key]=body[key]
+        for key,low,high in [('max_steps',1,100),('max_total_steps',1,1000),('context_chars',10000,800000)]:
+            if key in body:
+                if type(body[key]) is not int or not low<=body[key]<=high: raise APIError('작업 한도를 확인하세요.')
+                config[key]=body[key]
+        with self.store.connect() as db: db.execute('UPDATE projects SET config=? WHERE id=?',(encode(config),project_id))
+        return self.get(project_id)

@@ -1,0 +1,1140 @@
+/* API credentials are never persisted in browser storage. */
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const MODEL = "gpt-6.1-sol";
+  let defaultModel = MODEL, outputLimit = 16384, reasoningByModel = {};
+  const HISTORY_KEY = "gpt-local.history.v1";
+  const PREFS_KEY = "gpt-local.preferences.v1";
+  const RECOVERY_KEY = "gpt-local.recovery.v2";
+  let chats = [], activeId = null, configured = false, vaultReady = false, toastTimer;
+  const runs = new Map(), preparations = new Set(), drafts = new Map(), chatErrors = new Map(), unread = new Set();
+  let remoteActive = new Set(), polling = false;
+  const effortLabels = {default:"모델 기본", none:"없음", minimal:"최소", low:"낮음", medium:"보통", high:"높음", xhigh:"매우 높음", max:"최대"};
+  const effortProfiles = new Map();
+  let settingsEfforts = new Map(), effortTicket = 0, effortReady = false, settingsChatId = null;
+  let modelData = null, modelError = "", modelTicket = 0, usageBusy = false;
+  let prefs = { theme: "dark", stream: true, activeId: null, useKnowledge: true, vaultMigrated: false };
+
+  function toast(text) {
+    $("toast").textContent = text;
+    $("toast").hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $("toast").hidden = true; }, 3000);
+  }
+  function showError(text) {
+    $("error-text").textContent = text;
+    $("error-banner").hidden = false;
+  }
+  function storageState(state) {
+    const labels = {loading:"불러오는 중", saving:"저장 중", saved:"저장됨", error:"저장 실패"};
+    const element = $("storage-status");
+    element.dataset.state = state;
+    element.textContent = state === "saved" ? "✓" : state === "error" ? "!" : "…";
+    element.title = labels[state];
+    element.setAttribute("aria-label", labels[state]);
+  }
+  function storePrefs() {
+    prefs.activeId = activeId;
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); }
+    catch { toast("브라우저 저장소를 사용할 수 없습니다. 설정이 유지되지 않을 수 있어요."); }
+  }
+  function persist() {
+    storePrefs();
+  }
+  async function readJSON(path) {
+    const response = await fetch(path);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "로컬 저장소를 읽지 못했습니다.");
+    return data;
+  }
+  async function saveChat(chat) {
+    if (activeId === chat.id) storageState("saving");
+    try {
+      const data = await api("/api/chats/save", {chat});
+      chat.revision = data.chat.revision; chat.updated_at = data.chat.updated_at;
+      for(const key of ['title','pinned','archived','preference_version'])chat[key]=data.chat[key];
+      await window.GPTProjects?.ensureMembership(chat.id);
+      chat.unsaved = false;
+      if (data.warning) chatError(chat, data.warning);
+      try {
+        const backup = JSON.parse(localStorage.getItem(RECOVERY_KEY) || "null");
+        if (backup?.id === chat.id) localStorage.removeItem(RECOVERY_KEY);
+      } catch { /* A previous recovery copy remains untouched if it cannot be read. */ }
+      if (activeId === chat.id) storageState("saved");
+      return data.chat;
+    } catch (error) {
+      chat.unsaved = true;
+      try { localStorage.setItem(RECOVERY_KEY, JSON.stringify(chat)); } catch { /* Reported below. */ }
+      if (activeId === chat.id) storageState("error");
+      throw error;
+    }
+  }
+  async function loadVault() {
+    try {
+      let data = await readJSON("/api/chats");
+      if (!prefs.vaultMigrated) {
+        for (const legacy of chats) {
+          if (!data.chats.some(chat => chat.id === legacy.id)) {
+            await saveChat({...legacy, revision:0, shared:true, concepts:[]});
+          }
+        }
+        data = await readJSON("/api/chats");
+        prefs.vaultMigrated = true;
+      }
+      remoteActive = new Set(data.active_chats || []);
+      for(const pref of data.preferences||[]){const chat=chats.find(c=>c.id===pref.id);if(chat)Object.assign(chat,pref);}
+      const local = chats.filter(chat => runs.has(chat.id) || preparations.has(chat.id) || chat.unsaved);
+      chats = data.chats.map(chat => local.find(item => item.id === chat.id) || chat);
+      for (const chat of local) if (!chats.some(item => item.id === chat.id)) chats.unshift(chat);
+      activeId = chats.some(chat => chat.id === activeId) ? activeId : null;
+      vaultReady = true; persist(); renderConversation();
+      storageState("saved");
+    } catch (error) {
+      showError(error.message + " 원본 기록은 보존됩니다. 저장소를 확인한 뒤 새로고침하세요.");
+      storageState("error");
+    }
+  }
+  async function syncChat(chat) {
+    if (!chat.revision || chat.unsaved) return;
+    const data = await readJSON("/api/chats/get?id=" + encodeURIComponent(chat.id));
+    if (data.generating) throw new Error("서버가 이전 응답을 정리 중입니다. 잠시 후 다시 보내세요.");
+    Object.assign(chat, data.chat);
+    for (const message of chat.messages) {
+      if (message.status === "pending") message.status = "interrupted";
+    }
+  }
+  function loadState() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || "null");
+      if (saved && typeof saved === "object") {
+        prefs.theme = saved.theme === "light" ? "light" : "dark";
+        prefs.stream = saved.stream !== false;
+        prefs.activeId = typeof saved.activeId === "string" ? saved.activeId : null;
+        prefs.useKnowledge = saved.useKnowledge !== false;
+        prefs.vaultMigrated = saved.vaultMigrated === true;
+      }
+      const history = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+      if (Array.isArray(history)) {
+        chats = history.filter(c => c && typeof c.id === "string" && Array.isArray(c.messages)).map(c => ({
+          id: c.id,
+          title: typeof c.title === "string" ? c.title : "새 대화",
+          messages: c.messages.filter(m => m && ["user", "assistant"].includes(m.role) &&
+            typeof m.content === "string").map(m => ({
+              id: typeof m.id === "string" ? m.id : crypto.randomUUID(),
+              role: m.role, content: m.content,
+              status: m.role === "user" ? "complete" :
+                (m.status === "complete" ? "complete" : "interrupted"),
+              note: typeof m.note === "string" ? m.note : "",
+            })),
+        }));
+      }
+      activeId = prefs.activeId;
+    } catch { showError("저장된 대화 기록을 읽지 못했습니다. 새 대화는 사용할 수 있습니다."); }
+    applyTheme();
+    $("streaming").checked = prefs.stream;
+    $("use-knowledge").checked = prefs.useKnowledge;
+  }
+  function applyTheme() {
+    document.documentElement.dataset.theme = prefs.theme;
+    $("theme-label").textContent = prefs.theme === "dark" ? "라이트 모드" : "다크 모드";
+  }
+  const current = () => chats.find(c => c.id === activeId);
+  const isBusy = (chat = current()) => !!chat && (runs.has(chat.id) || preparations.has(chat.id) || remoteActive.has(chat.id));
+  const anyBusy = () => runs.size > 0 || preparations.size > 0 || remoteActive.size > 0;
+  const currentEffort = () => current()?.reasoning_effort || reasoningByModel[defaultModel] || "default";
+  function rememberDraft() { drafts.set(activeId || "new", $("prompt").value); }
+  function chatError(chat, text) {
+    chatErrors.set(chat.id, text);
+    if (chat.id === activeId) showError(text);
+  }
+  window.addEventListener('gpt-open-source',event=>openSource(event.detail));
+  function selectChat(id) {
+    window.GPTProjects?.selectForChat(id);
+    rememberDraft(); activeId = id; unread.delete(id);
+    persist(); renderConversation(); closeSidebar();
+  }
+  async function pollRemote() {
+    const targets = [...remoteActive].filter(id => !runs.has(id) && !preparations.has(id));
+    if (polling || !targets.length) return;
+    polling = true;
+    try {
+      const results = await Promise.allSettled(targets.map(async id => {
+        const data = await readJSON("/api/chats/get?id=" + encodeURIComponent(id));
+        if (runs.has(id) || preparations.has(id)) return;
+        if (!data.generating) {
+          remoteActive.delete(id);
+          const chat = chats.find(item => item.id === id);
+          if (chat && !chat.unsaved) Object.assign(chat, data.chat);
+          if (id === activeId) { rememberDraft(); renderConversation(); }
+          else unread.add(id);
+        }
+      }));
+      if (results.some(result => result.status === "rejected")) $("storage-status").title = "다른 창의 생성 상태를 확인하지 못했습니다.";
+      renderSidebar(); updateControls();
+    } finally { polling = false; }
+  }
+  function syncSidebar() {
+    const mobile = window.matchMedia("(max-width:800px)").matches;
+    const open = $("sidebar").classList.contains("open");
+    $("sidebar").inert = mobile && !open;
+    $("sidebar-overlay").hidden = !mobile || !open;
+    $("menu").setAttribute("aria-expanded", String(mobile && open));
+  }
+  function closeSidebar() {
+    $("sidebar").classList.remove("open");
+    syncSidebar();
+  }
+  function renderSidebar() {
+    const busyIds=chats.filter(chat=>isBusy(chat)).map(chat=>chat.id);
+    const normalChats=chats.filter(chat=>!chat.archived).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||Date.parse(b.updated_at)-Date.parse(a.updated_at));
+    window.GPTProjects?.update(normalChats,activeId,busyIds);
+    window.GPTChatActions?.update(chats,activeId,busyIds);
+    const visibleChats=window.GPTProjects?.visibleChats(normalChats)||normalChats;
+    $("chat-count").textContent = String(visibleChats.length);
+    $("chat-list").replaceChildren();
+    for (const chat of visibleChats) {
+      const row = document.createElement("div");
+      row.className = "chat-row" + (chat.id === activeId ? " active" : "");
+      row.dataset.chatId=chat.id;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = chat.title;
+      button.setAttribute('aria-label',chat.title);
+      if(chat.pinned){const pin=document.createElement('span');pin.className='chat-pin';pin.textContent='⌖';pin.setAttribute('aria-hidden','true');button.prepend(pin);}
+      button.title = chat.title;
+      if (chat.id === activeId) button.setAttribute("aria-current", "page");
+      button.addEventListener("click", () => {
+        selectChat(chat.id);
+      });
+      row.append(button);
+      if (isBusy(chat) || unread.has(chat.id) || chatErrors.has(chat.id)) {
+        const state = document.createElement("span");
+        state.className = "chat-indicator " + (isBusy(chat) ? "generating" : chatErrors.has(chat.id) ? "failed" : "complete");
+        state.title = isBusy(chat) ? "생성 중" : chatErrors.has(chat.id) ? "오류" : "새 응답";
+        state.setAttribute("role", "status"); state.setAttribute("aria-label", state.title);
+        row.append(state);
+      }
+      const more=document.createElement('button');more.type='button';more.className='chat-more';more.textContent='⋯';more.title='채팅 관리';more.setAttribute('aria-label',chat.title+' 더 보기');more.setAttribute('aria-haspopup','menu');
+      more.onclick=()=>window.GPTChatActions?.openFor(chat.id,more);row.append(more);
+      $("chat-list").append(row);
+    }
+  }
+  async function deleteChat(chatId){
+    try{
+      const data=await readJSON('/api/chats/get?id='+encodeURIComponent(chatId));
+      if(data.generating)throw new Error('작업 중인 대화는 완료 후 삭제하세요.');
+      if(!await confirmAction('대화 삭제','“'+data.chat.title+'”을 삭제할까요? Markdown 원본은 로컬 휴지통에 보관됩니다.'))return;
+      await api('/api/chats/archive',{chats:[{id:chatId,revision:data.chat.revision}]});
+      chats=chats.filter(c=>c.id!==chatId);drafts.delete(chatId);unread.delete(chatId);chatErrors.delete(chatId);
+      if(activeId===chatId)activeId=null;
+      persist();renderConversation();window.dispatchEvent(new CustomEvent('gpt-chat-deleted',{detail:{chat_id:chatId}}));
+    }catch(error){showError(error.message);}
+  }
+  function newChat() {
+    rememberDraft(); drafts.set("new", "");
+    activeId = null;
+    $("prompt").value = "";
+    $("error-banner").hidden = true;
+    storePrefs(); renderConversation(); resizeInput(); closeSidebar(); $("prompt").focus();
+  }
+  async function api(path, body) {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-GPT-Request": "1" },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "요청을 처리하지 못했습니다.");
+    return data;
+  }
+  function setKeyState(value) {
+    configured = value;
+    $("connection").classList.toggle("ready", value);
+    $("connection").replaceChildren();
+    $("connection").append(document.createElement("i"));
+    if (!value) $("connection").append(document.createTextNode("키 연결"));
+    $("connection").title = value ? "API 키 저장됨" : "API 키 설정";
+    $("key-dot").classList.toggle("ready", value);
+    $("saved-label").textContent = value ? "저장됨" : "미등록";
+    $("delete-key").hidden = !value;
+    $("save-key").textContent = "저장";
+    $("api-key").placeholder = value ? "새 키" : "sk-…";
+    updateControls();
+  }
+  async function status() {
+    try {
+      const response = await fetch("/api/status");
+      if (!response.ok) throw new Error("로컬 서버에 연결하지 못했습니다.");
+      const data = await response.json();
+      if (data.app !== "openai-local-chat-v1") throw new Error("OpenAI 로컬 앱 서버가 아닙니다. 실행창의 주소를 확인하세요.");
+      defaultModel = data.model; outputLimit = data.max_output_tokens;
+      reasoningByModel = data.reasoning_by_model || {};
+      updateModelLabels();
+      setKeyState(data.configured);
+      if (data.vault_error) showError(data.vault_error);
+      if (!configured) openSettings();
+      else loadModels();
+    } catch (err) { showError(err.message + " start.bat 실행 상태를 확인하세요."); }
+  }
+  function openSettings() {
+    if (isBusy()) return;
+    closeSidebar();
+    settingsChatId = current()?.archived?null:activeId;
+    settingsEfforts = new Map(Object.entries(reasoningByModel));
+    if (current()) settingsEfforts.set(current().model, currentEffort());
+    $("settings-error").hidden = true;
+    $("api-key").value = "";
+    $("api-key").type = "password";
+    $("reveal-key").textContent = "보기";
+    $("model-id").value = current()?.model || defaultModel;
+    $("model-manual").value = $("model-id").value;
+    $("model-search").value = "";
+    drawModels();
+    loadEfforts($("model-id").value);
+    $("output-limit").value = String(outputLimit);
+    if (!$("settings-dialog").open) $("settings-dialog").showModal();
+    if (configured) loadModels();
+  }
+
+  async function loadEfforts(model) {
+    const ticket = ++effortTicket;
+    effortReady = false; $("reasoning-effort").disabled = true; $("save-key").disabled = true;
+    $("reasoning-hint").textContent = "불러오는 중…";
+    try {
+      if (!effortProfiles.has(model)) effortProfiles.set(model, await readJSON("/api/reasoning?model=" + encodeURIComponent(model)));
+      if (ticket !== effortTicket) return;
+      const profile = effortProfiles.get(model), chosen = settingsEfforts.get(model) || "default";
+      const levels = ["default", ...profile.levels];
+      const select = $("reasoning-effort"); select.replaceChildren();
+      if (!levels.includes(chosen)) {
+        const option = document.createElement("option"); option.value = chosen; option.textContent = chosen + " · 미지원";
+        option.selected = true; option.disabled = true; select.append(option);
+      }
+      for (const value of levels) {
+        const option = document.createElement("option"); option.value = value;
+        option.textContent = effortLabels[value] + (value === "default" ? "" : ` · ${value}`);
+        option.selected = value === chosen; select.append(option);
+      }
+      select.disabled = profile.known && !profile.levels.length && chosen === "default";
+      $("reasoning-hint").textContent = profile.known ? profile.levels.length ? "모델별로 기억 · 다음 요청부터 적용" : "추론 설정 미지원" : "지원 범위 미확인 · API가 거절하면 수준을 변경하세요";
+      effortReady = true;
+    } catch (error) { $("reasoning-hint").textContent = error.message; }
+    finally { if (ticket === effortTicket) $("save-key").disabled = !effortReady; }
+  }
+  $("reasoning-effort").addEventListener("change", () => settingsEfforts.set($("model-id").value, $("reasoning-effort").value));
+
+  function drawModels() {
+    const selected = $("model-id").value;
+    const query = $("model-search").value.trim().toLowerCase();
+    const list = $("model-list"); list.replaceChildren();
+    const all = modelData?.models || [];
+    const filtered = all.filter(m => m.id.toLowerCase().includes(query));
+    if (!filtered.some(m => m.id === selected)) {
+      const option = document.createElement("option");
+      option.value = selected; option.selected = true; option.disabled = true;
+      const note = !modelData ? "미조회" : all.some(m => m.id === selected) ? "현재 선택" : "목록에 없음";
+      option.textContent = selected + " · " + note;
+      list.append(option);
+    }
+    const textModels = [], others = [];
+    for (const model of filtered) {
+      const likelyText = /^(gpt-|chatgpt-|o[1-9]|ft:)/i.test(model.id) && !/(image|audio|realtime|transcribe|tts|live|search-preview)/i.test(model.id);
+      (likelyText ? textModels : others).push(model);
+    }
+    for (const [label, models] of [["텍스트 후보",textModels],["기타 모델",others]]) {
+      if (!models.length) continue;
+      const group = document.createElement("optgroup"); group.label = label;
+      for (const model of models) {
+        const option = document.createElement("option"); option.value = model.id;
+        option.textContent = model.id; option.selected = model.id === selected; group.append(option);
+      }
+      list.append(group);
+    }
+    list.disabled = !filtered.length;
+    const note = $("models-status");
+    note.classList.toggle("is-error", !!modelError);
+    note.textContent = modelError || (modelData
+      ? `${all.length}개 · API 조회 ${new Date(modelData.fetched_at).toLocaleTimeString("ko-KR", {hour:"2-digit",minute:"2-digit"})}` + (all.some(m => m.id === selected) ? " · 대화 지원은 모델별 상이" : " · 모델을 선택하세요")
+      : configured ? "모델 목록 조회 중…" : "키 입력 후 ↻로 조회");
+  }
+  async function loadModels(refresh = false) {
+    if (!configured) { drawModels(); return; }
+    const ticket = ++modelTicket;
+    $("refresh-models").disabled = true;
+    modelError = "";
+    if (refresh) modelData = null;
+    drawModels();
+    try {
+      const data = refresh ? await api("/api/models", {}) : await readJSON("/api/models");
+      if (ticket !== modelTicket) return;
+      modelData = data;
+    } catch (error) {
+      if (ticket !== modelTicket) return;
+      modelData = null; modelError = error.message;
+    } finally {
+      if (ticket === modelTicket) { $("refresh-models").disabled = false; drawModels(); }
+    }
+  }
+  async function saveEnteredKey() {
+    const key = $("api-key").value.trim();
+    if (!key) return false;
+    await api("/api/key", {key});
+    $("api-key").value = ""; setKeyState(true);
+    modelData = null; modelError = ""; ++modelTicket;
+    return true;
+  }
+  $("model-search").addEventListener("input", drawModels);
+  $("model-list").addEventListener("change", () => {
+    $("model-id").value = $("model-list").value;
+    $("model-manual").value = $("model-id").value;
+    loadEfforts($("model-id").value);
+  });
+  $("model-manual").addEventListener("input", () => {
+    $("model-id").value = $("model-manual").value.trim(); drawModels();
+    loadEfforts($("model-id").value);
+  });
+  $("refresh-models").addEventListener("click", async () => {
+    $("refresh-models").disabled = true;
+    try { await saveEnteredKey(); await loadModels(true); }
+    catch (error) { modelError = error.message; drawModels(); }
+    finally { $("refresh-models").disabled = false; }
+  });
+
+  const number = value => Number(value).toLocaleString("ko-KR");
+  async function loadLocalUsage() {
+    const usage = await readJSON("/api/usage/local");
+    $("usage-badge").textContent = number(usage.total_tokens) + " 토큰";
+    $("usage-badge").title = usage.period + " · 이 PC에 기록된 토큰";
+    for (const [id, key] of [["local-input","input_tokens"],["local-output","output_tokens"],["local-total","total_tokens"],["local-requests","requests"]]) $(id).textContent = number(usage[key]);
+    $("usage-period").textContent = usage.period + " · UTC";
+    $("local-usage-note").textContent = `${new Date(usage.started_at).toLocaleDateString("ko-KR")} 기록 시작 · 수신한 완료 응답 기준 · 중단 시 누락 가능`;
+  }
+  function drawOrganization(data) {
+    const saved = data.status !== "admin_required";
+    $("organization-status").textContent = !saved ? "관리자 키 필요" : data.status === "ok" ? data.period + " · UTC" : "조회 오류";
+    $("admin-key-status").textContent = saved ? "저장됨" : "선택";
+    $("delete-admin-key").hidden = !saved;
+    const cost = data.costs;
+    $("org-cost").textContent = cost === null ? "—" : !Object.keys(cost).length ? "$0.00" : Object.entries(cost).map(([currency,value]) => {
+      return new Intl.NumberFormat("ko-KR", {style:"currency", currency:currency.toUpperCase(), minimumFractionDigits:2, maximumFractionDigits:4}).format(Number(value));
+    }).join(" · ");
+    $("costs-note").textContent = data.costs_error || (saved ? "조직 전체 · 반영 지연 가능" : "관리자 키로 조회");
+    $("org-tokens").textContent = data.usage ? number(data.usage.total_tokens) : "—";
+    $("org-requests").textContent = data.usage ? number(data.usage.requests) : "—";
+    $("org-token-details").textContent = data.usage ? `입력 ${number(data.usage.input_tokens)} · 출력 ${number(data.usage.output_tokens)}` : "";
+    $("org-usage-note").textContent = data.usage_error || (data.usage ? "텍스트 집계 · 반영 지연 가능" : "관리자 키로 조회");
+    $("usage-updated").textContent = data.fetched_at ? new Date(data.fetched_at).toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"}) + " 조회" : "";
+  }
+  async function refreshUsage(force = false) {
+    if (usageBusy) return;
+    usageBusy = true; $("refresh-usage").disabled = true; $("save-admin-key").disabled = true;
+    $("delete-admin-key").disabled = true; $("usage-error").hidden = true;
+    $("organization-status").textContent = "조회 중…";
+    $("org-cost").textContent = "—"; $("org-tokens").textContent = "—"; $("org-requests").textContent = "—";
+    try {
+      const results = await Promise.allSettled([loadLocalUsage(), api("/api/usage/organization", {refresh:force})]);
+      if (results[1].status === "fulfilled") drawOrganization(results[1].value);
+      else { $("organization-status").textContent = "조회 실패"; throw results[1].reason; }
+      if (results[0].status === "rejected") throw results[0].reason;
+    } catch (error) {
+      $("usage-error").textContent = error.message; $("usage-error").hidden = false;
+    } finally {
+      usageBusy = false; $("refresh-usage").disabled = false; $("save-admin-key").disabled = false;
+      $("delete-admin-key").disabled = false;
+    }
+  }
+  window.addEventListener("gpt-verification-usage",()=>loadLocalUsage().catch(()=>{}));
+  $("usage").addEventListener("click", () => { closeSidebar(); $("usage-dialog").showModal(); refreshUsage(); });
+  $("close-usage").addEventListener("click", () => $("usage-dialog").close());
+  $("refresh-usage").addEventListener("click", () => refreshUsage(true));
+  $("usage-dialog").addEventListener("close", () => { $("admin-key").value = ""; });
+  $("admin-key-form").addEventListener("submit", async event => {
+    event.preventDefault(); if (usageBusy) return;
+    $("save-admin-key").disabled = true; $("usage-error").hidden = true;
+    try {
+      await api("/api/admin-key", {key:$("admin-key").value.trim()}); $("admin-key").value = "";
+      await refreshUsage(true);
+    } catch (error) { $("usage-error").textContent = error.message; $("usage-error").hidden = false; }
+    finally { $("save-admin-key").disabled = false; }
+  });
+  $("delete-admin-key").addEventListener("click", async () => {
+    if (usageBusy || !await confirmAction("관리자 키 삭제", "이 PC에 저장한 관리자 키를 삭제할까요?")) return;
+    try { await api("/api/admin-key/delete", {}); await refreshUsage(); }
+    catch (error) { $("usage-error").textContent = error.message; $("usage-error").hidden = false; }
+  });
+  function confirmAction(title, text) {
+    return new Promise(resolve => {
+      $("confirm-title").textContent = title;
+      $("confirm-text").textContent = text;
+      const dialog = $("confirm-dialog");
+      let answer = false;
+      $("confirm-ok").onclick = () => { answer = true; dialog.close(); };
+      $("confirm-cancel").onclick = () => dialog.close();
+      dialog.addEventListener("close", () => resolve(answer), { once: true });
+      dialog.showModal();
+    });
+  }
+  async function copy(text, button, label = "복사됨 ✓") {
+    try {
+      await navigator.clipboard.writeText(text);
+      const old = button.textContent;
+      button.textContent = label;
+      setTimeout(() => { button.textContent = old; }, 1600);
+    } catch { toast("복사하지 못했습니다. 텍스트를 선택한 뒤 Ctrl+C로 복사하세요."); }
+  }
+  function actionButton(text, action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = text;
+    button.addEventListener("click", () => action(button));
+    return button;
+  }
+  function markdown(target, source, highlight = true, context = null) {
+    if (!window.marked || !window.DOMPurify) {
+      target.textContent = source;
+      showError("Markdown 라이브러리를 읽지 못했습니다. static/vendor 폴더를 확인하세요.");
+      return;
+    }
+    const fileLinks=context&&window.GPTFileLinks?window.GPTFileLinks.parse(source):null;
+    target.innerHTML = DOMPurify.sanitize(fileLinks?fileLinks.html:marked.parse(source, { gfm: true, breaks: false }), {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: ["img", "style", "form", "input", "textarea", "button", "iframe", "object", "embed", "video", "audio"],
+      FORBID_ATTR: ["style", "id", "name"],
+    });
+    const fileAnchors=fileLinks?window.GPTFileLinks.bind(target,context,fileLinks.references):new Set();
+    for (const link of target.querySelectorAll("a")) {
+      if(fileAnchors.has(link))continue;
+      const href = link.getAttribute("href") || "";
+      const verification=href.match(/^\/api\/verification\/([a-f0-9-]+)\/report(?:\?|$)/i);
+      const evidence=href.match(/^\/api\/evidence\/(ev_[a-f0-9]{24})(?:#q-([a-f0-9]{16}))?$/i);
+      if(evidence&&window.GPTEvidence) {
+        link.addEventListener("click",event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();window.GPTEvidence.openSource(evidence[1],context,evidence[2]);});
+        continue;
+      }
+      if(verification&&window.GPTVerifier) {
+        link.addEventListener("click",event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();window.GPTVerifier.openJob(verification[1]);});
+        continue;
+      }
+      if (!/^(https?:\/\/|mailto:)/i.test(href) && !/^\/api\/(?:artifacts\/[a-f0-9-]+$|files\/download\?|projects\/download\?)/i.test(href)) link.removeAttribute("href");
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+    for (const table of target.querySelectorAll("table")) {
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      table.before(wrap); wrap.append(table);
+    }
+    for (const pre of target.querySelectorAll("pre")) {
+      const code = pre.querySelector("code");
+      if (!code) continue;
+      const raw = code.textContent;
+      const lang = [...code.classList].find(c => c.startsWith("language-"))?.slice(9) || "text";
+      const block = document.createElement("div");
+      block.className = "code-block";
+      const toolbar = document.createElement("div");
+      toolbar.className = "code-toolbar";
+      const label = document.createElement("span");
+      label.className = "code-language";
+      label.textContent = lang;
+      const actions = document.createElement("div");
+      actions.className = "code-actions";
+      const wrap = actionButton("줄바꿈", button => {
+        const wrapped = pre.classList.toggle("wrap-code");
+        button.textContent = wrapped ? "가로 스크롤" : "줄바꿈";
+      });
+      const copyCode = actionButton("코드 복사", button => copy(raw, button));
+      copyCode.setAttribute("aria-label", lang + " 코드 복사");
+      actions.append(wrap, copyCode);
+      toolbar.append(label, actions);
+      pre.before(block); block.append(toolbar, pre);
+      if (highlight && window.hljs && raw.length < 100000 && hljs.getLanguage(lang)) {
+        hljs.highlightElement(code);
+      }
+    }
+  }
+  if(window.GPTFileLinks)window.GPTFileLinks.renderPreview=(target,source)=>markdown(target,source);
+  function makeMessage(message, chat) {
+    const article = document.createElement("article");
+    article.className = "message " + message.role;
+    article.dataset.messageId = message.id;
+    article.dataset.chatId = chat.id;
+    if (message.role === "assistant") {
+      const heading = document.createElement("div");
+      heading.className = "message-heading";
+      const avatar = document.createElement("span");
+      avatar.className = "message-avatar"; avatar.textContent = "✳";
+      const meta = document.createElement("small"); meta.textContent = message.model || chat.model || defaultModel;
+      heading.append(avatar, meta); article.append(heading);
+    }
+    const content = document.createElement("div");
+    content.className = "message-content" + (message.role === "assistant" ? " markdown" : "");
+    article.append(content);
+    updateMessageContent(article, message);
+    const actions = document.createElement("div");
+    actions.className = "message-actions";
+    const copyButton = actionButton("복사", button => copy(message.content, button));
+    copyButton.title = message.role === "assistant" ? "Markdown 복사" : "메시지 복사";
+    actions.append(copyButton);
+    if(message.role==="assistant"&&window.GPTVerifier) {
+      const verify=actionButton("검증",()=>window.GPTVerifier.open({chatId:chat.id,messageId:message.id}));
+      verify.className="message-verify";verify.hidden=!message.content||message.status==="pending";actions.append(verify);
+    }
+    if (message.role === "assistant" && chat.messages.at(-1)?.id === message.id) {
+      const retry = actionButton("다시 생성", async () => {
+        if (isBusy(chat)) return;
+        preparations.add(chat.id); updateControls(); renderSidebar();
+        try { await syncChat(chat); chat.messages.pop(); }
+        catch (error) { chatError(chat, error.message); return; }
+        finally { preparations.delete(chat.id); updateControls(); renderSidebar(); }
+        generate(chat);
+      });
+      retry.disabled = isBusy(chat);
+      actions.append(retry);
+    }
+    article.append(actions);
+    return article;
+  }
+  function updateMessageContent(article, message) {
+    const verify=article.querySelector(".message-verify");
+    if(verify)verify.hidden=!message.content||message.status==="pending";
+    const meta = article.querySelector(".message-heading small");
+    if (meta) {
+      meta.textContent = message.model || current()?.model || defaultModel;
+      if (message.reasoning_effort && message.reasoning_effort !== "default") meta.textContent += " · " + (effortLabels[message.reasoning_effort] || message.reasoning_effort);
+      if (Number.isInteger(message.usage?.total_tokens)) {
+        meta.textContent += " · " + number(message.usage.total_tokens) + " 토큰";
+        meta.title = `입력 ${number(message.usage.input_tokens)} · 출력 ${number(message.usage.output_tokens)}`;
+      }
+    }
+    const content = article.querySelector(".message-content");
+    if (message.role === "user") content.textContent = message.content;
+    else if (!message.content && message.status === "pending") {
+      const dots = document.createElement("div"); dots.className = "thinking";
+      dots.setAttribute("aria-label", "답변 생성 중");
+      dots.append(document.createElement("span"), document.createElement("span"), document.createElement("span"));
+      content.replaceChildren(dots);
+    } else markdown(content, message.content, message.status !== "pending",{chatId:article.dataset.chatId,messageId:message.id});
+    article.querySelector(".message-status")?.remove();
+    article.querySelector(".memory-sources")?.remove();
+    if (message.sources?.length) {
+      const sources = document.createElement("details"); sources.className = "memory-sources";
+      const summary = document.createElement("summary"); summary.textContent = `참고 대화 ${message.sources.length}`;
+      sources.append(summary);
+      message.sources.forEach((source, index) => {
+        const row = document.createElement("div"); row.className = "memory-source";
+        row.append(actionButton(`[기억${index + 1}] ${source.title} · ${source.role === "user" ? "사용자" : "모델 답변"}`, () => openSource(source)));
+        const quote = document.createElement("p"); quote.textContent = source.excerpt;
+        row.append(quote); sources.append(row);
+      });
+      article.append(sources);
+    }
+    if (["failed", "interrupted"].includes(message.status) || message.note) {
+      const note = document.createElement("p"); note.className = "message-status";
+      note.classList.toggle("is-paused",message.status==="interrupted");
+      note.textContent = message.note || "응답이 중단되었습니다. 미완성 응답은 다음 질문의 문맥에서 제외됩니다.";
+      article.append(note);
+    }
+  }
+  function renderConversation() {
+    window.GPTAgent?.selectChat(activeId);
+    const chat = current();
+    $("prompt").value = drafts.get(activeId || "new") || "";
+    $("error-banner").hidden = !chatErrors.has(activeId);
+    if (chatErrors.has(activeId)) $("error-text").textContent = chatErrors.get(activeId);
+    const hasMessages = !!chat?.messages.length;
+    document.querySelector(".main").classList.toggle("is-empty", !hasMessages);
+    $("welcome").hidden = hasMessages;
+    $("starter-actions").hidden = hasMessages;
+    $("messages").hidden = !hasMessages;
+    $("messages").replaceChildren();
+    $("chat-memory-controls").hidden = !hasMessages;
+    $("chat-memory-controls").open = false;
+    $("chat-concepts").value = (chat?.concepts || []).join(", ");
+    $("chat-shared").checked = chat?.shared !== false;
+    if (chat) for (const message of chat.messages) $("messages").append(makeMessage(message, chat));
+    document.title = hasMessages ? chat.title + " · GPT Local" : "GPT Local";
+    updateModelLabels();
+    renderSidebar(); updateControls();
+    resizeInput();
+    if (hasMessages) scrollBottom();
+    else { $("scroll-area").scrollTop = 0; $("jump-bottom").hidden = true; }
+    window.dispatchEvent(new CustomEvent("gpt-conversation-rendered",{detail:{chatId:activeId}}));
+  }
+  function updateModelLabels() {
+    const model = current()?.model || defaultModel;
+    $("model-badge").textContent = model;
+    $("effort-badge").textContent = effortLabels[currentEffort()] || currentEffort();
+    $("effort-badge").hidden = currentEffort() === "default";
+  }
+  function nearBottom() {
+    const area = $("scroll-area");
+    return area.scrollHeight - area.scrollTop - area.clientHeight < 130;
+  }
+  function scrollBottom() {
+    $("scroll-area").scrollTop = $("scroll-area").scrollHeight;
+    $("jump-bottom").hidden = true;
+  }
+  function resizeInput() {
+    const input = $("prompt");
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 260) + "px";
+    $("char-count").textContent = input.value.length > 1000 ? input.value.length.toLocaleString() + "자" : "";
+    updateControls();
+  }
+  function updateControls() {
+    const busy = isBusy();
+    const archived=!!current()?.archived;
+    $("send").disabled = busy || archived || !vaultReady || !$("prompt").value.trim();
+    $("prompt").readOnly=archived;
+    $("send").hidden = busy;
+    $("stop").hidden = !busy;
+    $("stop").disabled = !runs.has(activeId) && !(window.GPTAgent?.enabled && remoteActive.has(activeId));
+    $("new-chat").disabled = false;
+    $("settings").disabled = busy;
+    $("open-model-settings").disabled = busy;
+    $("connection").disabled = busy;
+    $("attach").disabled = busy || archived;
+    $("clear-history").disabled = anyBusy();
+    $("export").disabled = !current()?.messages.length;
+    $("save-chat-memory").disabled = busy || archived || !vaultReady;
+    $("knowledge").disabled = !vaultReady;
+  }
+  async function sendMessage() {
+    const question = $("prompt").value.trim();
+    if (isBusy() || current()?.archived || !vaultReady || !question) return;
+    if (!configured) { openSettings(); return; }
+    await window.GPTProjects?.ready;
+    if(isBusy()||!vaultReady)return;
+    let chat = current();
+    if (!chat) {
+      chat = { id: crypto.randomUUID(), title: question.replace(/\s+/g, " ").slice(0, 38), messages: [], revision:0, shared:true, concepts:[], model:defaultModel, reasoning_effort:reasoningByModel[defaultModel] || "default" };
+      window.GPTProjects?.adoptChat(chat.id);
+      chats.unshift(chat); activeId = chat.id; drafts.delete("new");
+    }
+    preparations.add(chat.id); updateControls(); renderSidebar();
+    try { if (chat) await syncChat(chat); }
+    catch (error) { chatError(chat, error.message); return; }
+    finally { preparations.delete(chat.id); updateControls(); renderSidebar(); }
+    chat.messages.push({ id: crypto.randomUUID(), role: "user", content: question, status: "complete", note: "" });
+    drafts.set(chat.id, "");
+    if (activeId === chat.id) { $("prompt").value = ""; resizeInput(); }
+    await generate(chat);
+  }
+  async function generate(chat) {
+    if (isBusy(chat)) return;
+    const job = {controller:new AbortController(), stream:prefs.stream, useKnowledge:prefs.useKnowledge};
+    runs.set(chat.id, job); chatErrors.delete(chat.id); unread.delete(chat.id);
+    const answer = { id: crypto.randomUUID(), role: "assistant", content: "", status: "pending", note: "", sources:[], model:chat.model || defaultModel, reasoning_effort:chat.reasoning_effort || "default", usage:{} };
+    chat.messages.push(answer);
+    persist();
+    if (activeId === chat.id) { rememberDraft(); renderConversation(); }
+    else { renderSidebar(); updateControls(); }
+    let lastRender = 0, completed = false, saved = false, paused = false;
+    const refresh = (force = false) => {
+      if (activeId !== chat.id) return;
+      if (!force && performance.now() - lastRender < 90) return;
+      lastRender = performance.now();
+      const follow = nearBottom();
+      const article = [...$("messages").children].find(item => item.dataset.messageId === answer.id);
+      if (!article) return;
+      updateMessageContent(article, answer);
+      if (follow) scrollBottom();
+    };
+    try {
+      await saveChat(chat);
+      saved = true;
+      if (job.controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const payload = {chat_id:chat.id, answer_id:answer.id, revision:chat.revision,
+          stream: job.stream, use_knowledge:job.useKnowledge};
+      const useAgent = window.GPTAgent && await window.GPTAgent.ready;
+      const response = useAgent ? await window.GPTAgent.submit(payload, job) : await fetch("/api/chat", {
+        method: "POST", signal: job.controller.signal,
+        headers: { "Content-Type": "application/json", "X-GPT-Request": "1" },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || `서버 오류 (HTTP ${response.status})`);
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      function consume(line) {
+        if (!line.trim()) return;
+        const item = JSON.parse(line);
+        if (item.type === "delta") {
+          answer.content += item.content;
+          refresh();
+        } else if (item.type === "reset" || item.type === "replace") {
+          answer.content = item.content || "";
+          refresh(true);
+        } else if (item.type === "memory") {
+          answer.sources = item.sources || [];
+          refresh(true);
+        } else if (item.type === "model") {
+          answer.model = item.model; answer.reasoning_effort = item.reasoning_effort || answer.reasoning_effort; refresh(true);
+        } else if (item.type === "error") throw new Error(item.error);
+        else if (item.type === "done") {
+          completed = true;
+          if (item.revision) chat.revision = item.revision;
+          if (item.model) answer.model = item.model;
+          answer.usage = item.usage || {};
+          if(item.finish_reason==="paused"){paused=true;answer.note=item.note||"설정한 작업 한도에서 일시 정지했습니다.";}
+          if (item.warning) chatError(chat, item.warning);
+          if (item.finish_reason === "length") answer.note = "응답 길이 제한에 도달했습니다. 이어서 작성해 달라고 요청하세요.";
+          if (item.finish_reason === "content_filter") answer.note = "모델의 콘텐츠 필터에 의해 일부 응답이 제한되었습니다.";
+        }
+      }
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let index;
+          while ((index = buffer.indexOf("\n")) !== -1) {
+            const line = buffer.slice(0, index); buffer = buffer.slice(index + 1); consume(line);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) consume(buffer);
+      } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+      if (!completed) throw new Error("연결이 끊겨 응답을 완성하지 못했습니다.");
+      answer.status = paused ? "interrupted" : "complete";
+    } catch (err) {
+      if (err.name === "AbortError") {
+        answer.status = "interrupted";
+        answer.note = "응답 표시를 중단했습니다. 미완성 응답은 다음 질문의 문맥에서 제외됩니다.";
+        toast("중단 요청을 보냈습니다. 공급자 측 생성은 잠시 계속될 수 있습니다.");
+      } else {
+        answer.status = "failed";
+        answer.note = "응답을 완성하지 못했습니다. 다시 생성할 수 있습니다.";
+        chatError(chat, err.message || "요청에 실패했습니다.");
+      }
+    } finally {
+      if (saved) {
+        try {
+          const data = await readJSON("/api/chats/get?id=" + encodeURIComponent(chat.id));
+          chat.revision = data.chat.revision;
+          const stored = data.chat.messages.find(message => message.id === answer.id);
+          if (!data.generating && stored && stored.status !== "pending") Object.assign(answer, stored);
+          if (data.generating) remoteActive.add(chat.id); else remoteActive.delete(chat.id);
+        } catch (error) { chatError(chat, "응답의 로컬 저장 상태를 확인하지 못했습니다. " + error.message); }
+      }
+      runs.delete(chat.id);
+      if (activeId !== chat.id) unread.add(chat.id);
+      refresh(true); persist(); renderSidebar(); updateControls();
+      if (activeId === chat.id) {
+        const article = [...$("messages").children].find(item => item.dataset.messageId === answer.id);
+        article?.querySelectorAll(".message-actions button").forEach(button => { button.disabled = isBusy(chat); });
+      }
+      loadLocalUsage().catch(() => { $("usage-badge").textContent = "확인 필요"; });
+    }
+  }
+  async function attachFiles(files) {
+    if (isBusy() || !files?.length) return;
+    const draftId = activeId || "new";
+    rememberDraft();
+    let additions = "", size = 0;
+    try {
+      for (const file of files) {
+        size += file.size;
+        if (size > 750000) throw new Error("한 번에 최대 750KB의 텍스트 파일을 붙일 수 있습니다.");
+        const text = await file.text();
+        if (text.includes("\0")) throw new Error("텍스트·코드 파일만 사용할 수 있습니다.");
+        const ext = file.name.split(".").at(-1).toLowerCase();
+        const aliases = { py:"python", js:"javascript", ts:"typescript", sh:"bash", cs:"csharp", md:"markdown", yml:"yaml", rs:"rust", ps1:"powershell", kt:"kotlin" };
+        const lang = aliases[ext] || (/^[a-z0-9]+$/.test(ext) ? ext : "text");
+        const longest = Math.max(2, ...(text.match(/`+/g) || []).map(s => s.length));
+        const fence = "`".repeat(longest + 1);
+        additions += `\n\n파일: ${file.name}\n${fence}${lang}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
+      }
+      const text = drafts.get(draftId) || "";
+      if (text.length + additions.length > 900000) throw new Error("입력 내용이 너무 깁니다. 파일을 나누어 첨부하세요.");
+      drafts.set(draftId, text + additions.trimEnd());
+      if ((activeId || "new") === draftId) { $("prompt").value = drafts.get(draftId); resizeInput(); $("prompt").focus(); }
+      toast("파일 추가됨");
+    } catch (err) { showError(err.message); }
+    $("file-input").value = "";
+  }
+  function exportChat() {
+    const chat = current();
+    if (!chat?.messages.length) return;
+    const text = `# ${chat.title}\n\n모델: ${chat.model || defaultModel}\n\n` + chat.messages.map(m =>
+      `## ${m.role === "user" ? "나" : "ChatGPT · " + (m.model || chat.model || defaultModel)}\n\n${m.content}${m.status !== "complete" ? "\n\n> 미완성 응답" : ""}\n`).join("\n---\n\n");
+    const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = "gpt-local-" + new Date().toISOString().slice(0, 10) + ".md";
+    a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function openSource(source) {
+    try {
+      const data = await readJSON("/api/chats/get?id=" + encodeURIComponent(source.chat_id));
+      const old = chats.findIndex(chat => chat.id === source.chat_id);
+      if (old < 0) chats.unshift(data.chat); else if (!runs.has(source.chat_id) && !preparations.has(source.chat_id)) Object.assign(chats[old], data.chat);
+      if (data.generating) remoteActive.add(source.chat_id);
+      $("knowledge-dialog").close(); selectChat(source.chat_id);
+      const article = [...$("messages").children].find(element => element.dataset.messageId === source.message_id);
+      article?.scrollIntoView({block:"center"});
+    } catch (error) { toast("출처 대화를 열지 못했습니다. " + error.message); }
+  }
+  function knowledgeError(error) {
+    $("knowledge-error").textContent = error.message;
+    $("knowledge-error").hidden = false;
+  }
+  function drawKnowledge(graph) {
+    $("knowledge-stats").replaceChildren();
+    for (const [label, value] of [["대화",graph.chat_count],["공유",graph.shared_count],["개념",graph.nodes.length],["함께 등장",graph.relations.length]]) {
+      const stat = document.createElement("div"); stat.className = "knowledge-stat";
+      const number = document.createElement("strong"); number.textContent = String(value);
+      const caption = document.createElement("span"); caption.textContent = label;
+      stat.append(number, caption); $("knowledge-stats").append(stat);
+    }
+    $("vault-folder").textContent = graph.folder;
+    $("concept-definitions").value = graph.definitions.map(node => node.label + (node.aliases.length ? " = " + node.aliases.join(", ") : "")).join("\n");
+    $("concept-graph").replaceChildren();
+    if (!graph.nodes.length) {
+      const empty = document.createElement("p"); empty.className = "empty-knowledge";
+      empty.textContent = "개념 없음";
+      $("concept-graph").append(empty);
+      document.querySelector(".alias-editor").open = true;
+    }
+    for (const node of graph.nodes) {
+      const card = document.createElement("div"); card.className = "concept-card";
+      const title = document.createElement("strong"); title.textContent = node.label;
+      card.append(title);
+      if (node.aliases.length) {
+        const aliases = document.createElement("small"); aliases.textContent = node.aliases.join(" · "); card.append(aliases);
+      }
+      const links = graph.mentions.filter(edge => edge.concept_id === node.id);
+      for (const link of links) {
+        const chat = graph.chats.find(item => item.id === link.chat_id);
+        if (chat) card.append(actionButton("↳ " + chat.title, () => openSource({chat_id:chat.id})));
+      }
+      const related = graph.relations.filter(edge => edge.from === node.id || edge.to === node.id)
+        .map(edge => graph.nodes.find(other => other.id === (edge.from === node.id ? edge.to : edge.from))?.label).filter(Boolean);
+      if (related.length) {
+        const relations = document.createElement("div"); relations.className = "related-concepts";
+        relations.setAttribute("role", "group"); relations.setAttribute("aria-label", "함께 등장한 개념");
+        for (const label of related) {
+          const chip = actionButton(label, () => {
+            $("knowledge-query").value = label;
+            $("knowledge-search").requestSubmit();
+          });
+          chip.title = label + " 검색";
+          relations.append(chip);
+        }
+        card.append(relations);
+      }
+      $("concept-graph").append(card);
+    }
+  }
+  async function openKnowledge() {
+    closeSidebar();
+    $("knowledge-error").hidden = true;
+    $("knowledge-results").replaceChildren();
+    $("restore-recovery").hidden = !localStorage.getItem(RECOVERY_KEY);
+    $("knowledge-dialog").showModal();
+    try { drawKnowledge(await readJSON("/api/knowledge")); }
+    catch (error) { knowledgeError(error); }
+  }
+
+  $("knowledge").addEventListener("click", () => window.PersonalMemory.open());
+  window.addEventListener('gpt-open-vault',openKnowledge);
+  $("close-knowledge").addEventListener("click", () => $("knowledge-dialog").close());
+  $("reload-vault").addEventListener("click", async () => {
+    await loadVault();
+    try { drawKnowledge(await readJSON("/api/knowledge")); } catch (error) { knowledgeError(error); }
+  });
+  $("restore-recovery").addEventListener("click", async () => {
+    try {
+      const chat = JSON.parse(localStorage.getItem(RECOVERY_KEY) || "null");
+      if (!chat) throw new Error("복원할 임시본이 없습니다.");
+      const restored = {...chat, id:crypto.randomUUID(), revision:0, title:chat.title.slice(0, 180) + " (임시본 복원)"};
+      for (const message of restored.messages) if (message.status === "pending") message.status = "interrupted";
+      await saveChat(restored);
+      localStorage.removeItem(RECOVERY_KEY);
+      await loadVault(); activeId = restored.id; persist(); renderConversation();
+      $("knowledge-dialog").close(); toast("임시본 복원됨");
+    } catch (error) { knowledgeError(error); }
+  });
+  $("knowledge-search").addEventListener("submit", async event => {
+    event.preventDefault(); $("knowledge-error").hidden = true;
+    try {
+      const data = await api("/api/knowledge/search", {query:$("knowledge-query").value});
+      $("knowledge-results").replaceChildren();
+      for (const source of data.sources) {
+        const item = document.createElement("div"); item.className = "knowledge-result";
+        item.append(actionButton(source.title + " · " + (source.role === "user" ? "사용자" : "모델 답변"), () => openSource(source)));
+        const quote = document.createElement("p"); quote.textContent = source.excerpt;
+        item.append(quote); $("knowledge-results").append(item);
+      }
+      if (!data.sources.length) $("knowledge-results").textContent = "검색 결과 없음";
+    } catch (error) { knowledgeError(error); }
+  });
+  $("save-definitions").addEventListener("click", async () => {
+    $("knowledge-error").hidden = true;
+    try {
+      const concepts = $("concept-definitions").value.split("\n").map(line => line.trim()).filter(Boolean).map(line => {
+        const index = line.indexOf("=");
+        return {label:(index < 0 ? line : line.slice(0, index)).trim(),
+          aliases:index < 0 ? [] : line.slice(index + 1).split(",").map(alias => alias.trim()).filter(Boolean)};
+      });
+      drawKnowledge(await api("/api/knowledge/concepts", {concepts}));
+      toast("저장됨");
+    } catch (error) { knowledgeError(error); }
+  });
+  $("save-chat-memory").addEventListener("click", async () => {
+    const chat = current();
+    if (isBusy(chat) || !chat) return;
+    const concepts = $("chat-concepts").value.split(",").map(label => label.trim()).filter(Boolean);
+    const proposed = {...chat, concepts, shared:$("chat-shared").checked};
+    try {
+      await saveChat(proposed); Object.assign(chat, proposed);
+      $("chat-memory-controls").open = false;
+      toast("저장됨");
+    } catch (error) { showError(error.message); }
+  });
+  $("use-knowledge").addEventListener("change", () => { prefs.useKnowledge = $("use-knowledge").checked; storePrefs(); });
+
+  $("new-chat").addEventListener("click", newChat);
+  window.addEventListener('gpt-project-navigate',newChat);
+  window.addEventListener('gpt-project-new-chat',newChat);
+  window.addEventListener('gpt-projects-changed',()=>{rememberDraft();window.GPTProjects?.selectForChat(activeId);renderConversation();});
+  window.addEventListener('gpt-chat-actions-ready',renderSidebar);
+  window.addEventListener('gpt-chat-action-error',event=>showError(event.detail));
+  window.addEventListener('gpt-chat-delete-request',event=>deleteChat(event.detail.chat_id));
+  window.addEventListener('gpt-chat-preferences',async event=>{
+    const pref=event.detail.preferences,chat=chats.find(c=>c.id===pref.id);if(chat)Object.assign(chat,pref);
+    if(!chat&&!pref.archived){await loadVault();return;}
+    if(Object.hasOwn(event.detail.changes,'archived')){
+      if(pref.archived&&activeId===pref.id){rememberDraft();activeId=null;}
+      persist();renderConversation();
+    }else{renderSidebar();updateControls();if(activeId===pref.id)document.title=pref.title+' · GPT Local';}
+  });
+  $("composer").addEventListener("submit", event => { event.preventDefault(); sendMessage(); });
+  $("prompt").addEventListener("input", () => { rememberDraft(); resizeInput(); });
+  $("prompt").addEventListener("keydown", event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      const input = $("prompt");
+      input.setRangeText("    ", input.selectionStart, input.selectionEnd, "end"); resizeInput();
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
+      event.preventDefault(); newChat();
+    }
+  });
+  $("stop").addEventListener("click", async () => {
+    const chatId = activeId;
+    if (window.GPTAgent?.enabled) {
+      try { await window.GPTAgent.cancelChat(chatId); }
+      catch (error) { showError(error.message); }
+    }
+    runs.get(chatId)?.controller.abort();
+  });
+  window.addEventListener("gpt-agent-event", event => {
+    const {run, event:item} = event.detail;
+    if (runs.has(run.chat_id)) return;
+    const chat = chats.find(value => value.id === run.chat_id);
+    const answer = chat?.messages.find(value => value.id === run.answer_id);
+    if (!answer) return;
+    if (item.type === "round.start") answer.content = "";
+    if (item.type === "text.delta") answer.content += item.data.text;
+    if (item.type === "settled") {
+      const result = item.data;
+      answer.content = result.content;
+      answer.status = result.status === "completed" ? "complete" : "interrupted";
+      answer.note = result.note;
+      answer.usage = result.usage;
+      remoteActive.delete(run.chat_id);
+      if (run.chat_id !== activeId) unread.add(run.chat_id);
+    }
+    if (run.chat_id === activeId && ["text.delta","round.start","settled"].includes(item.type)) renderConversation();
+  });
+  $("settings").addEventListener("click", openSettings);
+  $("open-model-settings").addEventListener("click", openSettings);
+  $("connection").addEventListener("click", openSettings);
+  $("close-settings").addEventListener("click", () => $("settings-dialog").close());
+  $("settings-dialog").addEventListener("close", () => { $("api-key").value = ""; $("api-key").type = "password"; });
+  $("reveal-key").addEventListener("click", () => {
+    const input = $("api-key"); input.type = input.type === "password" ? "text" : "password";
+    $("reveal-key").textContent = input.type === "password" ? "보기" : "숨김";
+  });
+  $("key-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!effortReady) return;
+    const key = $("api-key").value.trim();
+    if (!key && !configured) { $("settings-error").textContent = "저장할 OpenAI API 키를 입력하세요."; $("settings-error").hidden = false; return; }
+    $("save-key").disabled = true; $("settings-error").hidden = true;
+    try {
+      if (await saveEnteredKey()) {
+        await loadModels(true);
+        if (!modelData?.models.some(m => m.id === $("model-id").value)) {
+          $("settings-error").textContent = modelError || "키를 저장했습니다. 사용할 모델을 선택하세요.";
+          $("settings-error").hidden = false;
+          return;
+        }
+      }
+      const model = $("model-id").value.trim();
+      const effort = $("reasoning-effort").value;
+      const settings = await api("/api/settings", {model, reasoning_effort:effort, max_output_tokens:Number($("output-limit").value)});
+      defaultModel = settings.model; outputLimit = settings.max_output_tokens;
+      reasoningByModel = settings.reasoning_by_model;
+      const chat = chats.find(item => item.id === settingsChatId);
+      if (chat) {
+        await syncChat(chat);
+        const proposed = {...chat, model:defaultModel, reasoning_effort:effort};
+        await saveChat(proposed); Object.assign(chat, proposed);
+      }
+      updateModelLabels();
+      $("settings-dialog").close(); $("prompt").focus();
+      toast("저장됨");
+    } catch (err) {
+      $("settings-error").textContent = err.message; $("settings-error").hidden = false;
+    } finally { $("save-key").disabled = !effortReady; }
+  });
+  $("delete-key").addEventListener("click", async () => {
+    if (!await confirmAction("저장된 키 삭제", "암호화된 OpenAI API 키를 이 PC에서 삭제할까요? 다음 사용 시 다시 입력해야 합니다.")) return;
+    try {
+      await api("/api/key/delete", {}); setKeyState(false); $("api-key").value = ""; toast("키 삭제됨");
+      modelData = null; modelError = ""; ++modelTicket; $("refresh-models").disabled = false; drawModels();
+    } catch (err) { $("settings-error").textContent = err.message; $("settings-error").hidden = false; }
+  });
+  $("clear-history").addEventListener("click", async () => {
+    if (anyBusy() || !vaultReady || !await confirmAction("모든 대화 삭제", "현재 목록의 모든 대화를 공유 검색에서 제외할까요? Markdown 원본은 data/trash에 보관합니다. 다른 브라우저에서도 목록에서 사라집니다.")) return;
+    try {
+      await api("/api/chats/archive", {chats:chats.map(chat => ({id:chat.id, revision:chat.revision}))});
+      chats = []; activeId = null; persist(); renderConversation(); toast("휴지통으로 이동됨");
+    } catch (error) { $("settings-error").textContent = error.message; $("settings-error").hidden = false; }
+  });
+  $("streaming").addEventListener("change", () => { prefs.stream = $("streaming").checked; storePrefs(); });
+  $("theme").addEventListener("click", () => { prefs.theme = prefs.theme === "dark" ? "light" : "dark"; applyTheme(); storePrefs(); });
+  $("attach").addEventListener("click", () => $("file-input").click());
+  $("file-input").addEventListener("change", () => attachFiles($("file-input").files));
+  $("prompt").addEventListener("dragover", event => { event.preventDefault(); });
+  $("prompt").addEventListener("drop", event => {
+    if (event.dataTransfer.files.length) { event.preventDefault(); attachFiles(event.dataTransfer.files); }
+  });
+  $("export").addEventListener("click", exportChat);
+  $("dismiss-error").addEventListener("click", () => { chatErrors.delete(activeId); $("error-banner").hidden = true; renderSidebar(); });
+  $("menu").addEventListener("click", () => { $("sidebar").classList.add("open"); syncSidebar(); });
+  $("sidebar-overlay").addEventListener("click", closeSidebar);
+  $("jump-bottom").addEventListener("click", scrollBottom);
+  $("scroll-area").addEventListener("scroll", () => { $("jump-bottom").hidden = nearBottom() || !current()?.messages.length; });
+  document.querySelectorAll(".suggestion").forEach(button => button.addEventListener("click", () => {
+    $("prompt").value = button.dataset.prompt; rememberDraft(); resizeInput(); $("prompt").focus();
+  }));
+  window.addEventListener("beforeunload", persist);
+  window.addEventListener("resize", syncSidebar);
+  syncSidebar(); loadState(); renderConversation(); resizeInput(); loadVault(); status();
+  loadLocalUsage().catch(() => { $("usage-badge").textContent = "확인 필요"; });
+  setInterval(pollRemote, 1500);
+})();

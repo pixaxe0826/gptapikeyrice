@@ -1,0 +1,228 @@
+"""Durable run journal. Provider items never leave the server API."""
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sqlite3
+from uuid import uuid4
+
+from provider import APIError
+
+TERMINAL = {'completed', 'failed', 'cancelled', 'recovery_required', 'budget_exhausted'}
+
+
+class OwnerLock:
+    def __init__(self,directory):
+        self.stream=(Path(directory)/'runner.lock').open('a+b')
+        if self.stream.tell()==0:self.stream.write(b'0');self.stream.flush()
+        self.stream.seek(0)
+        try:
+            if os.name=='nt':
+                import msvcrt
+                msvcrt.locking(self.stream.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(self.stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError:
+            self.stream.close()
+            raise APIError('같은 데이터 폴더를 사용하는 실행기가 이미 실행 중입니다.',409) from None
+    def close(self):
+        if self.stream.closed:return
+        self.stream.seek(0)
+        if os.name=='nt':
+            import msvcrt
+            msvcrt.locking(self.stream.fileno(),msvcrt.LK_UNLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(self.stream,fcntl.LOCK_UN)
+        self.stream.close()
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+class RunStore:
+    def __init__(self, data_dir):
+        self.directory = Path(data_dir) / 'agent'
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.path = self.directory / 'agent.sqlite3'
+        with self.connect() as db:
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                INSERT OR IGNORE INTO meta VALUES('schema_version','1');
+                CREATE TABLE IF NOT EXISTS runs(
+                    id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, answer_id TEXT NOT NULL,
+                    request_id TEXT UNIQUE NOT NULL, project_id TEXT,
+                    status TEXT NOT NULL, config TEXT NOT NULL, history TEXT NOT NULL,
+                    content TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    step INTEGER NOT NULL DEFAULT 0,cancel_requested INTEGER NOT NULL DEFAULT 0);
+                CREATE INDEX IF NOT EXISTS runs_chat ON runs(chat_id,created_at);
+                CREATE TABLE IF NOT EXISTS events(
+                    run_id TEXT NOT NULL,seq INTEGER NOT NULL,type TEXT NOT NULL,
+                    payload TEXT NOT NULL,created_at TEXT NOT NULL,
+                    PRIMARY KEY(run_id,seq));
+                CREATE TABLE IF NOT EXISTS response_items(
+                    run_id TEXT,step INTEGER,ordinal INTEGER,item TEXT NOT NULL,
+                    PRIMARY KEY(run_id,step,ordinal));
+                CREATE TABLE IF NOT EXISTS tool_calls(
+                    run_id TEXT,step INTEGER,call_id TEXT,name TEXT,args TEXT,
+                    status TEXT NOT NULL,result TEXT,
+                    PRIMARY KEY(run_id,step,call_id));
+                CREATE TABLE IF NOT EXISTS receipts(
+                    id TEXT PRIMARY KEY,run_id TEXT,step INTEGER,purpose TEXT,
+                    model TEXT,usage TEXT,created_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS outbox(
+                    id TEXT PRIMARY KEY,kind TEXT NOT NULL,payload TEXT NOT NULL,
+                    created_at TEXT NOT NULL,last_error TEXT NOT NULL DEFAULT '');
+                CREATE TABLE IF NOT EXISTS projects(
+                    id TEXT PRIMARY KEY,name TEXT NOT NULL,root TEXT NOT NULL,
+                    config TEXT NOT NULL,created_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS approvals(
+                    id TEXT PRIMARY KEY,run_id TEXT NOT NULL,tool TEXT NOT NULL,
+                    args TEXT NOT NULL,args_hash TEXT NOT NULL,status TEXT NOT NULL,
+                    created_at TEXT NOT NULL);
+            ''')
+
+    @contextmanager
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=15)
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA journal_mode=WAL')
+        db.execute('PRAGMA busy_timeout=15000')
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    @staticmethod
+    def _event(db, run_id, kind, value):
+        seq = db.execute('SELECT COALESCE(MAX(seq),0)+1 FROM events WHERE run_id=?', (run_id,)).fetchone()[0]
+        db.execute('INSERT INTO events VALUES(?,?,?,?,?)', (run_id, seq, kind, encode(value), now()))
+        return seq
+
+    def create(self, chat_id, answer_id, request_id, config, history, project_id=None):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old = db.execute('SELECT * FROM runs WHERE request_id=?', (request_id,)).fetchone()
+            if old:
+                if old['chat_id'] != chat_id or old['answer_id'] != answer_id:
+                    raise APIError('다른 대화에서 사용한 요청 ID입니다.', 409)
+                return self.unpack(old), False
+            active = db.execute('SELECT status FROM runs WHERE chat_id=? ORDER BY created_at DESC LIMIT 1', (chat_id,)).fetchone()
+            if active and active['status'] not in TERMINAL:
+                raise APIError('이 대화의 작업이 진행 중입니다. 다른 대화를 사용할 수 있습니다.', 409)
+            run_id = str(uuid4()); stamp = now()
+            db.execute('INSERT INTO runs(id,chat_id,answer_id,request_id,project_id,status,config,history,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                       (run_id, chat_id, answer_id, request_id, project_id, 'queued', encode(config), encode(history), stamp, stamp))
+            self._event(db, run_id, 'run.queued', {'run_id': run_id, 'model': config['model']})
+        return self.get(run_id), True
+
+    @staticmethod
+    def unpack(row):
+        value = dict(row)
+        value['config'] = json.loads(value['config'])
+        value['history'] = json.loads(value['history'])
+        return value
+
+    def get(self, run_id):
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+            if not row:
+                raise APIError('작업을 찾을 수 없습니다.', 404)
+            return self.unpack(row)
+
+    def latest(self, chat_id, completed=False):
+        with self.connect() as db:
+            sql = 'SELECT * FROM runs WHERE chat_id=?' + (" AND status='completed'" if completed else '') + ' ORDER BY created_at DESC LIMIT 1'
+            row = db.execute(sql, (chat_id,)).fetchone()
+            return self.unpack(row) if row else None
+
+    def active(self):
+        with self.connect() as db:
+            rows = db.execute('SELECT id,status,chat_id,answer_id,created_at FROM runs ORDER BY created_at DESC').fetchall()
+            return [dict(row) for row in rows if row['status'] not in TERMINAL]
+
+    def event(self, run_id, kind, value):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            return self._event(db, run_id, kind, value)
+
+    def events(self, run_id, after=0, limit=100):
+        with self.connect() as db:
+            rows = db.execute('SELECT * FROM events WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?', (run_id, after, limit)).fetchall()
+            return [dict(seq=r['seq'], type=r['type'], data=json.loads(r['payload']), created_at=r['created_at']) for r in rows]
+
+    def update(self, run_id, **values):
+        if not values or set(values) - {'status', 'content', 'note', 'step', 'cancel_requested', 'config', 'history'}:
+            raise ValueError('Invalid run fields')
+        values = {k: encode(v) if k in ('history', 'config') else v for k, v in values.items()}
+        values['updated_at'] = now()
+        with self.connect() as db:
+            db.execute('UPDATE runs SET '+','.join(k+'=?' for k in values)+' WHERE id=?', (*values.values(), run_id))
+
+    def transition(self, run_id, status, note='', **values):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('UPDATE runs SET status=?,note=?,updated_at=? WHERE id=?', (status, note, now(), run_id))
+            self._event(db, run_id, 'run.'+status, dict(status=status, note=note, **values))
+            if status=='waiting_approval':
+                self._event(db,run_id,'progress.report',{'phase':'approval','text':'승인 대기 중','kind':'activity'})
+
+    def save_response(self, run_id, step, items, history):
+        with self.connect() as db:
+            for ordinal, item in enumerate(items):
+                db.execute('INSERT OR REPLACE INTO response_items VALUES(?,?,?,?)', (run_id, step, ordinal, encode(item)))
+            db.execute('UPDATE runs SET history=?,step=?,updated_at=? WHERE id=?', (encode(history), step, now(), run_id))
+
+    def prepare_calls(self, run_id, step, calls):
+        with self.connect() as db:
+            for call in calls:
+                db.execute('INSERT INTO tool_calls VALUES(?,?,?,?,?,?,NULL)', (run_id, step, call['call_id'], call['name'], call['arguments'], 'prepared'))
+
+    def tool_result(self, run_id, step, call_id, status, value=None):
+        with self.connect() as db:
+            db.execute('UPDATE tool_calls SET status=?,result=? WHERE run_id=? AND step=? AND call_id=?',
+                       (status, encode(value) if value is not None else None, run_id, step, call_id))
+
+    def receipt(self, run_id, step, response_id, model, usage, purpose='tool_loop'):
+        with self.connect() as db:
+            inserted = db.execute('INSERT OR IGNORE INTO receipts VALUES(?,?,?,?,?,?,?)',
+                (response_id, run_id, step, purpose, model, encode(usage), now())).rowcount
+        return bool(inserted)
+
+    def put_outbox(self, key, kind, payload):
+        with self.connect() as db:
+            db.execute('INSERT OR REPLACE INTO outbox(id,kind,payload,created_at) VALUES(?,?,?,?)', (key, kind, encode(payload), now()))
+
+    def recover(self):
+        interrupted = self.active()
+        with self.connect() as db:
+            db.execute("UPDATE tool_calls SET status='unknown' WHERE status IN ('prepared','started')")
+            for run in interrupted:
+                db.execute("UPDATE runs SET status='recovery_required',note=?,updated_at=? WHERE id=?",
+                           ('서버가 재시작됐습니다. 이전 도구를 자동으로 재실행하지 않습니다.', now(), run['id']))
+                self._event(db, run['id'], 'run.recovery_required', {'status':'recovery_required', 'note':'서버 재시작 후 상태 확인이 필요합니다.'})
+        return interrupted
+
+    def public(self, run_id):
+        value = self.get(run_id)
+        result = {k:value[k] for k in ('id','chat_id','answer_id','project_id','status','content','note','step','created_at','updated_at','cancel_requested')}
+        result.update(model=value['config']['model'], reasoning_effort=value['config']['reasoning_effort'])
+        with self.connect() as db:
+            usage_rows = db.execute('SELECT usage FROM receipts WHERE run_id=?', (run_id,)).fetchall()
+            result['usage'] = {k:sum(json.loads(row['usage']).get(k, 0) for row in usage_rows) for k in ('input_tokens','output_tokens','total_tokens')}
+            result['unknown_usage_requests'] = sum(not all(k in json.loads(row['usage']) for k in ('input_tokens','output_tokens','total_tokens')) for row in usage_rows)
+            result['unknown_usage_requests'] += db.execute("SELECT COUNT(*) FROM events WHERE run_id=? AND type='usage.unknown'",(run_id,)).fetchone()[0]
+            result['projection_pending'] = bool(db.execute('SELECT 1 FROM outbox WHERE id=?',('publish:'+run_id,)).fetchone())
+            result['approvals'] = [dict(r) for r in db.execute("SELECT id,tool,args,status FROM approvals WHERE run_id=? AND status='pending'",(run_id,))]
+            from .progress import public_reports
+            result['progress'] = public_reports(db,run_id)
+        return result
