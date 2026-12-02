@@ -91,7 +91,9 @@ class HostingTests(unittest.TestCase):
         self.assertEqual(self.call('/api/runtime')[0],401)
     def test_remote_cannot_start_without_auth_or_https_origin(self):
         for kwargs in ({'host':'0.0.0.0'},{'host':'0.0.0.0','public_origin':'http://example.test'},
-                       {'host':'0.0.0.0','public_origin':'https://example.test','auth_required':False}):
+                       {'host':'0.0.0.0','public_origin':'https://example.test','auth_required':False},
+                       {'host':'127.0.0.1','public_origin':'https://example.test','auth_required':False},
+                       {'host':'127.0.0.1','public_origin':'https://example.test'}):
             with self.assertRaises(APIError):app.ChatServer(0,self.root/'other',**kwargs)
 
     def test_remote_preview_gateway_uses_separate_origin_and_no_app_routes(self):
@@ -114,5 +116,17 @@ class HostingTests(unittest.TestCase):
             with self.assertRaises(error.HTTPError) as caught:client.open(request.Request(preview['public_url'],headers={'Host':'evil.invalid'}))
             self.assertEqual(caught.exception.code,403)
         finally:gateway.close()
+
+    @unittest.skipIf(os.name=='nt','macOS bundle resource symlink layout')
+    def test_bundle_resources_symlink_serves_assets_without_path_escape(self):
+        framework=self.root/'bundle/Contents/Frameworks';framework.mkdir(parents=True)
+        resources=self.root/'bundle/Contents/Resources/static';resources.mkdir(parents=True)
+        (resources/'check.js').write_text('BUNDLE_OK',encoding='utf-8')
+        (framework/'static').symlink_to(resources,target_is_directory=True)
+        (resources.parent/'outside.js').write_text('PRIVATE',encoding='utf-8')
+        (resources/'escape.js').symlink_to(resources.parent/'outside.js')
+        with patch.object(app,'ROOT',framework):
+            self.assertEqual(self.call('/static/check.js')[0:2],(200,b'BUNDLE_OK'))
+            self.assertEqual(self.call('/static/escape.js')[0],404)
 
 if __name__=='__main__':unittest.main()

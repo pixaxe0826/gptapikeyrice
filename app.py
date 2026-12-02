@@ -169,6 +169,7 @@ class ChatServer(LocalHTTPServer):
                 raise AppError('공개 접속 URL을 확인하세요.')
             if p.scheme!='https' and p.hostname not in ('127.0.0.1','localhost'):raise AppError('외부 URL에는 HTTPS 리버스 프록시를 사용하세요.')
             public_origin=public_origin.rstrip('/')
+            remote=remote or p.hostname not in ('127.0.0.1','localhost')
         if remote and auth_required is False:raise AppError('외부 수신에서 로그인을 끌 수 없습니다.')
         self.auth=ServerAuth(directory,remote if auth_required is None else auth_required)
         super().__init__((host, port), Handler)
@@ -338,7 +339,7 @@ class Handler(BaseHTTPRequestHandler):
                 file = ROOT / "static" / "index.html"
             elif path.startswith("/static/"):
                 file = (ROOT / path.lstrip("/")).resolve()
-                if not file.is_relative_to(ROOT / "static"):
+                if not file.is_relative_to((ROOT / "static").resolve()):
                     raise AppError("파일을 찾을 수 없습니다.", 404)
             else:
                 raise AppError("파일을 찾을 수 없습니다.", 404)
