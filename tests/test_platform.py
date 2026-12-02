@@ -7,6 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 from urllib import request,error
+from urllib.parse import urlsplit
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import app
@@ -92,5 +93,26 @@ class HostingTests(unittest.TestCase):
         for kwargs in ({'host':'0.0.0.0'},{'host':'0.0.0.0','public_origin':'http://example.test'},
                        {'host':'0.0.0.0','public_origin':'https://example.test','auth_required':False}):
             with self.assertRaises(APIError):app.ChatServer(0,self.root/'other',**kwargs)
+
+    def test_remote_preview_gateway_uses_separate_origin_and_no_app_routes(self):
+        from preview_gateway import PreviewGateway
+        gateway=PreviewGateway(self.server.agent.router.previews,'127.0.0.1',0,'http://127.0.0.1:1')
+        gateway.origin='http://127.0.0.1:'+str(gateway.server_port);gateway.authority='127.0.0.1:'+str(gateway.server_port)
+        self.server.agent.router.previews.public_origin=gateway.origin
+        try:
+            router=self.server.agent.router;project=router.projects.create('Gateway QA');pid=project['id']
+            router.files.write(pid,'index.html','<title>PREVIEW_OK</title>')
+            router.files.write(pid,'asset.js','ASSET_OK')
+            preview=router.previews.open(pid)
+            self.assertNotEqual(urlsplit(preview['url']).netloc,urlsplit(preview['public_url']).netloc)
+            jar=__import__('http.cookiejar',fromlist=['CookieJar']).CookieJar()
+            client=request.build_opener(request.ProxyHandler({}),request.HTTPCookieProcessor(jar))
+            with client.open(preview['public_url']) as response:self.assertIn(b'PREVIEW_OK',response.read())
+            with client.open(gateway.origin+'/asset.js') as response:self.assertEqual(response.read(),b'ASSET_OK')
+            with self.assertRaises(error.HTTPError) as caught:client.open(gateway.origin+'/api/runtime')
+            self.assertEqual(caught.exception.code,404)
+            with self.assertRaises(error.HTTPError) as caught:client.open(request.Request(preview['public_url'],headers={'Host':'evil.invalid'}))
+            self.assertEqual(caught.exception.code,403)
+        finally:gateway.close()
 
 if __name__=='__main__':unittest.main()

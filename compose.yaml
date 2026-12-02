@@ -5,9 +5,10 @@ services:
     restart: unless-stopped
     ports:
       - '127.0.0.1:3000:3000'
+      - '127.0.0.1:3001:3001'
     environment:
       GPT_LOCAL_DATA_DIR: /data
-    command: ['--no-browser', '--host', '0.0.0.0', '--port', '3000', '--public-origin', '${PUBLIC_ORIGIN:-http://127.0.0.1:3000}']
+    command: ['--no-browser', '--host', '0.0.0.0', '--port', '3000', '--public-origin', '${PUBLIC_ORIGIN:-http://127.0.0.1:3000}', '--preview-port', '3001', '--preview-origin', '${PREVIEW_ORIGIN:-http://127.0.0.1:3001}']
     volumes:
       - app-data:/data
       - workspaces:/workspace
@@ -25,6 +26,7 @@ services:
     ports: ['80:80', '443:443']
     environment:
       CHAT_DOMAIN: ${CHAT_DOMAIN:-localhost}
+      PREVIEW_DOMAIN: ${PREVIEW_DOMAIN:-preview.localhost}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

@@ -21,16 +21,25 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description='GPT Local')
     parser.add_argument('--data-dir',type=Path,default=default_data_dir());parser.add_argument('--port',type=int)
     parser.add_argument('--host',default='127.0.0.1');parser.add_argument('--public-origin')
+    parser.add_argument('--preview-origin');parser.add_argument('--preview-port',type=int,default=3001)
     parser.add_argument('--no-browser',action='store_true');parser.add_argument('--stop',action='store_true')
     parser.add_argument('--set-password',action='store_true')
     parser.add_argument('--smoke-test',action='store_true');parser.add_argument('--result',type=Path);parser.add_argument('--test-keychain',type=Path)
     args=parser.parse_args(argv);args.data_dir=args.data_dir.expanduser().resolve()
+    if args.preview_origin:
+        from urllib.parse import urlsplit
+        origin=urlsplit(args.preview_origin)
+        main_origin=args.public_origin or 'http://127.0.0.1:'+str(args.port or 3000)
+        if args.preview_origin.rstrip('/')==main_origin.rstrip('/') or origin.scheme not in ('https','http') or not origin.hostname or origin.username or origin.password or origin.path not in ('','/') or origin.query or origin.fragment:
+            parser.error('Preview must use a separate origin.')
+        if origin.scheme!='https' and origin.hostname not in ('localhost','127.0.0.1'):parser.error('Remote preview requires HTTPS.')
     if args.smoke_test:
         from release_smoke import smoke
         try:smoke(args.data_dir,args.result,args.test_keychain);return 0
         except Exception as exc:
             if args.result:
-                args.result.parent.mkdir(parents=True,exist_ok=True);args.result.write_text(json.dumps({'result':'FAIL','type':type(exc).__name__,'error':str(exc)[:300]}),encoding='utf-8')
+                import traceback
+                args.result.parent.mkdir(parents=True,exist_ok=True);args.result.write_text(json.dumps({'result':'FAIL','type':type(exc).__name__,'error':str(exc)[:300],'traceback':traceback.format_exc()}),encoding='utf-8')
             return 1
     from server_auth import ServerAuth
     if args.set_password:
@@ -72,6 +81,14 @@ def main(argv=None):
             time.sleep(.1)
         print(exc.message,file=sys.stderr);return 1
     server.desktop_launcher=True;job=WindowsJob(SimpleNamespace(_handle=-1))
+    gateway=None
+    if args.preview_origin:
+        from preview_gateway import PreviewGateway
+        try:
+            gateway=PreviewGateway(server.agent.router.previews,args.host,args.preview_port,args.preview_origin)
+            server.preview_origin=gateway.origin
+        except OSError:
+            server.server_close();job.close();return 1
     server.process_job_bound=bool(job.handle)
     state=dict(instance_id=server.instance_id,pid=os.getpid(),origin=server.origin,public_origin=server.public_origin,data=str(args.data_dir))
     atomic_text(state_file,json.dumps(state,ensure_ascii=False))
@@ -81,6 +98,7 @@ def main(argv=None):
     try:server.serve_forever()
     except KeyboardInterrupt:pass
     finally:
+        if gateway:gateway.close()
         server.server_close()
         try:
             if json.loads(state_file.read_text(encoding='utf-8')).get('instance_id')==server.instance_id:state_file.unlink()

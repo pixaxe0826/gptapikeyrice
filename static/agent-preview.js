@@ -6,7 +6,7 @@
   section.innerHTML=`<div class="agent-actions"><input id="preview-path" aria-label="미리보기 파일" value="index.html"><button id="preview-start">열기</button><button id="preview-check">검사</button><a id="preview-external" target="_blank" rel="noopener">새 창</a></div><iframe id="preview-frame" title="프로젝트 미리보기" sandbox="allow-scripts allow-forms allow-same-origin allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe><div id="preview-status" role="status"></div><details><summary>DOM·콘솔 기록</summary><pre id="preview-result"></pre></details><img id="preview-shot" alt="브라우저 검사 화면" hidden>`;
   w.panel.append(section);let current=null;
   const $=id=>document.getElementById(id);
-  function show(preview){current=preview;if(!preview){$('preview-frame').removeAttribute('src');return;}$('preview-frame').src=preview.url;$('preview-external').href=preview.url;}
+  function show(preview){current=preview;if(!preview){$('preview-frame').removeAttribute('src');return;}$('preview-frame').src=preview.public_url||preview.url;$('preview-external').href=preview.public_url||preview.url;}
   $('preview-start').onclick=()=>w.action(async()=>{const project=w.projectId;const result=await a.api('/api/preview',{project_id:project,path:$('preview-path').value});if(project===w.projectId)show(result);});
   $('preview-check').onclick=()=>w.action(async()=>{
     if(!current)throw Error('미리보기를 먼저 여세요.');

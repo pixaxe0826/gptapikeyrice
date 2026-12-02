@@ -232,7 +232,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
                          "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                         "connect-src 'self'; frame-src http://127.0.0.1:*; font-src 'self'; base-uri 'none'; "
+                         "connect-src 'self'; frame-src http://127.0.0.1:* "+getattr(self.server,"preview_origin","")+"; font-src 'self'; base-uri 'none'; "
                          "frame-ancestors 'none'; form-action 'self'; object-src 'none'")
         super().end_headers()
 
@@ -373,7 +373,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers();self.wfile.write(b'{"ok":true}');return
             if not self.server.auth.authorized(self.headers.get('Cookie')):raise AppError('로그인이 필요합니다.',401)
             if path=='/api/auth/logout':
-                self.server.auth.logout(self.headers.get('Cookie'));self.send_response(200);self.send_header('Set-Cookie','gpt_local_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');self.end_headers();return
+                self.read_json()
+                self.server.auth.logout(self.headers.get('Cookie'));self.send_response(200);self.send_header('Set-Cookie','gpt_local_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');self.send_header('Content-Length','0');self.end_headers();return
             body = self.read_json()
             path = urlsplit(self.path).path
             if agent_api.post(self, path, body):

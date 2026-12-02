@@ -93,7 +93,10 @@ class Previews:
     def allowed(self,project,scheme,host,port):
         entry=self.entries.get(project)
         return bool(entry and scheme=='http' and host=='127.0.0.1' and entry['port']==port)
-    def public(self,entry):return {k:v for k,v in entry.items() if k!='server'}
+    def public(self,entry):
+        result={k:v for k,v in entry.items() if k!='server'}
+        if getattr(self,'public_origin',None):result['public_url']=self.public_origin+urlsplit(entry['url']).path
+        return result
     def get(self,project):return self.public(self.entries[project]) if project in self.entries else None
     def close(self):
         for entry in self.entries.values():entry['server'].shutdown();entry['server'].server_close()

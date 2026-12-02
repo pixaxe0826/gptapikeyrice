@@ -4,3 +4,7 @@
         flush_interval -1
     }
 }
+{$PREVIEW_DOMAIN} {
+    encode zstd gzip
+    reverse_proxy app:3001
+}

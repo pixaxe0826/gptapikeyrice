@@ -17,16 +17,18 @@ docker compose up -d
 기본 포트는 서버의 루프백에만 열립니다. PC에서 다음 터널을 유지하고 [http://127.0.0.1:3000](http://127.0.0.1:3000)에 접속합니다.
 
 ~~~bash
-ssh -N -L 3000:127.0.0.1:3000 user@server
+ssh -N -L 3000:127.0.0.1:3000 -L 3001:127.0.0.1:3001 user@server
 ~~~
 
 ## 도메인과 HTTPS
 
-서버로 향하는 DNS A/AAAA 레코드와 80/443 포트가 필요합니다. 저장소 루트에 .env를 만들고 본인 도메인을 입력합니다(이 파일은 Git에서 제외).
+chat과 preview 두 도메인의 DNS A/AAAA 레코드를 서버로 연결하고 80/443 포트를 엽니다. 저장소 루트에 .env를 만들고 본인 도메인을 입력합니다(이 파일은 Git에서 제외).
 
 ~~~dotenv
 CHAT_DOMAIN=chat.example.com
 PUBLIC_ORIGIN=https://chat.example.com
+PREVIEW_DOMAIN=preview.example.com
+PREVIEW_ORIGIN=https://preview.example.com
 ~~~
 
 ~~~bash
@@ -61,6 +63,6 @@ Release의 Linux x64 tar.gz를 풀고 GPTLocal/GPTLocal을 실행합니다. 기�
 
 Docker 없이 소스 실행은 Python 3.10+에서 bash start.sh로 시작합니다. 첫 실행은 .venv를 만들고 requirements.txt를 설치합니다. Chromium이 없으면 .venv/bin/python -m playwright install --with-deps chromium을 실행하세요. 상시 서비스는 본인 서비스 매니저에서 위 명령을 실행하고 데이터 경로를 GPT_LOCAL_DATA_DIR로 고정합니다.
 
-프로젝트 미리보기는 메인 앱과 분리된 루프백 origin을 사용합니다. 원격 서버의 미리보기 URL은 서버의 주소이므로 PC에서 보려면 해당 포트도 SSH 전달해야 합니다. 서버 내부 Chromium의 DOM·스크린샷 검사는 그대로 실행됩니다. 메인 앱 origin으로 생성 HTML을 합치는 프록시는 보안 경계를 깨므로 사용하지 마세요.
+프로젝트 미리보기는 메인 앱과 분리된 origin의 3001 게이트웨이를 사용합니다. 기본 SSH 터널은 두 포트를 전달하며 HTTPS 구성은 preview 도메인을 사용합니다. 공개 미리보기는 추측하기 어려운 임시 URL을 가진 사람에게 열리므로 URL을 공유하면 해당 결과도 공유됩니다. 이 원격 모드에서는 프로젝트들이 하나의 preview origin을 사용하므로 브라우저 localStorage는 공유됩니다. 데스크톱의 프로젝트별 독립 origin은 유지합니다. 생성한 코드가 메인 앱의 쿠키·API를 읽지 못하도록 두 origin을 합치지 마세요. 서버 내부 Chromium은 계속 프로젝트별 독립 origin에서 DOM·스크린샷을 검사합니다.
 
 Git 인증은 컨테이너/서비스 계정에 별도 설정합니다. 호스트의 SSH 키 전체나 Docker 소켓을 앱에 자동 공유하지 않습니다. 기존 프로젝트 연결이 필요하면 본인이 선택한 디렉터리만 추가 볼륨으로 /workspace/프로젝트에 연결하세요.

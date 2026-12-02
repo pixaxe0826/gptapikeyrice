@@ -9,6 +9,32 @@ on:
 permissions:
   contents: read
 jobs:
+  hosting:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Linux server
+        run: docker compose build
+      - name: Native server tools and browser QA
+        run: docker compose run --rm --entrypoint sh app -c 'python desktop.py --smoke-test --data-dir /tmp/gpt-qa --result /tmp/smoke.json; code=$?; cat /tmp/smoke.json; exit $code'
+      - name: Configure disposable CI account
+        run: docker compose run --rm --entrypoint python app -c "from server_auth import ServerAuth;from pathlib import Path;ServerAuth(Path('/data')).set_password('Disposable-container-qa-password')"
+      - name: Start and exercise real hosted service
+        run: |
+          docker compose up -d app
+          python3 scripts/check_hosting.py
+      - name: Stop test containers
+        if: always()
+        run: |
+          docker compose logs --tail=40 app
+          docker compose down
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hosting-linux
+          path: release-out/
+          if-no-files-found: warn
   native:
     strategy:
       fail-fast: false

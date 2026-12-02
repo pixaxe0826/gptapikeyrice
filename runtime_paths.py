@@ -20,7 +20,7 @@ def external_popen(*args,**kwargs):
         finally:kernel.SetDllDirectoryW(str(resource_root()))
 
 def frozen():return bool(getattr(sys,'frozen',False))
-def resource_root():return Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent))
+def resource_root():return Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent)).resolve()
 def default_data_dir():
     override=os.environ.get('GPT_LOCAL_DATA_DIR')
     if override:return Path(override).expanduser()

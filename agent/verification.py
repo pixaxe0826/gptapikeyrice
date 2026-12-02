@@ -4,7 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path,PureWindowsPath
 import queue
 import threading
 import traceback
@@ -59,7 +59,10 @@ class BoundedResolver(FileResolver):
     def __init__(self,permissions):
         super().__init__(permissions);self.versions={}
     def resolve(self,raw_ref):
-        reference=Path(_clean_file_ref(raw_ref))
+        cleaned=_clean_file_ref(raw_ref)
+        if cleaned.startswith(('\\\\','//')) or (os.name!='nt' and PureWindowsPath(cleaned).is_absolute()):
+            return FileResolution('denied',raw_ref,note='네트워크·다른 운영체제의 절대 경로는 검사할 수 없습니다.')
+        reference=Path(cleaned)
         # Reject lexical escapes before resolving a path (including UNC/device paths).
         root=Path(self.permissions.project['root']).resolve()
         candidate=Path(os.path.abspath(reference if reference.is_absolute() else root/reference))

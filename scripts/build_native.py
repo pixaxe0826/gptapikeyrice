@@ -49,5 +49,6 @@ def main():
     else:
         import tarfile
         with tarfile.open(target/(stem+'.tar.gz'),'w:gz') as archive:archive.add(ROOT/'dist/GPTLocal',arcname='GPTLocal')
-    (target/'build.json').write_text(json.dumps(dict(version=args.version,platform=sys.platform,architecture=platform.machine(),python=sys.version),indent=2),encoding='utf-8')
+    commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    (target/'build.json').write_text(json.dumps(dict(version=args.version,commit=commit,platform=sys.platform,architecture=platform.machine(),python=sys.version),indent=2),encoding='utf-8')
 if __name__=='__main__':main()

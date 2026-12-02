@@ -75,8 +75,9 @@ s=HTTPServer(('127.0.0.1',0),H);print(s.server_port,flush=True);s.serve_forever(
             files.write(pid,'server.py',script)
             command=processes.start(pid,'dev',[sys.executable,'-u','server.py'],background=True,timeout_seconds=60)
             try:
-                end=time.monotonic()+5
-                while not command['stdout'].strip() and time.monotonic()<end:command=processes.poll(command['id'],1)
+                end=time.monotonic()+15
+                while not command['stdout'].strip() and command['status'] in ('running','prepared') and time.monotonic()<end:command=processes.poll(command['id'],1)
+                self.assertTrue(command['stdout'].strip(),{'status':command['status'],'stderr':command['stderr']})
                 port=int(command['stdout'].strip());preview=previews.open(pid,'index.html',command['id'],port)
                 result=browser.call('browser_open',{'url':preview['url']},pid);self.assertEqual(result['title'],'Dev Server')
                 result=browser.call('browser_evaluate',{'script':"async()=>{await new Promise(r=>setTimeout(r,100));return {text:document.querySelector('#value').textContent,post:await (await fetch('/echo',{method:'POST',body:'POST_OK'})).text()}}"},pid)
