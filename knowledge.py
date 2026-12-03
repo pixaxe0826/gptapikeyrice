@@ -379,7 +379,7 @@ class KnowledgeVault:
         except (VaultError, OSError):
             return "대화 원문은 저장했지만 지식 연결 인덱스를 갱신하지 못했습니다. 공유 지식에서 다시 불러오세요."
 
-    def search(self, query, exclude=None, limit=5, budget=6000):
+    def search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1):
         if not isinstance(query, str) or not query.strip():
             return []
         query = normalize(query[:8000])
@@ -391,15 +391,16 @@ class KnowledgeVault:
         if not terms:
             return []
         ranked = []
-        for chat in self.all():
-            if not chat["shared"] or chat["id"] == exclude:
+        for chat in ([self.get(only)] if only else self.all()):
+            if not chat["shared"] or chat["id"] == exclude or (only and chat["id"]!=only):
                 continue
             tags = normalize(chat["title"] + " " + " ".join(chat["concepts"]))
             tag_hits = sum(term in tags for term in terms)
-            best = None
-            for message in chat["messages"]:
-                if message["status"] != "complete" or not message["content"].strip():
+            candidates = []
+            for message_index,message in enumerate(chat["messages"]):
+                if message["id"] in exclude_messages or message["status"] != "complete" or not message["content"].strip():
                     continue
+                best = None
                 content = message["content"]
                 # Fixed windows keep long pasted code from drowning out short facts.
                 for start in range(0, len(content), 1100):
@@ -410,11 +411,13 @@ class KnowledgeVault:
                         continue
                     score = hits * 3 + tag_hits * 2 + (0.1 if message["role"] == "assistant" else 0)
                     candidate = {"chat_id": chat["id"], "message_id": message["id"],
-                                 "title": chat["title"], "role": message["role"], "excerpt": part}
+                                 "title": chat["title"], "role": message["role"], "excerpt": part,
+                                 "message_index":message_index,"offset":start,"revision":chat["revision"]}
                     if best is None or score > best[0]:
                         best = (score, candidate)
-            if best:
-                ranked.append(best)
+                if best:candidates.append(best)
+            candidates.sort(key=lambda item:(-item[0],item[1]['message_index']))
+            ranked.extend(candidates[:per_chat])
         ranked.sort(key=lambda item: (-item[0], item[1]["chat_id"]))
         output, used = [], 0
         for _, source in ranked[:limit]:

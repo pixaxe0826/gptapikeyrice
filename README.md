@@ -2,6 +2,8 @@
 
 [배포본 다운로드](https://github.com/pixaxe0826/gptapikeyrice/releases) · [Linux 서버 배포](deploy/README.md)
 
+[메모리 선정·압축 방식과 긴 채팅 보존 설계](docs/memory-design.ko.md)
+
 - Windows: Release의 windows-x64.exe를 더블클릭하면 콘솔 없이 서버와 기본 브라우저가 열립니다.
 - macOS: CPU에 맞는 macos-arm64(Apple Silicon) 또는 macos-x64(Intel) ZIP을 풀어 GPTLocal.app을 Applications로 옮겨 실행합니다. Apple Developer ID 서명·공증은 포함하지 않습니다. 최초 실행이 차단되면 시스템 설정 → 개인정보 보호 및 보안에서 해당 앱의 실행을 허용합니다. Gatekeeper 전체를 끄지 마세요.
 - Linux: Linux x64 tar.gz를 풀고 GPTLocal/GPTLocal을 실행합니다. 서버는 [Docker Compose 안내](deploy/README.md)에 따라 clone/pull 후 실행합니다.

@@ -53,6 +53,7 @@
       const card=element('article',undefined,'personal-fact');card.dataset.memoryId=memory.id;
       card.append(element('small',(memory.scope==='global'?'전체 프로젝트':'프로젝트')+' · '+(types[memory.fact_type]||'기억')+' · '+(memory.status==='active'?'저장됨':memory.status==='candidate'?'검토 필요':'원문 변경·공유 해제')));
       card.append(element('p',memory.content));
+      if(memory.compression){const c=memory.compression;card.append(element('small','원문 인용 압축 · '+c.source_chars.toLocaleString()+' → '+c.content_chars.toLocaleString()+'자'));}
       const controls=element('div',undefined,'personal-controls');
       controls.append(button('수정',()=>edit(memory,group)),button('잊기',async()=>{
         await api('/api/memories/forget',{memory_id:memory.id,expected_version:memory.version});await refresh();
