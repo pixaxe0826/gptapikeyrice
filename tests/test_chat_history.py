@@ -50,6 +50,7 @@ class HistoryStorageTests(unittest.TestCase):
     def test_rollover_repeats_in_same_chat_with_identical_original_messages_after_restart(self):
         self.small();original=conversation();saved,_=self.vault.save(original)
         self.assertEqual(saved['message_offset'],14);self.assertEqual(len(saved['messages']),2)
+        self.assertTrue(self.vault.path(saved['id']).read_bytes().startswith(b'<!-- gpt-local-chat-v3 '))
         for i in range(12):
             saved['messages'].extend([message(f'추가 질문 {i}'),message(f'답변 {i}','assistant')])
             saved,_=self.vault.save(saved)

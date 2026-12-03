@@ -162,7 +162,7 @@ def render_chat(chat):
              f"개념: {', '.join(chat['concepts']) or '자동 연결'}\n\n")
     metadata = {k: v for k, v in chat.items() if k != "messages"}
     metadata["intro_chars"] = len(intro)
-    output = [comment("chat-v2", metadata), intro]
+    output = [comment("chat-v3" if chat.get('history') else "chat-v2", metadata), intro]
     for message in chat["messages"]:
         source_note = ""
         if message["sources"]:
@@ -187,7 +187,8 @@ def parse_chat(text):
         if not line.startswith(prefix) or not line.endswith(" -->"):
             raise ValueError("Invalid Markdown metadata")
         return json.loads(line[len(prefix):-4]), end + 1
-    chat, position = record(0, "chat-v2")
+    kind='chat-v3' if text.startswith('<!-- gpt-local-chat-v3 ') else 'chat-v2'
+    chat, position = record(0, kind)
     intro = chat.pop("intro_chars")
     if type(intro) is not int or not 0 <= intro <= len(text):
         raise ValueError("Invalid intro length")
