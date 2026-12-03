@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 import threading
 import unicodedata
@@ -79,7 +80,7 @@ def comment(kind, value):
     return "<!-- gpt-local-" + kind + " " + data.replace("<", "\\u003c").replace(">", "\\u003e") + " -->\n"
 
 
-def checked_chat(value):
+def checked_chat(value, *, incoming=False):
     if not isinstance(value, dict):
         raise VaultError("대화 데이터가 올바르지 않습니다.")
     chat = {"id": identifier(value.get("id"))}
@@ -100,7 +101,7 @@ def checked_chat(value):
     chat.update(title=title, revision=revision, shared=value.get("shared", True),
                 concepts=list(dict.fromkeys(c.strip() for c in concepts)))
     messages = value.get("messages")
-    if not isinstance(messages, list) or len(messages) > 4000:
+    if not isinstance(messages, list) or len(messages) > (10000 if incoming else 4000):
         raise VaultError("저장할 메시지 목록을 확인하세요.")
     chat["messages"], total, seen = [], 0, set()
     for item in messages:
@@ -115,7 +116,7 @@ def checked_chat(value):
             raise VaultError("메시지 형식이 올바르지 않습니다.")
         seen.add(mid)
         total += len(content)
-        if total > 3_000_000:
+        if len(content)>3_000_000 or total > (8_000_000 if incoming else 3_000_000):
             raise VaultError("대화 저장 한도(300만 자)를 초과했습니다.", 413)
         sources = item.get("sources", [])
         if not isinstance(sources, list) or len(sources) > 5:
@@ -144,6 +145,12 @@ def checked_chat(value):
                                  "status": status, "note": note, "sources": clean_sources,
                                  "model": model, "usage": usage, "reasoning_effort": effort})
     chat["updated_at"] = str(value.get("updated_at", ""))[:40]
+    if value.get('history'):
+        from history_store import checked_history
+        chat['history']=checked_history(value['history'])
+        offset=sum(s['count'] for s in chat['history']['segments'])
+        if value.get('message_offset',offset)!=offset:raise VaultError('대화 기록 위치가 변경됐습니다. 다시 불러오세요.',409)
+        chat['message_offset']=offset
     return chat
 
 
@@ -211,6 +218,11 @@ class KnowledgeVault:
         self.chats_dir = self.root / "chats"
         self.knowledge_dir = self.root / "knowledge"
         self.lock = threading.RLock()
+        from history_store import HistoryStore
+        self.history=HistoryStore(self)
+        self.rollover_messages,self.rollover_chars=720,540000
+        self.retain_messages,self.retain_chars=80,120000
+        self._segment_labels={}
 
     @contextmanager
     def transaction(self):
@@ -228,12 +240,16 @@ class KnowledgeVault:
                         msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
                     except OSError:
                         raise VaultError("다른 창에서 저장 중입니다. 잠시 후 다시 시도하세요.", 409) from None
+                else:
+                    import fcntl
+                    fcntl.flock(stream.fileno(),fcntl.LOCK_EX)
                 try:
                     yield
                 finally:
                     if os.name == "nt":
                         stream.seek(0)
                         msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:fcntl.flock(stream.fileno(),fcntl.LOCK_UN)
 
     def path(self, chat_id):
         path = self.chats_dir / (identifier(chat_id) + ".md")
@@ -265,7 +281,7 @@ class KnowledgeVault:
             return sorted(chats, key=lambda c: c["updated_at"], reverse=True)
 
     def save(self, value):
-        chat = checked_chat(value)
+        chat = checked_chat(value,incoming=True)
         with self.transaction():
             path = self.path(chat["id"])
             old = self.get(chat["id"]) if path.exists() else None
@@ -273,12 +289,64 @@ class KnowledgeVault:
                 raise VaultError("이미 보관한 대화입니다. 복원하려면 새 대화 ID로 가져오세요.", 409)
             if chat["revision"] != (old["revision"] if old else 0):
                 raise VaultError("다른 창에서 대화가 변경됐습니다. 새로 불러온 뒤 다시 시도하세요. 현재 내용은 내보내기로 보관할 수 있습니다.", 409)
+            if old and self.history.count(old):
+                if value.get('message_offset')!=self.history.count(old):raise VaultError('보관 후 대화 위치가 변경됐습니다. 다시 불러오세요.',409)
+                chat['history']=deepcopy(old['history']);chat['message_offset']=self.history.count(old)
+                old_ids={m['id'] for m in old['messages']}
+                for message in chat['messages']:
+                    if message['id'] in old_ids:continue
+                    try:self.history.find(old,message['id'])
+                    except VaultError as exc:
+                        if exc.status==404:continue
+                        raise
+                    raise VaultError('보관된 메시지 ID가 최근 대화에 중복됐습니다.',409)
+            elif chat.get('history'):raise VaultError('외부 보관 목록으로 대화를 저장할 수 없습니다.',409)
             chat["revision"] += 1
             chat["updated_at"] = datetime.now(timezone.utc).isoformat()
+            chat=self.history.split(chat)
+            chat=checked_chat(chat)
             atomic_text(path, render_chat(chat))
+            index_warning=None
+            try:self.history.sync(chat)
+            except (sqlite3.Error,OSError,VaultError):index_warning='대화 원문은 저장했지만 보관 검색 색인을 갱신하지 못했습니다. 원문 검색은 직접 읽기로 재시도합니다.'
             # Index is derived; a failed rebuild never discards a saved transcript.
-            warning = self._index_warning()
+            warning = self._index_warning() or index_warning
         return chat, warning
+
+    def iter_messages(self,chat):
+        yield from self.history.iter_messages(chat)
+
+    def rollover(self,chat_id):
+        """Upgrade an idle legacy chat before sending its full body to a browser."""
+        with self.transaction():
+            chat=self.get(chat_id);rolled=self.history.split(chat)
+            if self.history.count(rolled)==self.history.count(chat):return chat
+            rolled['revision']+=1
+            atomic_text(self.path(chat_id),render_chat(checked_chat(rolled)))
+            try:self.history.sync(rolled)
+            except (sqlite3.Error,OSError,VaultError):pass
+            return rolled
+
+    def needs_rollover(self,chat):
+        return len(chat['messages'])>=self.rollover_messages or sum(len(m['content']) for m in chat['messages'])>=self.rollover_chars
+
+    def message(self,chat_id,message_id,cache=None):
+        if cache is not None and chat_id in cache:chat=cache[chat_id]
+        else:
+            chat=self.get(chat_id)
+            if cache is not None:cache[chat_id]=chat
+        index,message=self.history.find(chat,message_id,cache)
+        return chat,message,index
+
+    def page(self,chat_id,offset,limit=40):
+        with self.lock:return self.history.page(self.get(chat_id),offset,limit)
+
+    def export(self,chat_id):
+        chat=self.get(chat_id)
+        for segment in chat.get('history',{}).get('segments',[]):self.history.read(chat,segment)
+        yield ('# '+chat['title']+'\n\n').encode('utf-8')
+        for _,message in self.iter_messages(chat):
+            yield ('## '+('나' if message['role']=='user' else 'ChatGPT')+' · '+message['status']+'\n\n'+message['content']+'\n\n').encode('utf-8')
 
     def archive(self, targets):
         if not isinstance(targets, list) or len(targets) > 10000:
@@ -343,8 +411,16 @@ class KnowledgeVault:
             for chat in chats:
                 if not chat["shared"]:
                     continue
-                text = normalize(chat["title"] + " " + " ".join(m["content"] for m in chat["messages"] if m["status"] == "complete"))
+                text = normalize(chat["title"] + " " + " ".join(m["content"] for m in chat['messages'] if m["status"] == "complete"))
                 labels = set(chat["concepts"])
+                definition_key=hashlib.sha256(json.dumps(definitions,sort_keys=True).encode()).hexdigest()
+                for segment in chat.get('history',{}).get('segments',[]):
+                    key=(chat['id'],segment['id'],definition_key)
+                    if key not in self._segment_labels:
+                        archived=normalize(' '.join(m['content'] for m in self.history.read(chat,segment) if m['status']=='complete'))
+                        self._segment_labels[key]={d['label'] for d in definitions if any(normalize(n) in archived for n in [d['label']]+d['aliases'])}
+                    labels.update(self._segment_labels[key])
+                if len(self._segment_labels)>4096:self._segment_labels.clear()
                 for definition in definitions:
                     if any(normalize(n) in text for n in [definition["label"]] + definition["aliases"]):
                         labels.add(definition["label"])
@@ -397,7 +473,9 @@ class KnowledgeVault:
             tags = normalize(chat["title"] + " " + " ".join(chat["concepts"]))
             tag_hits = sum(term in tags for term in terms)
             candidates = []
-            for message_index,message in enumerate(chat["messages"]):
+            archived=self.history.candidates(chat,terms)
+            active=list(enumerate(chat['messages'],self.history.count(chat)))
+            for message_index,message in archived+active:
                 if message["id"] in exclude_messages or message["status"] != "complete" or not message["content"].strip():
                     continue
                 best = None
@@ -413,6 +491,8 @@ class KnowledgeVault:
                     candidate = {"chat_id": chat["id"], "message_id": message["id"],
                                  "title": chat["title"], "role": message["role"], "excerpt": part,
                                  "message_index":message_index,"offset":start,"revision":chat["revision"]}
+                    candidate['backed_up']=message_index<self.history.count(chat)
+                    candidate['source_hash']=hashlib.sha256(content.encode()).hexdigest()
                     if best is None or score > best[0]:
                         best = (score, candidate)
                 if best:candidates.append(best)

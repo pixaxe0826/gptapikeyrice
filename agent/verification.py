@@ -187,9 +187,8 @@ class Verification:
     def source(self,body):
         chat_id=body.get('chat_id');message_id=body.get('message_id')
         if chat_id or message_id:
-            chat=self.manager.server.vault.get(chat_id)
-            message=next((m for m in chat['messages'] if m['id']==message_id and m['role']=='assistant'),None)
-            if not message:raise APIError('검증할 답변을 찾을 수 없습니다.',404)
+            chat,message,_=self.manager.server.vault.message(chat_id,message_id)
+            if message['role']!='assistant':raise APIError('검증할 답변을 찾을 수 없습니다.',404)
             if message['status']=='pending':raise APIError('응답이 끝난 뒤 검증할 수 있습니다.',409)
             text=message['content']
             with self.store.connect() as db:
@@ -258,8 +257,7 @@ class Verification:
         result['source_current']=True
         if row['chat_id'] and row['message_id']:
             try:
-                chat=self.manager.server.vault.get(row['chat_id'])
-                message=next(m for m in chat['messages'] if m['id']==row['message_id'])
+                _,message,_=self.manager.server.vault.message(row['chat_id'],row['message_id'])
                 result['source_current']=hashlib.sha256(message['content'].encode()).hexdigest()==row['source_hash']
             except Exception:result['source_current']=False
         if result['result'] and row['project_id']:

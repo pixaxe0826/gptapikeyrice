@@ -126,7 +126,7 @@ class MemoryOrganizer:
             project_id=linked[0]
             if not self.memory.projects.get(project_id)['config']['memory']:continue
             source_settings={c.get('source_message_id'):c for c in configs}
-            for message in chat['messages']:
+            for _,message in self.memory.vault.iter_messages(chat):
                 if message['role']!='user' or message['status']!='complete':continue
                 if not source_settings.get(message['id'],{}).get('use_knowledge',True):continue
                 refs.extend(self._refs(chat,message,project_id))

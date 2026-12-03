@@ -52,8 +52,13 @@
   async function saveChat(chat) {
     if (activeId === chat.id) storageState("saving");
     try {
-      const data = await api("/api/chats/save", {chat});
+      const {historyMessages,historyOffset,historyEnd,...payload}=chat;
+      const data = await api("/api/chats/save", {chat:payload});
       chat.revision = data.chat.revision; chat.updated_at = data.chat.updated_at;
+      if((chat.message_offset||0)!==(data.chat.message_offset||0)){
+        chat.messages=data.chat.messages.map(m=>{const old=chat.messages.find(n=>n.id===m.id);return old?Object.assign(old,m):m;});delete chat.historyMessages;delete chat.historyOffset;delete chat.historyEnd;
+      }
+      chat.history=data.chat.history;chat.message_offset=data.chat.message_offset||0;
       for(const key of ['title','pinned','archived','preference_version'])chat[key]=data.chat[key];
       await window.GPTProjects?.ensureMembership(chat.id);
       chat.unsaved = false;
@@ -654,6 +659,16 @@
     $("chat-memory-controls").open = false;
     $("chat-concepts").value = (chat?.concepts || []).join(", ");
     $("chat-shared").checked = chat?.shared !== false;
+    if(chat?.message_offset){
+      const controls=document.createElement('div');controls.className='history-controls';
+      const start=chat.historyOffset??chat.message_offset;
+      if(start>0){const previous=actionButton('이전 기록',()=>loadHistory(chat,Math.max(0,start-40)));previous.dataset.action='older-history';controls.append(previous);}
+      controls.append(document.createTextNode('보관 '+chat.message_offset.toLocaleString()+'개 메시지'));
+      if(chat.historyMessages?.length&&chat.historyEnd<chat.message_offset)controls.append(actionButton('다음 기록',()=>loadHistory(chat,chat.historyEnd)));
+      $("messages").append(controls);
+      for(const message of chat.historyMessages||[])$("messages").append(makeMessage(message,chat));
+      if(chat.historyMessages?.length){const divider=document.createElement('p');divider.className='history-divider';divider.textContent=chat.historyEnd<chat.message_offset?'⋯ 최근 대화':'최근 대화';$("messages").append(divider);}
+    }
     if (chat) for (const message of chat.messages) $("messages").append(makeMessage(message, chat));
     document.title = hasMessages ? chat.title + " · GPT Local" : "GPT Local";
     updateModelLabels();
@@ -823,6 +838,7 @@
           chat.revision = data.chat.revision;
           const stored = data.chat.messages.find(message => message.id === answer.id);
           if (!data.generating && stored && stored.status !== "pending") Object.assign(answer, stored);
+          if(!data.generating){chat.messages=data.chat.messages;chat.history=data.chat.history;chat.message_offset=data.chat.message_offset||0;delete chat.historyMessages;delete chat.historyOffset;delete chat.historyEnd;}
           if (data.generating) remoteActive.add(chat.id); else remoteActive.delete(chat.id);
         } catch (error) { chatError(chat, "응답의 로컬 저장 상태를 확인하지 못했습니다. " + error.message); }
       }
@@ -830,6 +846,7 @@
       if (activeId !== chat.id) unread.add(chat.id);
       refresh(true); persist(); renderSidebar(); updateControls();
       if (activeId === chat.id) {
+        renderConversation();
         const article = [...$("messages").children].find(item => item.dataset.messageId === answer.id);
         article?.querySelectorAll(".message-actions button").forEach(button => { button.disabled = isBusy(chat); });
       }
@@ -865,6 +882,7 @@
   function exportChat() {
     const chat = current();
     if (!chat?.messages.length) return;
+    if(chat.revision&&!chat.unsaved){const a=document.createElement('a');a.href='/api/chats/export?id='+encodeURIComponent(chat.id);a.download='gpt-local.md';a.click();return;}
     const text = `# ${chat.title}\n\n모델: ${chat.model || defaultModel}\n\n` + chat.messages.map(m =>
       `## ${m.role === "user" ? "나" : "ChatGPT · " + (m.model || chat.model || defaultModel)}\n\n${m.content}${m.status !== "complete" ? "\n\n> 미완성 응답" : ""}\n`).join("\n---\n\n");
     const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
@@ -875,14 +893,23 @@
 
   async function openSource(source) {
     try {
-      const data = await readJSON("/api/chats/get?id=" + encodeURIComponent(source.chat_id));
+      const data = await readJSON("/api/chats/get?id=" + encodeURIComponent(source.chat_id)+(source.message_id?'&message_id='+encodeURIComponent(source.message_id):''));
       const old = chats.findIndex(chat => chat.id === source.chat_id);
       if (old < 0) chats.unshift(data.chat); else if (!runs.has(source.chat_id) && !preparations.has(source.chat_id)) Object.assign(chats[old], data.chat);
       if (data.generating) remoteActive.add(source.chat_id);
+      const selected=chats.find(c=>c.id===source.chat_id);
+      if(data.history_page&&selected){selected.historyMessages=data.history_page.messages.filter(m=>!selected.messages.some(n=>n.id===m.id));selected.historyOffset=data.history_page.offset;selected.historyEnd=data.history_page.offset+data.history_page.messages.length;}
       $("knowledge-dialog").close(); selectChat(source.chat_id);
       const article = [...$("messages").children].find(element => element.dataset.messageId === source.message_id);
       article?.scrollIntoView({block:"center"});
     } catch (error) { toast("출처 대화를 열지 못했습니다. " + error.message); }
+  }
+  async function loadHistory(chat,offset){
+    try{
+      const data=await readJSON('/api/chats/history?id='+encodeURIComponent(chat.id)+'&offset='+offset+'&limit=40');
+      chat.historyMessages=data.messages.filter(m=>!chat.messages.some(n=>n.id===m.id));chat.historyOffset=data.offset;chat.historyEnd=data.offset+data.messages.length;
+      if(activeId===chat.id){renderConversation();$('scroll-area').scrollTop=0;}
+    }catch(error){chatError(chat,error.message);}
   }
   function knowledgeError(error) {
     $("knowledge-error").textContent = error.message;

@@ -40,13 +40,9 @@ class MemoryService:
             if not had_index:db.execute("INSERT OR IGNORE INTO memory_index_outbox SELECT id,version FROM memories WHERE status='active'")
         self.flush_index()
     def source(self,chat_id,message_id,cache=None):
-        if cache is not None and chat_id in cache:chat=cache[chat_id]
-        else:
-            chat=self.vault.get(chat_id)
-            if cache is not None:cache[chat_id]=chat
+        chat,message,_=self.vault.message(chat_id,message_id,cache)
         if not chat['shared']:raise APIError('공유에서 제외된 대화는 기억의 출처로 사용할 수 없습니다.',403)
-        message=next((m for m in chat['messages'] if m['id']==message_id and m['role']=='user' and m['status']=='complete'),None)
-        if not message:raise APIError('원본 사용자 발언을 확인하세요.')
+        if message['role']!='user' or message['status']!='complete':raise APIError('원본 사용자 발언을 확인하세요.')
         return chat,message
     def revision(self):
         with self.store.connect() as db:return int(db.execute("SELECT value FROM meta WHERE key='memory_version'").fetchone()[0])
@@ -218,8 +214,9 @@ class MemoryService:
         """Prefer source chronology over time of extraction. Unknown order stays unknown."""
         if not target.get('source_chat_id'):return False
         if target['source_chat_id']==chat['id']:
-            positions={m['id']:i for i,m in enumerate(chat['messages'])}
-            return positions.get(message['id'],-1)<positions.get(target['source_message_id'],-1)
+            _,_,incoming=self.vault.message(chat['id'],message['id'])
+            _,_,existing=self.vault.message(chat['id'],target['source_message_id'])
+            return incoming<existing
         with self.store.connect() as db:
             dates={}
             for row in db.execute('SELECT chat_id,config,created_at FROM runs WHERE chat_id IN (?,?) ORDER BY created_at',

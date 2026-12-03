@@ -119,16 +119,18 @@ class RunManager:
                     'visible_hashes':[hashlib.sha256((m['role']+'\n'+m['content']).encode()).hexdigest() for m in chat['messages'][:-1]],
                     'source_message_id':visible[-1]['id'],'prompt':visible[-1]['content'],
                     'use_knowledge':bool(body.get('use_knowledge',True))}
+            config['message_offset']=chat.get('message_offset',0)
             project_id=body.get('project_id')
             if hasattr(self.router,'prepare_project'):
                 project_id=self.router.prepare_project(project_id,chat_id)
             previous=self.store.latest(chat_id,completed=True)
             if previous and previous['config']['model']==config['model'] and previous['project_id']==project_id:
                 old_ids=previous['config'].get('message_ids',[])
-                current_ids=[m['id'] for m in chat['messages']]
-                prefix=chat['messages'][:max(0,len(old_ids)-1)]
+                previous_window=self.server.vault.page(chat_id,previous['config'].get('message_offset',0),len(old_ids))['messages'] if old_ids else []
+                current_ids=[m['id'] for m in previous_window]
+                prefix=previous_window[:max(0,len(old_ids)-1)]
                 hashes=[hashlib.sha256((m['role']+'\n'+m['content']).encode()).hexdigest() for m in prefix]
-                answer_matches=len(chat['messages'])>=len(old_ids) and bool(old_ids) and chat['messages'][len(old_ids)-1]['content']==previous['content']
+                answer_matches=len(previous_window)>=len(old_ids) and bool(old_ids) and previous_window[-1]['content']==previous['content']
                 if old_ids and current_ids[:len(old_ids)]==old_ids and hashes==previous['config'].get('visible_hashes') and answer_matches:
                     history=previous['history']+[{'role':m['role'],'content':m['content']} for m in visible if m['id'] not in old_ids]
             if hasattr(self.router,'run_config'):
@@ -175,7 +177,7 @@ class RunManager:
                 if item.get('type')=='function_call' and item['call_id'] not in outputs:
                     history.append({'type':'function_call_output','call_id':item['call_id'],'output':json.dumps({'status':'unknown','error':'Interrupted tool outcome is unknown. Inspect current files/processes; never blindly repeat a side effect.'})})
             history.append({'role':'user','content':prompt})
-            config=deepcopy(old['config']);config.update(prompt=prompt,source_message_id=user['id'],message_ids=[m['id'] for m in chat['messages']],
+            config=deepcopy(old['config']);config.update(prompt=prompt,source_message_id=user['id'],message_offset=chat.get('message_offset',0),message_ids=[m['id'] for m in chat['messages']],
                 visible_hashes=[hashlib.sha256((m['role']+'\n'+m['content']).encode()).hexdigest() for m in chat['messages'][:-1]])
             if hasattr(self.router,'run_config'):config.update(self.router.run_config(old['project_id']))
             run,_=self.store.create(chat['id'],answer['id'],request_id,config,history,old['project_id'])
@@ -216,7 +218,8 @@ class RunManager:
                 def delta(text):
                     chunks.append(text)
                     self.store.event(run_id,'text.delta',{'text':text})
-                response=self.generate(run,history,config,self.router.schemas(run),instructions,delta)
+                recall=self.router.history_context(dict(run,history=history)) if hasattr(self.router,'history_context') else ''
+                response=self.generate(run,history,config,self.router.schemas(run),instructions+recall,delta)
                 response_id=response['id']
                 if self.store.receipt(run_id,step,response_id,response.get('model') or config['model'],response.get('usage',{})):
                     self._record_usage(run_id,response_id,response.get('model') or config['model'],response.get('usage',{}))

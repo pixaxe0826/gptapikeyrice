@@ -86,6 +86,13 @@ class Evidence:
                 url=safe_url(source.get('url',''))
                 if url:refs.append(self.save(run,call_id,index,'web_search',source.get('title') or url,
                     dict(meta,url=url,observation='search_summary_not_page',locator='검색 결과 요약'),data.get('text','')))
+        elif status=='succeeded' and name in ('search_chats','read_chat'):
+            entries=data.get('sources',[]) if name=='search_chats' else [dict(m,chat_id=data['chat_id'],message_id=m['id'],title=data.get('title',''),excerpt=m['content']) for m in data.get('messages',[])]
+            for index,entry in enumerate(entries):
+                info=dict(meta,chat_id=entry['chat_id'],message_id=entry['message_id'],role=entry.get('role'),
+                    source_hash=entry.get('source_hash'),backed_up=entry.get('backed_up',False),
+                    locator='메시지 '+str(entry.get('message_index',data.get('offset',0)+index)))
+                refs.append(self.save(run,call_id,index,'chat_message',entry.get('title') or '대화 원문',info,entry['excerpt']))
         elif name in ('run_command','poll_command','shell_script'):
             kind='command';title='실행 결과'
             meta.update(command_id=data.get('command_id'),exit_code=data.get('exit_code'),
@@ -131,6 +138,11 @@ class Evidence:
 
     def current(self,source,cache=None):
         meta=source['metadata']
+        if source['kind']=='chat_message' and meta.get('source_hash'):
+            try:
+                _,message,_=self.router.manager.server.vault.message(meta['chat_id'],meta['message_id'])
+                return hashlib.sha256(message['content'].encode()).hexdigest()==meta['source_hash']
+            except Exception:return False
         if source['kind']!='local_document' or not meta.get('content_hash'):return None
         key=(source['project_id'],meta['path'],meta['content_hash'])
         if cache is not None and key in cache:return cache[key]
@@ -221,8 +233,8 @@ class Evidence:
         with self.store.connect() as db:return bool(db.execute('SELECT 1 FROM evidence_sources WHERE run_id=? LIMIT 1',(run['id'],)).fetchone())
 
     def for_answer(self,chat_id,message_id):
-        chat=self.router.manager.server.vault.get(chat_id)
-        if not any(m['id']==message_id and m['role']=='assistant' for m in chat['messages']):raise APIError('근거를 확인할 답변이 없습니다.',404)
+        _,message,_=self.router.manager.server.vault.message(chat_id,message_id)
+        if message['role']!='assistant':raise APIError('근거를 확인할 답변이 없습니다.',404)
         with self.store.connect() as db:row=db.execute('SELECT id FROM runs WHERE chat_id=? AND answer_id=? ORDER BY created_at DESC LIMIT 1',(chat_id,message_id)).fetchone()
         if not row:return {'sources':[],'total':0,'next_offset':None,'claims':[],'project':None,'recorded':False}
         run=self.store.get(row['id']);project=self.router.projects.get(run['project_id']);result=self.listing(run,0,100)

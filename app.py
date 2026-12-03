@@ -308,17 +308,40 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/chats":
                 with self.server.state_lock:
-                    listed=self.server.agent.router.catalog.listing(self.server.vault.all(),None)
+                    chats=self.server.vault.all()
+                    chats=[self.server.vault.rollover(c['id']) if c['id'] not in self.server.active_chats and self.server.vault.needs_rollover(c) else c for c in chats]
+                    listed=self.server.agent.router.catalog.listing(chats,None)
                     data = {"chats": [c for c in listed if not c['archived']], "active_chats": sorted(self.server.active_chats),
                             "preferences":[{k:c[k] for k in ('id','title','pinned','archived','preference_version')} for c in listed]}
                 self.json(data)
                 return
             if path == "/api/chats/get":
-                chat_id = parse_qs(urlsplit(self.path).query).get("id", [None])[0]
+                query=parse_qs(urlsplit(self.path).query)
+                chat_id = query.get("id", [None])[0]
                 with self.server.state_lock:
-                    data = {"chat": self.server.agent.router.catalog.apply(self.server.vault.get(chat_id)),
+                    chat=self.server.vault.get(chat_id)
+                    if chat_id not in self.server.active_chats and self.server.vault.needs_rollover(chat):chat=self.server.vault.rollover(chat_id)
+                    data = {"chat": self.server.agent.router.catalog.apply(chat),
                             "generating": chat_id in self.server.active_chats}
+                    if query.get('message_id'):
+                        _,_,index=self.server.vault.message(chat_id,query['message_id'][0])
+                        if index<self.server.vault.history.count(data['chat']):data['history_page']=self.server.vault.page(chat_id,max(0,index-5),20)
                 self.json(data)
+                return
+            if path=='/api/chats/history':
+                query=parse_qs(urlsplit(self.path).query)
+                try:offset=int(query.get('offset',['0'])[0]);limit=int(query.get('limit',['40'])[0])
+                except ValueError:raise AppError('대화 기록 범위를 확인하세요.') from None
+                if not 1<=limit<=100:raise AppError('한 번에 최대 100개 메시지를 읽을 수 있습니다.')
+                self.json(self.server.vault.page(query.get('id',[None])[0],offset,limit));return
+            if path=='/api/chats/export':
+                chat_id=parse_qs(urlsplit(self.path).query).get('id',[None])[0]
+                chunks=self.server.vault.export(chat_id);first=next(chunks)
+                self.send_response(200);self.send_header('Content-Type','text/markdown; charset=utf-8')
+                self.send_header('Content-Disposition','attachment; filename="gpt-local-'+identifier(chat_id)+'.md"')
+                self.send_header('Connection','close');self.end_headers();self.close_connection=True
+                self.wfile.write(first)
+                for chunk in chunks:self.wfile.write(chunk)
                 return
             if path == "/api/knowledge":
                 self.json(self.server.vault.graph())
