@@ -34,6 +34,7 @@ from .filelinks import resolve_links
 from .verification import Verification
 from .evidence import Evidence
 from .semantic import SemanticHistory,OpenAIEmbeddings
+from .decisions import Decisions,POLICY as DECISION_POLICY
 
 
 def object_schema(properties):
@@ -64,6 +65,10 @@ EVIDENCE_TOOLS=[
             'evidence':{'type':'array','maxItems':32,'items':object_schema({'id':S,'quote':S,'historical':{'type':'boolean'}})}
         })}}),
 ]
+DECISION_REF=object_schema({'id':S,'quote':S})
+EVIDENCE_TOOLS.append(function('finish_with_decisions','Finish a grounded answer with conflicts/changes between project decisions. Include whole original quotes for BOTH statements. updated requires a provably later explicit user decision; unresolved when order/intent is uncertain. Call alone, instead of finish_answer.',
+    {'sections':EVIDENCE_TOOLS[-1]['parameters']['properties']['sections'],
+     'changes':{'type':'array','minItems':1,'maxItems':16,'items':object_schema({'topic':S,'previous':DECISION_REF,'latest':DECISION_REF,'change':S,'status':{'type':'string','enum':['updated','unresolved']}})}}))
 COMMAND_TOOLS=[
     function('runtime_info','Get operating system, available executables, project path and execution permissions.',{}),
     function('run_command','Run an argv array in a project directory. Foreground waits up to 60 seconds, returning sooner when done. background=true returns immediately for dev servers. Keep returned command_id for polling.',
@@ -138,12 +143,13 @@ class ToolRouter:
         self.catalog=ChatCatalog(self.store)
         self.verification=Verification(self)
         self.evidence=Evidence(self)
+        self.decisions=Decisions(self)
         self.organizer=MemoryOrganizer(self.memory,manager)
         if hasattr(manager.server,'usage') and hasattr(manager.server,'store'):
             manager.server.vault.semantic=SemanticHistory(manager.server.vault,OpenAIEmbeddings(manager.server.store,manager.server.usage),manager.stopping.is_set,
                 lambda:{chat for chat,_ in self.memory.blocked_sources()})
         self.definitions=list(FILE_TOOLS)+list(COMMAND_TOOLS)+list(WEB_TOOLS)+list(MEMORY_TOOLS)+list(VERIFICATION_TOOLS)+list(EVIDENCE_TOOLS)
-        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall']
+        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes']
 
     def prepare_project(self,project_id,chat_id):
         title=self.manager.server.vault.get(chat_id)['title']
@@ -165,7 +171,7 @@ class ToolRouter:
                 '\nThis directory is shared by project chats. Other chats may edit files concurrently. Read current content/hash before edits; on a conflict read again and merge. Never force-overwrite another chat or assume its work is complete.'+
                 '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+
                 '\nWhen asked to remember/update/forget, use memory tools and report success only after saving. Stable user preferences and confirmed decisions may be stored with exact user evidence.'+
-                '\nRelevant original messages from this chat and other chats in the SAME project are retrieved automatically, including compressed history. Use their evidence IDs when relying on them so the answer links to the exact source conversation/message. A summary is incomplete; search_chats/read_chat can retrieve more. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.\n'+self.memory.context(run))
+                '\nRelevant original messages from this chat and other chats in the SAME project are retrieved automatically, including compressed history. Use their evidence IDs when relying on them so the answer links to the exact source conversation/message. A summary is incomplete; search_chats/read_chat can retrieve more. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.\n'+DECISION_POLICY+'\n'+self.memory.context(run))
 
     def history_context(self,run):
         if not run['config'].get('use_knowledge',True) or not self.projects.get(run['project_id'])['config']['memory']:return ''
@@ -180,23 +186,38 @@ class ToolRouter:
         self.manager.progress.report(run['id'],'history','프로젝트의 이전 대화 검색 중')
         sources=self.manager.server.vault.search(query,chat_ids=members,limit=6,budget=9000,per_chat=3 if len(members-blocked)>1 else 6,
             exclude_messages=excluded,excluded_chats=blocked,cancelled=lambda:self.manager.cancelled(run['id']))
+        times=self.decisions.clock.times(members-blocked)
+        recent={key:row['submitted_at'] for key,row in times.items() if row['decisive']}
+        if recent:
+            newer=self.manager.server.vault.search(query,chat_ids=members,limit=2,budget=2800,per_chat=2,
+                exclude_messages=excluded,excluded_chats=blocked,cancelled=lambda:self.manager.cancelled(run['id']),recent=recent)
+            seen={(s['chat_id'],s['message_id']) for s in newer}
+            sources=newer+[s for s in sources if (s['chat_id'],s['message_id']) not in seen]
+        current_message=next((m for m in chat['messages'] if m['id']==run['config']['source_message_id']),None)
+        if current_message and recent.get((chat['id'],current_message['id'],hashlib.sha256(current_message['content'].encode()).hexdigest())):
+            _,_,index=self.manager.server.vault.message(chat['id'],current_message['id'])
+            sources.insert(0,dict(chat_id=chat['id'],message_id=current_message['id'],title=chat['title'],role='user',excerpt=current_message['content'][:1400],
+                message_index=index,offset=0,revision=chat['revision'],source_hash=hashlib.sha256(current_message['content'].encode()).hexdigest(),backed_up=False,retrieval='current_decision'))
         semantic=self.manager.server.vault.semantic
         if semantic and getattr(semantic.local,'status','')=='degraded':
             self.store.event(run['id'],'history.search_warning',{'note':'의미 검색을 완료하지 못해 키워드 검색 결과를 사용했습니다.'})
             self.manager.progress.report(run['id'],'history','의미 검색 연결 실패 · 키워드 검색으로 계속')
         # A peer can be moved or sharing can be disabled while an embedding request is in flight.
         assignments=self.projects.assignments();blocked={chat for chat,_ in self.memory.blocked_sources()}
-        verified=[]
+        verified=[];seen=set();used=0
         for source in sources:
-            if source['chat_id'] in blocked or any(source['excerpt'] in text for text in visible):continue
+            identity=(source['chat_id'],source['message_id'])
+            if identity in seen or used>=11800:continue
+            if source['chat_id'] in blocked or (source.get('retrieval')!='current_decision' and any(source['excerpt'] in text for text in visible)):continue
             if source['chat_id']!=run['chat_id'] and (assignments.get(run['chat_id'])!=run['project_id'] or assignments.get(source['chat_id'])!=run['project_id']):continue
             try:current,message,_=self.manager.server.vault.message(source['chat_id'],source['message_id'])
             except VaultError as exc:
                 if exc.status==404:continue
                 raise
             if not current['shared'] or message['status']!='complete' or hashlib.sha256(message['content'].encode()).hexdigest()!=source['source_hash']:continue
-            source=dict(source,title=self.catalog.apply(current)['title'],project_id=assignments.get(source['chat_id']))
-            verified.append(source)
+            source=self.decisions.clock.annotate(dict(source,title=self.catalog.apply(current)['title'],project_id=assignments.get(source['chat_id'])),times)
+            source['excerpt']=source['excerpt'][:12000-used]
+            verified.append(source);seen.add(identity);used+=len(source['excerpt'])
         sources=verified
         if not sources:return ''
         recall_id='automatic-history-recall-'+hashlib.sha256(json.dumps(sources,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:20]
@@ -212,7 +233,7 @@ class ToolRouter:
     def final_required(self,run):
         return run['config'].get('evidence_required',self.evidence.required(run))
     def final_answer(self,name,result):
-        return result['answer'] if name=='finish_answer' and result.get('status')=='grounded' else None
+        return result['answer'] if name in ('finish_answer','finish_with_decisions') and result.get('status')=='grounded' else None
     def maintenance(self):
         self.memory.flush_index();self.organizer.tick()
     def after_run(self,run):
@@ -230,6 +251,9 @@ class ToolRouter:
         if name=='finish_answer':
             if run.get('batch_size',1)!=1:raise APIError('finish_answer는 다른 도구와 묶지 말고 단독으로 호출하세요.')
             return self.evidence.finish(run,args['sections'])
+        if name=='finish_with_decisions':
+            if run.get('batch_size',1)!=1:raise APIError('최종 답변은 다른 도구와 묶지 말고 단독으로 호출하세요.')
+            return self.decisions.finish(run,args['sections'],args['changes'])
         if name=='verify_local_citations':
             result=self.verification.start({'text':args['text'],'project_id':project_id,'mode':'local'},inline=True)
             return {'verification_id':result['id'],'status':result['status'],

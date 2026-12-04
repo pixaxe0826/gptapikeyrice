@@ -467,14 +467,14 @@ class KnowledgeVault:
                 if exc.status!=404:raise
         return chats
 
-    def search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1, excluded_chats=(), cancelled=lambda:False, chat_ids=None):
+    def search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1, excluded_chats=(), cancelled=lambda:False, chat_ids=None, recent=None):
         if limit<1 or budget<200:return []
         if self.semantic:excluded_chats=set(excluded_chats)|self.semantic.blocked_chats()
-        if not self.semantic:return self._keyword_search(query,exclude,limit,budget,only=only,exclude_messages=exclude_messages,per_chat=per_chat,excluded_chats=excluded_chats,chat_ids=chat_ids)
-        lexical=self._keyword_search(query,exclude,limit*3,budget*3,only=only,exclude_messages=exclude_messages,per_chat=per_chat*3,excluded_chats=excluded_chats,chat_ids=chat_ids)
+        if not self.semantic:return self._keyword_search(query,exclude,limit,budget,only=only,exclude_messages=exclude_messages,per_chat=per_chat,excluded_chats=excluded_chats,chat_ids=chat_ids,recent=recent)
+        lexical=self._keyword_search(query,exclude,limit*3,budget*3,only=only,exclude_messages=exclude_messages,per_chat=per_chat*3,excluded_chats=excluded_chats,chat_ids=chat_ids,recent=recent)
         if not self.semantic or not isinstance(query,str) or not query.strip():return lexical[:limit]
         chats=[chat for chat in self._search_chats(only,chat_ids) if chat['shared'] and chat['id']!=exclude and chat['id'] not in excluded_chats]
-        semantic=self.semantic.search(query,chats,exclude_messages,limit*3,budget*3,per_chat*3,cancelled)
+        semantic=self.semantic.search(query,chats,exclude_messages,limit*3,budget*3,per_chat*3,cancelled,recent=recent)
         fused={}
         for method,rows in (('keyword',lexical),('semantic',semantic)):
             for rank,source in enumerate(rows):
@@ -485,14 +485,14 @@ class KnowledgeVault:
                     combined=key in {(r['chat_id'],r['message_id']) for r in lexical}
                     fused[key][1]=dict(source,retrieval='hybrid' if combined else 'semantic')
         result=[];used=0;counts={}
-        for _,source in sorted(fused.values(),key=lambda item:-item[0]):
+        for _,source in sorted(fused.values(),key=lambda item:(recent.get((item[1]['chat_id'],item[1]['message_id'],item[1]['source_hash']),'') if recent is not None else '',item[0]),reverse=True):
             if len(result)>=limit or budget-used<200:break
             if counts.get(source['chat_id'],0)>=per_chat:continue
             source['excerpt']=source['excerpt'][:budget-used]
             result.append(source);used+=len(source['excerpt']);counts[source['chat_id']]=counts.get(source['chat_id'],0)+1
         return result
 
-    def _keyword_search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1, excluded_chats=(), chat_ids=None):
+    def _keyword_search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1, excluded_chats=(), chat_ids=None, recent=None):
         if not isinstance(query, str) or not query.strip():
             return []
         query = normalize(query[:8000])
@@ -510,13 +510,14 @@ class KnowledgeVault:
             tags = normalize(chat["title"] + " " + " ".join(chat["concepts"]))
             tag_hits = sum(term in tags for term in terms)
             candidates = []
-            archived=self.history.candidates(chat,terms)
+            archived=self.history.candidates(chat,terms,recent=recent)
             active=list(enumerate(chat['messages'],self.history.count(chat)))
             for message_index,message in archived+active:
                 if message["id"] in exclude_messages or message["status"] != "complete" or not message["content"].strip():
                     continue
                 best = None
                 content = message["content"]
+                if recent is not None and (message['role']!='user' or (chat['id'],message['id'],hashlib.sha256(content.encode()).hexdigest()) not in recent):continue
                 # Fixed windows keep long pasted code from drowning out short facts.
                 for start in range(0, len(content), 1100):
                     part = content[start:start + 1400]
@@ -533,9 +534,11 @@ class KnowledgeVault:
                     if best is None or score > best[0]:
                         best = (score, candidate)
                 if best:candidates.append(best)
-            candidates.sort(key=lambda item:(-item[0],item[1]['message_index']))
+            if recent is None:candidates.sort(key=lambda item:(-item[0],item[1]['message_index']))
+            else:candidates.sort(key=lambda item:(recent[(item[1]['chat_id'],item[1]['message_id'],item[1]['source_hash'])],item[0]),reverse=True)
             ranked.extend(candidates[:per_chat])
-        ranked.sort(key=lambda item: (-item[0], item[1]["chat_id"]))
+        if recent is None:ranked.sort(key=lambda item: (-item[0], item[1]["chat_id"]))
+        else:ranked.sort(key=lambda item:(recent[(item[1]['chat_id'],item[1]['message_id'],item[1]['source_hash'])],item[0]),reverse=True)
         output, used = [], 0
         for _, source in ranked[:limit]:
             left = budget - used

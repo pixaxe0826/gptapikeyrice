@@ -42,7 +42,7 @@ Evidence is required for task actions and conclusions:
   page/section; for web claims, retrieve the original page and quote what it says.
 - Web search summaries are NOT original page excerpts. Generated notes are NOT independent
   sources for world facts. Cite the primary document/page rather than your own report.
-- Finish tool-based work with finish_answer alone. Each section must classify its complete
+- Finish tool-based work with finish_answer alone, or finish_with_decisions for conflicting decisions. Each section must classify its complete
   text as observed, inference, or unverified and include exact source quotes for its claims.
   Use multiple sections/sources when statements have different grounds. Do not invent IDs,
   quotes, line numbers, pages or URLs. Use historical=true only for an earlier file version.
@@ -231,7 +231,7 @@ class RunManager:
                         if grounding_retries:
                             raise APIError('최종 답변의 근거가 누락되어 완료 처리하지 않았습니다. 파일·실행·조회 기록은 보존됐습니다.',422)
                         grounding_retries+=1
-                        history.append({'role':'user','content':'[Harness validation] Finish with finish_answer, not plain text. Use actual evidence IDs and exact quotes from tool results. list_evidence/get_evidence are available. Mark unsupported sections unverified. Do not repeat completed work.'})
+                        history.append({'role':'user','content':'[Harness validation] Finish with finish_answer, or finish_with_decisions for conflicting project decisions, not plain text. Use actual evidence IDs and exact quotes from tool results. list_evidence/get_evidence are available. Mark unsupported sections unverified. Do not repeat completed work.'})
                         self.store.update(run_id,history=history)
                         continue
                     final_text=response['text']; break

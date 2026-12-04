@@ -53,7 +53,7 @@ class Evidence:
                 'locator':metadata.get('locator',''),'url':'/api/evidence/'+sid}
 
     def capture(self,name,args,result,run,call_id,status):
-        if name in ('finish_answer','list_evidence','get_evidence'):return result
+        if name in ('finish_answer','finish_with_decisions','list_evidence','get_evidence'):return result
         refs=[];data=result if isinstance(result,dict) else {'result':result}
         meta={'tool':name,'tool_status':status,'status':data.get('status'),
               'observed_at':now(),'truncated':bool(data.get('truncated',False))}
@@ -93,6 +93,7 @@ class Evidence:
                     source_hash=entry.get('source_hash'),backed_up=entry.get('backed_up',False),
                     retrieval=entry.get('retrieval'),semantic_score=entry.get('semantic_score'),
                     source_project_id=entry.get('project_id'),message_index=entry.get('message_index',data.get('offset',0)+index),
+                    submitted_at=entry.get('submitted_at'),time_basis=entry.get('time_basis','unknown'),decision_candidate=entry.get('decision_candidate',False),
                     locator=('사용자' if entry.get('role')=='user' else '모델')+' · 메시지 '+str(entry.get('message_index',data.get('offset',0)+index)+1))
                 refs.append(self.save(run,call_id,index,'chat_message',entry.get('title') or '대화 원문',info,entry['excerpt']))
         elif name in ('run_command','poll_command','shell_script'):
@@ -202,7 +203,7 @@ class Evidence:
                 except (APIError,OSError,ValueError):raise APIError('답변의 파일 링크 범위를 확인하세요.') from None
                 if relative not in paths:raise APIError('답변의 파일 링크에 연결된 조회·변경 근거가 없습니다.')
 
-    def finish(self,run,sections):
+    def finish(self,run,sections,decision_changes=()):
         if not isinstance(sections,list) or not 1<=len(sections)<=1000:raise APIError('답변은 1~1000개 근거 문단으로 구성하세요.')
         rendered=[];saved=[];cache={}
         for section in sections:
@@ -227,6 +228,20 @@ class Evidence:
             for ref in checked:
                 if ref['quote']:block+='\n\n> '+escaped(ref['quote']).replace('\r','').replace('\n','\n> ')
             rendered.append(block);saved.append({'text':redact(text),'kind':kind,'evidence':checked})
+        for change in decision_changes:
+            checked=[]
+            for key in ('previous','latest'):
+                ref=change[key];checked.append(self.reference(self.get(ref['id'],run),ref['quote'],False,cache))
+            updated=change['status']=='updated'
+            table=lambda text:escaped(text).replace('|','\\|').replace('\r','').replace('\n','<br>')
+            block='**'+table(change['topic'])+' · '+('결정 변경' if updated else '확인 필요')+'**\n\n'+table(change['change'])+'\n\n'
+            block+='| 구분 | 발언 | 원문 |\n| --- | --- | --- |\n'
+            for label,key,ref in zip(('이전','현재') if updated else ('발언 1','발언 2'),('previous','latest'),checked):
+                source=change[key+'_source'];stamp=source.get('submitted_at') or '발언 시각 미상'
+                block+='| '+label+' | '+table(change[key]['quote'])+' | '+ref['links']+'<br>'+table(stamp)+' |\n'
+            if not updated:block+='\n질문·가정 또는 발언 순서가 불명확해 현재 결정을 자동으로 지정하지 않았습니다.'
+            rendered.append(block)
+            saved.append(dict(text=change['change'],kind='inference',evidence=checked,decision_change={k:change[k] for k in ('topic','status','previous_source','latest_source','order_basis')}))
         answer='\n\n'.join(rendered)
         if len(answer)>2_000_000:raise APIError('근거를 포함한 답변이 기존 응답 크기 제한을 초과했습니다.')
         with self.store.connect() as db:db.execute('INSERT OR REPLACE INTO evidence_answers VALUES(?,?,?,?)',(run['id'],answer,encode(saved),now()))

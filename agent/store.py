@@ -89,6 +89,8 @@ class RunStore:
                     args TEXT NOT NULL,args_hash TEXT NOT NULL,status TEXT NOT NULL,
                     created_at TEXT NOT NULL);
             ''')
+            from .chronology import DDL
+            db.executescript(DDL)
 
     @contextmanager
     def connect(self):
@@ -122,6 +124,8 @@ class RunStore:
             run_id = str(uuid4()); stamp = now()
             db.execute('INSERT INTO runs(id,chat_id,answer_id,request_id,project_id,status,config,history,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
                        (run_id, chat_id, answer_id, request_id, project_id, 'queued', encode(config), encode(history), stamp, stamp))
+            from .chronology import record
+            record(db,chat_id,config.get('source_message_id'),config.get('prompt'),stamp)
             self._event(db, run_id, 'run.queued', {'run_id': run_id, 'model': config['model']})
         return self.get(run_id), True
 

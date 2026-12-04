@@ -21,6 +21,7 @@
     preview.replaceChildren();preview.hidden=false;section.open=true;
     node(preview,"strong",source.title);
     const m=source.metadata;
+    if(source.kind==='chat_message')node(preview,'small',m.submitted_at?'발언 제출 · '+new Date(m.submitted_at).toLocaleString('ko-KR'):'발언 시각 미상 · 채팅 저장 시각으로 추정하지 않음');
     node(preview,"small",(kinds[source.kind]||source.kind)+" · "+(m.locator||m.tool)+" · "+new Date(source.created_at).toLocaleString("ko-KR"));
     if(m.origin==="agent_generated")node(preview,"p","에이전트가 생성한 자료 · 외부 사실은 원 출처도 확인하세요.","field-hint");
     if(source.file_current===false)node(preview,"p","원문이 변경됐거나 현재 읽을 수 없습니다. 아래는 조회 당시 원문입니다.","verification-warning");

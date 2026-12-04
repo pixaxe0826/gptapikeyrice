@@ -157,7 +157,7 @@ class SemanticHistory:
                 ordinal+=segment['count']
             self._index_messages(chat,list(enumerate(chat['messages'],ordinal)),excluded,cancelled)
 
-    def search(self,query,chats,excluded=(),limit=6,budget=9000,per_chat=6,cancelled=lambda:False):
+    def search(self,query,chats,excluded=(),limit=6,budget=9000,per_chat=6,cancelled=lambda:False,recent=None):
         self.local.status='idle'
         blocked=self.blocked_chats();chats=[chat for chat in chats if chat['shared'] and chat['id'] not in blocked]
         if not chats or not query.strip():return []
@@ -184,15 +184,17 @@ class SemanticHistory:
                     for row in rows:
                         if cancelled() or self.stopping():raise SearchCancelled()
                         if row['message_id'] in excluded:continue
+                        if recent is not None and (chat['id'],row['message_id'],row['hash']) not in recent:continue
                         values=array('f');values.frombytes(row['value'])
                         if len(values)!=DIMENSIONS or not all(math.isfinite(v) for v in values):raise ValueError('Invalid cached vector')
                         score=max(sum(a*b for a,b in zip(q,values)) for q in queries)
                         if score<MIN_SCORE:continue
                         prior=best.get(row['message_id'])
                         if not prior or score>prior[0]:best[row['message_id']]=(score,dict(row))
-                    for score,row in heapq.nlargest(max(limit*4,24),best.values(),key=lambda pair:pair[0]):ranked.append((score,chat,row))
+                    key=lambda pair:(recent.get((chat['id'],pair[1]['message_id'],pair[1]['hash']),'') if recent is not None else '',pair[0])
+                    for score,row in heapq.nlargest(max(limit*4,24),best.values(),key=key):ranked.append((score,chat,row))
             sources=[];counts={};used=0;cache={}
-            for score,chat,row in sorted(ranked,key=lambda r:-r[0]):
+            for score,chat,row in sorted(ranked,key=lambda r:(recent.get((r[1]['id'],r[2]['message_id'],r[2]['hash']),'') if recent is not None else '',r[0]),reverse=True):
                 if len(sources)>=limit or budget-used<200:break
                 if counts.get(chat['id'],0)>=per_chat:continue
                 try:current,m,ordinal=self.vault.message(chat['id'],row['message_id'],cache)

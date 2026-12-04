@@ -169,7 +169,7 @@ class HistoryStore:
         for i,m in self.iter_messages(chat):
             if m['id']==message_id:return i,m
         raise VaultError('메시지를 찾을 수 없습니다.',404)
-    def candidates(self,chat,query_terms):
+    def candidates(self,chat,query_terms,recent=None):
         valid={s['id']:s for s in chat.get('history',{}).get('segments',[])}
         if not valid:return []
         try:
@@ -177,7 +177,13 @@ class HistoryStore:
             expression=' OR '.join('"'+word.replace('"','""')+'"*' for word in sorted(query_terms)[:40])
             if not expression:return []
             with self.connect() as db:
-                rows=db.execute('SELECT r.* FROM text_index JOIN refs r ON r.id=text_index.rowid WHERE text_index MATCH ? AND r.chat_id=? ORDER BY bm25(text_index) LIMIT 100',(expression,chat['id'])).fetchall()
+                sql='SELECT r.* FROM text_index JOIN refs r ON r.id=text_index.rowid WHERE text_index MATCH ? AND r.chat_id=?'
+                rows=db.execute(sql+(' ORDER BY bm25(text_index) LIMIT 100' if recent is None else ''),(expression,chat['id'])).fetchall()
+            if recent is not None:
+                dates={}
+                for (cid,mid,_),stamp in recent.items():
+                    if cid==chat['id']:dates[mid]=max(dates.get(mid,''),stamp)
+                rows=sorted((r for r in rows if r['message_id'] in dates),key=lambda r:dates[r['message_id']],reverse=True)[:100]
             result=[];loaded={}
             for row in rows:
                 if row['segment'] not in valid:continue

@@ -26,6 +26,7 @@ TOOLS={
     'list_evidence':('근거 목록 확인 중','근거 목록 확인'),
     'get_evidence':('원문 발췌 확인 중','원문 발췌 확인'),
     'finish_answer':('답변 근거 대조 중','답변 근거 연결'),
+    'finish_with_decisions':('결정 변경과 원문 대조 중','결정 변경 근거 연결'),
 }
 
 
