@@ -41,7 +41,7 @@ class SemanticUITests(unittest.TestCase):
                             count=db.execute("SELECT count(*) FROM evidence_sources WHERE kind='chat_message' AND snapshot=?",(FACT,)).fetchone()[0]
                         self.assertGreater(count,0)
                         page.locator('[data-action="older-history"]').click()
-                        page.get_by_text(FACT,exact=True).wait_for()
+                        page.locator('article[data-message-id="'+original['messages'][0]['id']+'"] .message-content').filter(has_text=FACT).wait_for()
                     finally:browser.close()
             finally:server.shutdown();server.server_close();thread.join(3)
 
