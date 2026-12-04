@@ -457,13 +457,23 @@ class KnowledgeVault:
         except (VaultError, OSError):
             return "대화 원문은 저장했지만 지식 연결 인덱스를 갱신하지 못했습니다. 공유 지식에서 다시 불러오세요."
 
-    def search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1, excluded_chats=(), cancelled=lambda:False):
+    def _search_chats(self,only=None,chat_ids=None):
+        if only:return [self.get(only)] if chat_ids is None or only in chat_ids else []
+        if chat_ids is None:return self.all()
+        chats=[]
+        for chat_id in sorted(set(chat_ids)):
+            try:chats.append(self.get(chat_id))
+            except VaultError as exc:
+                if exc.status!=404:raise
+        return chats
+
+    def search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1, excluded_chats=(), cancelled=lambda:False, chat_ids=None):
         if limit<1 or budget<200:return []
         if self.semantic:excluded_chats=set(excluded_chats)|self.semantic.blocked_chats()
-        if not self.semantic:return self._keyword_search(query,exclude,limit,budget,only=only,exclude_messages=exclude_messages,per_chat=per_chat,excluded_chats=excluded_chats)
-        lexical=self._keyword_search(query,exclude,limit*3,budget*3,only=only,exclude_messages=exclude_messages,per_chat=per_chat*3,excluded_chats=excluded_chats)
+        if not self.semantic:return self._keyword_search(query,exclude,limit,budget,only=only,exclude_messages=exclude_messages,per_chat=per_chat,excluded_chats=excluded_chats,chat_ids=chat_ids)
+        lexical=self._keyword_search(query,exclude,limit*3,budget*3,only=only,exclude_messages=exclude_messages,per_chat=per_chat*3,excluded_chats=excluded_chats,chat_ids=chat_ids)
         if not self.semantic or not isinstance(query,str) or not query.strip():return lexical[:limit]
-        chats=[chat for chat in ([self.get(only)] if only else self.all()) if chat['shared'] and chat['id']!=exclude and chat['id'] not in excluded_chats]
+        chats=[chat for chat in self._search_chats(only,chat_ids) if chat['shared'] and chat['id']!=exclude and chat['id'] not in excluded_chats]
         semantic=self.semantic.search(query,chats,exclude_messages,limit*3,budget*3,per_chat*3,cancelled)
         fused={}
         for method,rows in (('keyword',lexical),('semantic',semantic)):
@@ -482,7 +492,7 @@ class KnowledgeVault:
             result.append(source);used+=len(source['excerpt']);counts[source['chat_id']]=counts.get(source['chat_id'],0)+1
         return result
 
-    def _keyword_search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1, excluded_chats=()):
+    def _keyword_search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1, excluded_chats=(), chat_ids=None):
         if not isinstance(query, str) or not query.strip():
             return []
         query = normalize(query[:8000])
@@ -494,7 +504,7 @@ class KnowledgeVault:
         if not terms:
             return []
         ranked = []
-        for chat in ([self.get(only)] if only else self.all()):
+        for chat in self._search_chats(only,chat_ids):
             if not chat["shared"] or chat["id"] == exclude or chat['id'] in excluded_chats or (only and chat["id"]!=only):
                 continue
             tags = normalize(chat["title"] + " " + " ".join(chat["concepts"]))

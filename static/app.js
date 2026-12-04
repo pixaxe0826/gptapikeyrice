@@ -497,6 +497,10 @@
     button.addEventListener("click", () => action(button));
     return button;
   }
+  function chatSource(href) {
+    const match=href.match(/^\/\?chat_id=([a-f0-9-]{36})&message_id=([a-f0-9-]{36})$/i);
+    return match?{chat_id:match[1],message_id:match[2]}:null;
+  }
   function markdown(target, source, highlight = true, context = null) {
     if (!window.marked || !window.DOMPurify) {
       target.textContent = source;
@@ -513,6 +517,11 @@
     for (const link of target.querySelectorAll("a")) {
       if(fileAnchors.has(link))continue;
       const href = link.getAttribute("href") || "";
+      const chat=chatSource(href);
+      if(chat) {
+        link.addEventListener('click',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();openSource(chat);});
+        continue;
+      }
       const verification=href.match(/^\/api\/verification\/([a-f0-9-]+)\/report(?:\?|$)/i);
       const evidence=href.match(/^\/api\/evidence\/(ev_[a-f0-9]{24})(?:#q-([a-f0-9]{16}))?$/i);
       if(evidence&&window.GPTEvidence) {
@@ -901,7 +910,10 @@
       if(data.history_page&&selected){selected.historyMessages=data.history_page.messages.filter(m=>!selected.messages.some(n=>n.id===m.id));selected.historyOffset=data.history_page.offset;selected.historyEnd=data.history_page.offset+data.history_page.messages.length;}
       $("knowledge-dialog").close(); selectChat(source.chat_id);
       const article = [...$("messages").children].find(element => element.dataset.messageId === source.message_id);
-      article?.scrollIntoView({block:"center"});
+      if(article){
+        for(const old of $("messages").querySelectorAll('.source-focus'))old.classList.remove('source-focus');
+        article.classList.add('source-focus');article.tabIndex=-1;article.focus({preventScroll:true});article.scrollIntoView({block:"center"});
+      }
     } catch (error) { toast("출처 대화를 열지 못했습니다. " + error.message); }
   }
   async function loadHistory(chat,offset){
@@ -1163,7 +1175,8 @@
   }));
   window.addEventListener("beforeunload", persist);
   window.addEventListener("resize", syncSidebar);
-  syncSidebar(); loadState(); renderConversation(); resizeInput(); loadVault(); status();
+  syncSidebar(); loadState(); renderConversation(); resizeInput();
+  loadVault().then(()=>{const source=chatSource(location.pathname+location.search);if(source&&vaultReady)return openSource(source);});status();
   loadLocalUsage().catch(() => { $("usage-badge").textContent = "확인 필요"; });
   setInterval(pollRemote, 1500);
 })();

@@ -10,7 +10,7 @@
   section.append(summary,permission,status,list,more,preview);
   document.getElementById("verification-input").after(section);
   const kinds={local_document:"로컬 원문",local_change:"파일 변경",command:"실행 결과",web_page:"웹 본문",
-    web_search:"검색 요약 · 원문 미확인",web_error:"웹 오류",image:"화면 캡처",operation:"도구 작업"};
+    web_search:"검색 요약 · 원문 미확인",web_error:"웹 오류",image:"화면 캡처",operation:"도구 작업",chat_message:"대화 원문"};
   let generation=0,previewSeq=0,context=null,audit=null,focus=null,nextOffset=null;
   function node(parent,tag,value,className="") {const n=document.createElement(tag);n.textContent=value;n.className=className;parent.append(n);return n;}
   function reset() {list.replaceChildren();preview.replaceChildren();preview.hidden=true;status.textContent="";summary.textContent="근거 기록";more.hidden=true;nextOffset=null;}
@@ -23,7 +23,11 @@
     const m=source.metadata;
     node(preview,"small",(kinds[source.kind]||source.kind)+" · "+(m.locator||m.tool)+" · "+new Date(source.created_at).toLocaleString("ko-KR"));
     if(m.origin==="agent_generated")node(preview,"p","에이전트가 생성한 자료 · 외부 사실은 원 출처도 확인하세요.","field-hint");
-    if(source.file_current===false)node(preview,"p","파일이 변경됐거나 현재 읽을 수 없습니다. 아래는 조회 당시 원문입니다.","verification-warning");
+    if(source.file_current===false)node(preview,"p","원문이 변경됐거나 현재 읽을 수 없습니다. 아래는 조회 당시 원문입니다.","verification-warning");
+    if(source.kind==='chat_message'&&m.chat_id&&m.message_id) {
+      const link=node(preview,'a','대화에서 열기');link.href='/?chat_id='+encodeURIComponent(m.chat_id)+'&message_id='+encodeURIComponent(m.message_id);
+      link.addEventListener('click',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();window.dispatchEvent(new CustomEvent('gpt-open-source',{detail:{chat_id:m.chat_id,message_id:m.message_id}}));});
+    }
     if(m.url) {
       const url=new URL(m.url);
       if(["http:","https:"].includes(url.protocol)) {

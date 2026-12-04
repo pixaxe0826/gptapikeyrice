@@ -92,7 +92,8 @@ class Evidence:
                 info=dict(meta,chat_id=entry['chat_id'],message_id=entry['message_id'],role=entry.get('role'),
                     source_hash=entry.get('source_hash'),backed_up=entry.get('backed_up',False),
                     retrieval=entry.get('retrieval'),semantic_score=entry.get('semantic_score'),
-                    locator='메시지 '+str(entry.get('message_index',data.get('offset',0)+index)))
+                    source_project_id=entry.get('project_id'),message_index=entry.get('message_index',data.get('offset',0)+index),
+                    locator=('사용자' if entry.get('role')=='user' else '모델')+' · 메시지 '+str(entry.get('message_index',data.get('offset',0)+index)+1))
                 refs.append(self.save(run,call_id,index,'chat_message',entry.get('title') or '대화 원문',info,entry['excerpt']))
         elif name in ('run_command','poll_command','shell_script'):
             kind='command';title='실행 결과'
@@ -180,6 +181,8 @@ class Evidence:
         if source['kind']=='local_document' and not historical and meta.get('document_type') not in ('pdf','docx','hwpx'):
             links+=' · [파일]('+quote(meta['path'],safe='/')+anchor+')'
         elif meta.get('url'):links+=' · [사이트]('+meta['url'].replace(')','%29').replace('(','%28')+')'
+        if source['kind']=='chat_message' and meta.get('chat_id') and meta.get('message_id'):
+            links+=' · [원문 발언 열기](/?chat_id='+quote(meta['chat_id'],safe='')+'&message_id='+quote(meta['message_id'],safe='')+')'
         if source['kind']=='web_search':links+=' · 검색 요약/원문 미확인'
         return {'id':source['id'],'quote':text,'locator':location,'historical':historical,
                 'quote_key':quote_key,'file_current':fresh,'snapshot_hash':source['snapshot_hash'],'links':links}

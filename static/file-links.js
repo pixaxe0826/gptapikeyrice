@@ -3,6 +3,7 @@
   const verified=new WeakMap(),cache=new Map();
   let previewVersion=0;
   const local=href=>typeof href==="string"&&!!href&&!href.startsWith("#")&&!href.startsWith("//")&&
+    !/^\/\?chat_id=[a-f0-9-]{36}&message_id=[a-f0-9-]{36}$/i.test(href)&&
     (!/^[a-z][a-z0-9+.-]*:/i.test(href)||/^file:/i.test(href)||/^[a-z]:[\\/]/i.test(href))&&
     !/^\/api\//.test(href.replace(/^\/api\/files\/download\?/,"local-file?"));
   function parse(source) {
