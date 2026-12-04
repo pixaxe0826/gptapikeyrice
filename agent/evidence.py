@@ -91,6 +91,7 @@ class Evidence:
             for index,entry in enumerate(entries):
                 info=dict(meta,chat_id=entry['chat_id'],message_id=entry['message_id'],role=entry.get('role'),
                     source_hash=entry.get('source_hash'),backed_up=entry.get('backed_up',False),
+                    retrieval=entry.get('retrieval'),semantic_score=entry.get('semantic_score'),
                     locator='메시지 '+str(entry.get('message_index',data.get('offset',0)+index)))
                 refs.append(self.save(run,call_id,index,'chat_message',entry.get('title') or '대화 원문',info,entry['excerpt']))
         elif name in ('run_command','poll_command','shell_script'):

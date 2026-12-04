@@ -21,6 +21,7 @@ def get(handler, path, query):
                       'active_legacy':len(handler.server.active_chats-set(r['chat_id'] for r in manager.store.active())),
                       'active_verifications':manager.router.verification.active() if hasattr(manager.router,'verification') else 0,
                       'active_memory_jobs':manager.router.organizer.active() if hasattr(manager.router,'organizer') else 0,
+                      'active_history_searches':handler.server.vault.semantic.status()['active'] if handler.server.vault.semantic else 0,
                       'features':['runs','replay','cancellation','progress_reports','auto_continuation']+getattr(manager.router,'capabilities',[])})
         return True
     if path=='/api/runs':
@@ -71,6 +72,7 @@ def post(handler, path, body):
     if path=='/api/runtime/shutdown':
         checking=manager.router.verification.active() if hasattr(manager.router,'verification') else 0
         checking+=manager.router.organizer.active() if hasattr(manager.router,'organizer') else 0
+        checking+=handler.server.vault.semantic.status()['active'] if handler.server.vault.semantic else 0
         if hasattr(manager.router,'processes'):
             with manager.store.connect() as db:checking+=db.execute("SELECT COUNT(*) FROM processes WHERE status IN ('running','prepared','starting')").fetchone()[0]
         if not body.get('cancel') and (manager.store.active() or handler.server.active_chats or checking):raise APIError('진행 중인 작업이 있습니다.',409)

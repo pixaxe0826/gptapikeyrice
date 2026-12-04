@@ -22,6 +22,7 @@ class HistoryUITests(unittest.TestCase):
             server.vault.rollover_messages=8;server.vault.retain_messages=2
             original=conversation();chat=server.vault.save(original)[0]
             server.store.save('sk-'+'X'*40)
+            server.vault.semantic=None  # This lexical-history fixture never calls a real embeddings API.
             server.agent.transport=RecallTransport()
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
             try:

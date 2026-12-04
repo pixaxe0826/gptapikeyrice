@@ -4,6 +4,8 @@
 
 [메모리 선정·압축 방식과 긴 채팅 보존 설계](docs/memory-design.ko.md)
 
+긴 대화는 같은 채팅 안에서 자동 분할·압축 보관합니다. 현재 문맥에 없는 발언은 키워드와 의미 검색으로 찾아 원문 근거와 함께 답변에 반영합니다. 검색용 임베딩은 기존 OpenAI 키를 사용하며 추가 사용량을 로컬 집계에 기록합니다. 생성한 검색 벡터는 로컬에 저장해 재사용합니다.
+
 - Windows: Release의 windows-x64.exe를 더블클릭하면 콘솔 없이 서버와 기본 브라우저가 열립니다.
 - macOS: CPU에 맞는 macos-arm64(Apple Silicon) 또는 macos-x64(Intel) ZIP을 풀어 GPTLocal.app을 Applications로 옮겨 실행합니다. Apple Developer ID 서명·공증은 포함하지 않습니다. 최초 실행이 차단되면 시스템 설정 → 개인정보 보호 및 보안에서 해당 앱의 실행을 허용합니다. Gatekeeper 전체를 끄지 마세요.
 - Linux: Linux x64 tar.gz를 풀고 GPTLocal/GPTLocal을 실행합니다. 서버는 [Docker Compose 안내](deploy/README.md)에 따라 clone/pull 후 실행합니다.

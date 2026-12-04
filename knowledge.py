@@ -1,7 +1,7 @@
 """Markdown-backed local conversations, concept aliases and source-based retrieval.
 
-No model calls, embeddings or external dependencies. Concept co-occurrence is
-a navigation relation, not a factual assertion about the world.
+Concept co-occurrence is a navigation relation, not a factual assertion.
+The optional semantic service augments lexical retrieval; originals remain authoritative.
 """
 from __future__ import annotations
 
@@ -224,6 +224,7 @@ class KnowledgeVault:
         self.rollover_messages,self.rollover_chars=720,540000
         self.retain_messages,self.retain_chars=80,120000
         self._segment_labels={}
+        self.semantic=None
 
     @contextmanager
     def transaction(self):
@@ -456,7 +457,32 @@ class KnowledgeVault:
         except (VaultError, OSError):
             return "대화 원문은 저장했지만 지식 연결 인덱스를 갱신하지 못했습니다. 공유 지식에서 다시 불러오세요."
 
-    def search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1):
+    def search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1, excluded_chats=(), cancelled=lambda:False):
+        if limit<1 or budget<200:return []
+        if self.semantic:excluded_chats=set(excluded_chats)|self.semantic.blocked_chats()
+        if not self.semantic:return self._keyword_search(query,exclude,limit,budget,only=only,exclude_messages=exclude_messages,per_chat=per_chat,excluded_chats=excluded_chats)
+        lexical=self._keyword_search(query,exclude,limit*3,budget*3,only=only,exclude_messages=exclude_messages,per_chat=per_chat*3,excluded_chats=excluded_chats)
+        if not self.semantic or not isinstance(query,str) or not query.strip():return lexical[:limit]
+        chats=[chat for chat in ([self.get(only)] if only else self.all()) if chat['shared'] and chat['id']!=exclude and chat['id'] not in excluded_chats]
+        semantic=self.semantic.search(query,chats,exclude_messages,limit*3,budget*3,per_chat*3,cancelled)
+        fused={}
+        for method,rows in (('keyword',lexical),('semantic',semantic)):
+            for rank,source in enumerate(rows):
+                key=(source['chat_id'],source['message_id'])
+                if key not in fused:fused[key]=[0,dict(source,retrieval=method)]
+                fused[key][0]+=1/(20+rank)
+                if method=='semantic':
+                    combined=key in {(r['chat_id'],r['message_id']) for r in lexical}
+                    fused[key][1]=dict(source,retrieval='hybrid' if combined else 'semantic')
+        result=[];used=0;counts={}
+        for _,source in sorted(fused.values(),key=lambda item:-item[0]):
+            if len(result)>=limit or budget-used<200:break
+            if counts.get(source['chat_id'],0)>=per_chat:continue
+            source['excerpt']=source['excerpt'][:budget-used]
+            result.append(source);used+=len(source['excerpt']);counts[source['chat_id']]=counts.get(source['chat_id'],0)+1
+        return result
+
+    def _keyword_search(self, query, exclude=None, limit=5, budget=6000, *, only=None, exclude_messages=(), per_chat=1, excluded_chats=()):
         if not isinstance(query, str) or not query.strip():
             return []
         query = normalize(query[:8000])
@@ -469,7 +495,7 @@ class KnowledgeVault:
             return []
         ranked = []
         for chat in ([self.get(only)] if only else self.all()):
-            if not chat["shared"] or chat["id"] == exclude or (only and chat["id"]!=only):
+            if not chat["shared"] or chat["id"] == exclude or chat['id'] in excluded_chats or (only and chat["id"]!=only):
                 continue
             tags = normalize(chat["title"] + " " + " ".join(chat["concepts"]))
             tag_hits = sum(term in tags for term in terms)
