@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -121,6 +123,23 @@ class DecisionTests(unittest.TestCase):
             self.server.vault.save(chat)
         result=self.finish(self.change())
         self.assertIn('2026-11-01T01:00:00+00:00',result['answer']);self.assertIn('2026-11-02T01:00:00+00:00',result['answer'])
+    def test_parallel_first_backfill_is_atomic_without_read_to_write_lock_failures(self):
+        from agent.chronology import Chronology
+        import agent.chronology as chronology
+        with self.server.agent.store.connect() as db:db.execute('DELETE FROM message_clock');db.execute('UPDATE message_clock_progress SET last_row=0')
+        gate=threading.Barrier(2);state=threading.local();original=chronology.record;errors=[]
+        def record(*args):
+            if not getattr(state,'entered',False):state.entered=True;time.sleep(.08)
+            return original(*args)
+        def work():
+            try:gate.wait(timeout=3);Chronology(self.server.agent.store).sync()
+            except Exception as exc:errors.append(str(exc))
+        with patch('agent.chronology.record',record):
+            threads=[threading.Thread(target=work) for _ in range(2)]
+            for thread in threads:thread.start()
+            for thread in threads:thread.join(5)
+        self.assertEqual(errors,[]);self.assertFalse(any(t.is_alive() for t in threads))
+        with self.server.agent.store.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM message_clock').fetchone()[0],3)
 
 
 class DecisionTransport:

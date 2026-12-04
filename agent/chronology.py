@@ -35,6 +35,7 @@ class Chronology:
         # One-time incremental backfill: read only the two needed JSON fields, not full histories.
         while True:
             with self.store.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
                 last=db.execute('SELECT last_row FROM message_clock_progress WHERE id=1').fetchone()[0];count=0
                 rows=db.execute("SELECT rowid,chat_id,json_extract(config,'$.source_message_id') AS mid,json_extract(config,'$.prompt') AS prompt,created_at FROM runs WHERE rowid>? ORDER BY rowid LIMIT 256",(last,))
                 for row in rows:
