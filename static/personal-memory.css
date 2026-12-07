@@ -1,36 +1,37 @@
-.personal-memory{width:min(1180px,calc(100vw - 40px));max-width:none;max-height:88dvh;padding:24px;border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--text);overflow:auto}
-.personal-memory::backdrop{background:#0008}
-.personal-memory button,.personal-memory input,.personal-memory select,.personal-memory textarea{font:inherit;color:inherit}
-.personal-memory button{cursor:pointer;border:1px solid var(--line);border-radius:7px;background:transparent;padding:7px 10px}
-.personal-memory button:disabled{opacity:.45;cursor:default}
-.personal-toolbar{display:flex;gap:10px;margin:20px 0 12px}
-.personal-toolbar input{flex:1;min-width:80px}
-.personal-toolbar input,.personal-toolbar select,.personal-form input,.personal-form select,.personal-form textarea{padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
-.personal-auto{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted);padding-bottom:16px}
-.personal-auto label{display:flex;align-items:center;gap:7px;color:var(--text);white-space:nowrap}
-#personal-status{flex:1}
-.personal-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
-.personal-layout:has(#personal-detail:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(270px,36%)}
-.personal-section h3{font-size:14px;padding:17px 8px 12px;margin:0;border-bottom:1px solid var(--line)}
-.personal-memory .personal-row{width:100%;display:grid;grid-template-columns:24% minmax(0,1fr) 164px;gap:20px;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:16px 8px;align-items:center;font-size:13px}
-.personal-row:hover,.personal-row[aria-expanded=true]{background:var(--hover)}
-.personal-row strong{font-weight:550;overflow-wrap:anywhere}
-.personal-summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
-.personal-row time{color:var(--muted);font-size:12px;text-align:right}
-.personal-review{display:block;color:#bd8737;font-size:11px;margin-top:4px}
-.personal-empty{color:var(--muted);font-size:12px;padding:12px 8px}
-#personal-detail{min-width:0;border-left:1px solid var(--line);padding-left:20px}
-.personal-detail-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.personal-detail-heading h3{margin:12px 0;font-size:16px}
-.personal-fact{padding:16px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
-.personal-fact p{white-space:pre-wrap;line-height:1.6;font-size:14px}
-.personal-fact small,.personal-fact time{color:var(--muted);font-size:11px}
-.personal-fact time{display:block;margin-top:12px}
-.personal-fact blockquote{font-size:12px;white-space:pre-wrap;line-height:1.6;margin:14px 0;padding:8px 12px;border-left:2px solid var(--line);color:var(--muted)}
-.personal-controls{display:flex;flex-wrap:wrap;gap:6px;font-size:12px}
-.personal-form{display:grid;gap:12px;margin-top:16px}
-.personal-form label{display:grid;gap:6px;font-size:12px;color:var(--muted)}
-.personal-form input,.personal-form select,.personal-form textarea{width:100%;box-sizing:border-box;color:var(--text)}
-.personal-memory footer{color:var(--muted);font-size:11px;padding-top:22px}
-@media(max-width:900px){.personal-layout:has(#personal-detail:not([hidden])){grid-template-columns:minmax(0,1fr)}#personal-detail{border-left:0;border-top:1px solid var(--line);padding-left:0}.personal-memory{padding:16px}.personal-memory .personal-row{grid-template-columns:25% minmax(0,1fr) 134px;gap:10px}}
-@media(max-width:560px){.personal-memory{width:calc(100vw - 16px);max-height:95dvh}.personal-memory .personal-row{grid-template-columns:34% minmax(0,1fr);padding:12px 6px}.personal-row time{grid-column:2;text-align:left;font-size:10px}.personal-toolbar{flex-wrap:wrap}.personal-toolbar input{flex-basis:100%}.personal-auto{gap:8px}#personal-status{flex-basis:65%}}
+.personal-memory { width: min(1180px, calc(100vw - 40px)); max-width: none; max-height: 88dvh; padding: 26px; border: 1px solid var(--border-strong); border-radius: 16px; background: var(--dialog-bg); color: var(--text); overflow: auto; }
+.personal-memory::backdrop { background: var(--backdrop); backdrop-filter: blur(6px); }
+.personal-memory button, .personal-memory input, .personal-memory select, .personal-memory textarea { font: inherit; color: inherit; }
+.personal-memory button { cursor: pointer; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); padding: 7px 11px; font-size: 13px; }
+.personal-memory button:hover:not(:disabled) { background: var(--hover); }
+.personal-memory button:disabled { opacity: 0.45; cursor: default; }
+.personal-toolbar { display: flex; gap: 10px; margin: 20px 0 12px; }
+.personal-toolbar input { flex: 1; min-width: 80px; }
+.personal-toolbar input, .personal-toolbar select, .personal-form input, .personal-form select, .personal-form textarea { padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 13.5px; }
+.personal-auto { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--muted); padding-bottom: 16px; }
+.personal-auto label { display: flex; align-items: center; gap: 7px; color: var(--text); white-space: nowrap; }
+#personal-status { flex: 1; }
+.personal-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+.personal-layout:has(#personal-detail:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(270px, 36%); }
+.personal-section h3 { font-size: 15px; font-weight: 600; padding: 16px 8px 12px; margin: 0; border-bottom: 1px solid var(--line); }
+.personal-memory .personal-row { width: 100%; display: grid; grid-template-columns: 24% minmax(0, 1fr) 164px; gap: 20px; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; padding: 15px 8px; align-items: center; font-size: 14px; }
+.personal-row:hover, .personal-row[aria-expanded=true] { background: var(--hover); }
+.personal-row strong { font-weight: 600; overflow-wrap: anywhere; color: var(--text); }
+.personal-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.personal-row time { color: var(--muted); font-size: 12.5px; text-align: right; }
+.personal-review { display: block; color: var(--warning); font-size: 12px; font-weight: 500; margin-top: 4px; }
+.personal-empty { color: var(--muted); font-size: 13.5px; padding: 14px 8px; }
+#personal-detail { min-width: 0; border-left: 1px solid var(--line); padding-left: 20px; }
+.personal-detail-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.personal-detail-heading h3 { margin: 12px 0; font-size: 17px; }
+.personal-fact { padding: 16px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.personal-fact p { white-space: pre-wrap; line-height: 1.68; font-size: 14.5px; }
+.personal-fact small, .personal-fact time { color: var(--muted); font-size: 12px; }
+.personal-fact time { display: block; margin-top: 10px; }
+.personal-fact blockquote { font-size: 13px; white-space: pre-wrap; line-height: 1.65; margin: 14px 0; padding: 10px 14px; border-left: 3px solid var(--border-strong); background: var(--surface-2); border-radius: 0 6px 6px 0; color: var(--text); }
+.personal-controls { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12.5px; }
+.personal-form { display: grid; gap: 12px; margin-top: 16px; }
+.personal-form label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(--text); }
+.personal-form input, .personal-form select, .personal-form textarea { width: 100%; box-sizing: border-box; color: var(--text); }
+.personal-memory footer { color: var(--muted); font-size: 12px; padding-top: 22px; }
+@media(max-width: 900px) { .personal-layout:has(#personal-detail:not([hidden])) { grid-template-columns: minmax(0, 1fr); } #personal-detail { border-left: 0; border-top: 1px solid var(--line); padding-left: 0; } .personal-memory { padding: 16px; } .personal-memory .personal-row { grid-template-columns: 25% minmax(0, 1fr) 134px; gap: 10px; } }
+@media(max-width: 560px) { .personal-memory { width: calc(100vw - 16px); max-height: 95dvh; } .personal-memory .personal-row { grid-template-columns: 34% minmax(0, 1fr); padding: 12px 6px; } .personal-row time { grid-column: 2; text-align: left; font-size: 11.5px; } .personal-toolbar { flex-wrap: wrap; } .personal-toolbar input { flex-basis: 100%; } .personal-auto { gap: 8px; } #personal-status { flex-basis: 65%; } }
