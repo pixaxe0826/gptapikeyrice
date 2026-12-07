@@ -13,7 +13,7 @@
 .personal-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
 .personal-layout:has(#personal-detail:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(270px, 36%); }
 .personal-section h3 { font-size: 15px; font-weight: 600; padding: 16px 8px 12px; margin: 0; border-bottom: 1px solid var(--line); }
-.personal-memory .personal-row { width: 100%; display: grid; grid-template-columns: 24% minmax(0, 1fr) 164px; gap: 20px; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; padding: 15px 8px; align-items: center; font-size: 14px; }
+.personal-memory .personal-row { width: 100%; display: grid; grid-template-columns: 24% minmax(0, 1fr) 164px; gap: 20px; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; padding: 15px 8px; align-items: center; font-size: var(--font-ui); }
 .personal-row:hover, .personal-row[aria-expanded=true] { background: var(--hover); }
 .personal-row strong { font-weight: 600; overflow-wrap: anywhere; color: var(--text); }
 .personal-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
@@ -24,7 +24,7 @@
 .personal-detail-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .personal-detail-heading h3 { margin: 12px 0; font-size: 17px; }
 .personal-fact { padding: 16px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.personal-fact p { white-space: pre-wrap; line-height: 1.68; font-size: 14.5px; }
+.personal-fact p { white-space: pre-wrap; line-height: 1.68; font-size: var(--font-size); }
 .personal-fact small, .personal-fact time { color: var(--muted); font-size: 12px; }
 .personal-fact time { display: block; margin-top: 10px; }
 .personal-fact blockquote { font-size: 13px; white-space: pre-wrap; line-height: 1.65; margin: 14px 0; padding: 10px 14px; border-left: 3px solid var(--border-strong); background: var(--surface-2); border-radius: 0 6px 6px 0; color: var(--text); }

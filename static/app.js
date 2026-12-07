@@ -14,7 +14,9 @@
   const effortProfiles = new Map();
   let settingsEfforts = new Map(), effortTicket = 0, effortReady = false, settingsChatId = null;
   let modelData = null, modelError = "", modelTicket = 0, usageBusy = false;
-  let prefs = { theme: "dark", stream: true, activeId: null, useKnowledge: true, vaultMigrated: false };
+  const FONT_MIN = 12, FONT_MAX = 22, FONT_DEFAULT = 15;
+  const FONT_PRESETS = [[13, "작게"], [15, "보통"], [17, "크게"], [19, "아주 크게"], [21, "최대"]];
+  let prefs = { theme: "dark", fontSize: FONT_DEFAULT, stream: true, activeId: null, useKnowledge: true, vaultMigrated: false };
 
   function toast(text) {
     $("toast").textContent = text;
@@ -115,6 +117,7 @@
       const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || "null");
       if (saved && typeof saved === "object") {
         prefs.theme = saved.theme === "light" ? "light" : "dark";
+        prefs.fontSize = clampFontSize(saved.fontSize);
         prefs.stream = saved.stream !== false;
         prefs.activeId = typeof saved.activeId === "string" ? saved.activeId : null;
         prefs.useKnowledge = saved.useKnowledge !== false;
@@ -141,9 +144,78 @@
     $("streaming").checked = prefs.stream;
     $("use-knowledge").checked = prefs.useKnowledge;
   }
+  function clampFontSize(value) {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(n))) : FONT_DEFAULT;
+  }
+  function fontSizeName(size) {
+    return FONT_PRESETS.find(([v]) => v === size)?.[1] || "";
+  }
+  function initFontSizeControls() {
+    if ($("font-size-control")) return;
+    const row = document.createElement("div");
+    row.id = "font-size-control";
+    row.className = "sidebar-font-row";
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", "글자 크기 조절");
+    row.innerHTML = '<span class="sidebar-font-icon" aria-hidden="true">Aa</span><span class="sidebar-font-label">글자 크기</span><div class="font-stepper"><button id="font-decrease" type="button" title="글자 작게" aria-label="글자 작게">−</button><button id="font-reset" type="button" title="기본 크기(15px)로 초기화">15px</button><button id="font-increase" type="button" title="글자 크게" aria-label="글자 크게">＋</button></div>';
+    $("theme").before(row);
+
+    const sections = document.querySelectorAll("#settings-dialog .settings-section");
+    const targetSection = sections[sections.length - 1];
+    if (targetSection) {
+      const box = document.createElement("div");
+      box.className = "font-size-setting";
+      box.innerHTML = '<div class="field-label"><span>글자 크기</span><span id="settings-font-value" class="badge"></span></div><div id="font-size-presets" class="font-presets" role="group" aria-label="글자 크기 선택"></div>';
+      const presets = box.querySelector("#font-size-presets");
+      for (const [size, label] of FONT_PRESETS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.fontSize = String(size);
+        btn.textContent = label;
+        btn.title = `${label} (${size}px)`;
+        btn.addEventListener("click", () => setFontSize(size));
+        presets.append(btn);
+      }
+      targetSection.append(box);
+    }
+
+    $("font-decrease").addEventListener("click", () => setFontSize(prefs.fontSize - 1));
+    $("font-increase").addEventListener("click", () => setFontSize(prefs.fontSize + 1));
+    $("font-reset").addEventListener("click", () => setFontSize(FONT_DEFAULT));
+  }
+  function setFontSize(size) {
+    prefs.fontSize = clampFontSize(size);
+    applyFontSize();
+    storePrefs();
+    resizeInput();
+  }
+  function applyFontSize() {
+    const size = clampFontSize(prefs.fontSize);
+    prefs.fontSize = size;
+    document.documentElement.style.setProperty("--font-size", size + "px");
+    document.documentElement.dataset.fontSize = String(size);
+    const label = fontSizeName(size);
+    const reset = $("font-reset");
+    if (reset) {
+      reset.textContent = size + "px";
+      reset.setAttribute("aria-label", `현재 글자 크기 ${size}px${label ? " (" + label + ")" : ""}, 클릭하여 기본 크기로 초기화`);
+      reset.classList.toggle("is-custom", size !== FONT_DEFAULT);
+    }
+    if ($("font-decrease")) $("font-decrease").disabled = size <= FONT_MIN;
+    if ($("font-increase")) $("font-increase").disabled = size >= FONT_MAX;
+    const badge = $("settings-font-value");
+    if (badge) badge.textContent = label ? `${size}px · ${label}` : `${size}px`;
+    document.querySelectorAll("#font-size-presets button").forEach(btn => {
+      const active = Number(btn.dataset.fontSize) === size;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+  }
   function applyTheme() {
     document.documentElement.dataset.theme = prefs.theme;
     $("theme-label").textContent = prefs.theme === "dark" ? "라이트 모드" : "다크 모드";
+    applyFontSize();
   }
   const current = () => chats.find(c => c.id === activeId);
   const isBusy = (chat = current()) => !!chat && (runs.has(chat.id) || preparations.has(chat.id) || remoteActive.has(chat.id));
@@ -1175,7 +1247,7 @@
   }));
   window.addEventListener("beforeunload", persist);
   window.addEventListener("resize", syncSidebar);
-  syncSidebar(); loadState(); renderConversation(); resizeInput();
+  initFontSizeControls(); syncSidebar(); loadState(); renderConversation(); resizeInput();
   loadVault().then(()=>{const source=chatSource(location.pathname+location.search);if(source&&vaultReady)return openSource(source);});status();
   loadLocalUsage().catch(() => { $("usage-badge").textContent = "확인 필요"; });
   setInterval(pollRemote, 1500);

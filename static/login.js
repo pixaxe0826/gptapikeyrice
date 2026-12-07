@@ -4,6 +4,11 @@ try {
   if (saved && (saved.theme === "light" || saved.theme === "dark")) {
     document.documentElement.dataset.theme = saved.theme;
   }
+  const size = Number(saved?.fontSize);
+  if (Number.isFinite(size)) {
+    const clamped = Math.min(22, Math.max(12, Math.round(size)));
+    document.documentElement.style.setProperty("--font-size", clamped + "px");
+  }
 } catch { /* Default theme from stylesheet. */ }
 if (new URLSearchParams(location.search).get("changed") === "1") {
   const notice = document.createElement("p");
