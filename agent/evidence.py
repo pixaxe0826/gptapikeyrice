@@ -63,6 +63,9 @@ class Evidence:
         if isinstance(args.get('locator'),str):meta['requested_locator']=args['locator']
         if args.get('url'):meta['requested_url']=safe_url(args['url'])
         kind='operation';title=name;snapshot=encode(clean(data))
+        if name.startswith('github_'):
+            meta['url']=safe_url(data.get('url',''))
+            title=meta['url'] or name
         if status=='succeeded' and name in ('read_file','read_document'):
             path=self.router.files.path(run['project_id'],data['path'])
             meta.update(path=data['path'],content_hash=data.get('content_hash'),
