@@ -119,3 +119,17 @@ def close_upstream(upstream):
         pass
     try: upstream.close()
     except (OSError, ValueError): pass
+
+
+class ProviderTransport:
+    def __init__(self, openai_store, claude_models):
+        from .anthropic import ClaudeTransport
+        self.openai=ResponsesTransport(openai_store)
+        self.anthropic=ClaudeTransport(claude_models)
+
+    def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream, purpose='tool_loop'):
+        from config import provider_for
+        provider=provider_for(config['model'])
+        transport=self.anthropic if provider=='anthropic' else self.openai
+        result=transport.generate(history,config,tools,instructions,on_delta,cancelled,set_upstream,purpose)
+        return dict(result,provider=provider)

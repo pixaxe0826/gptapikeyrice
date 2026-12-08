@@ -20,7 +20,7 @@ import tempfile
 import threading
 import unicodedata
 from uuid import UUID, uuid4
-from config import DEFAULT_MODEL, validate_model, validate_effort
+from config import DEFAULT_MODEL, validate_model, validate_effort, provider_for
 
 
 class VaultError(Exception):
@@ -86,6 +86,7 @@ def checked_chat(value, *, incoming=False):
     chat = {"id": identifier(value.get("id"))}
     try:
         chat["model"] = validate_model(value.get("model", DEFAULT_MODEL))
+        chat["provider"] = provider_for(chat["model"])
         chat["reasoning_effort"] = validate_effort(value.get("reasoning_effort", "default"))
     except ValueError as exc:
         raise VaultError(str(exc)) from None
@@ -143,7 +144,7 @@ def checked_chat(value, *, incoming=False):
                  if key in ("input_tokens", "output_tokens", "total_tokens") and type(count) is int and count >= 0}
         chat["messages"].append({"id": mid, "role": role, "content": content,
                                  "status": status, "note": note, "sources": clean_sources,
-                                 "model": model, "usage": usage, "reasoning_effort": effort})
+                                 "model": model, "provider": provider_for(model), "usage": usage, "reasoning_effort": effort})
     chat["updated_at"] = str(value.get("updated_at", ""))[:40]
     if value.get('history'):
         from history_store import checked_history
@@ -169,7 +170,7 @@ def render_chat(chat):
             source_note = "\n\n참고한 대화:\n" + "".join(
                 f"- [기억{i}] {source['title']} · 대화 {source['chat_id']} · 메시지 {source['message_id']}\n"
                 for i, source in enumerate(message["sources"], 1))
-        heading = f"## {'나' if message['role'] == 'user' else 'ChatGPT'} · {message['model']} · {message['status']}\n\n"
+        heading = f"## {'나' if message['role'] == 'user' else 'Claude' if provider_for(message['model'])=='anthropic' else 'ChatGPT'} · {message['model']} · {message['status']}\n\n"
         note = ("\n\n> " + message["note"].replace("\n", " ")) if message["note"] else ""
         info = {k: v for k, v in message.items() if k != "content"}
         info.update(heading_chars=len(heading), content_chars=len(message["content"]),

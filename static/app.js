@@ -7,7 +7,7 @@
   const HISTORY_KEY = "gpt-local.history.v1";
   const PREFS_KEY = "gpt-local.preferences.v1";
   const RECOVERY_KEY = "gpt-local.recovery.v2";
-  let chats = [], activeId = null, configured = false, vaultReady = false, toastTimer;
+  let chats = [], activeId = null, configured = false, claudeConfigured = false, vaultReady = false, toastTimer;
   const runs = new Map(), preparations = new Set(), drafts = new Map(), chatErrors = new Map(), unread = new Set();
   let remoteActive = new Set(), polling = false;
   const effortLabels = {default:"모델 기본", none:"없음", minimal:"최소", low:"낮음", medium:"보통", high:"높음", xhigh:"매우 높음", max:"최대"};
@@ -220,6 +220,9 @@
   const current = () => chats.find(c => c.id === activeId);
   const isBusy = (chat = current()) => !!chat && (runs.has(chat.id) || preparations.has(chat.id) || remoteActive.has(chat.id));
   const anyBusy = () => runs.size > 0 || preparations.size > 0 || remoteActive.size > 0;
+  const providerFor=model=>String(model||"").toLowerCase().startsWith("claude-")?"anthropic":"openai";
+  const providerLabel=model=>providerFor(model)==="anthropic"?"Anthropic":"OpenAI";
+  const readyFor=model=>providerFor(model)==="anthropic"?claudeConfigured:configured;
   const currentEffort = () => current()?.reasoning_effort || reasoningByModel[defaultModel] || "default";
   function rememberDraft() { drafts.set(activeId || "new", $("prompt").value); }
   function chatError(chat, text) {
@@ -350,9 +353,10 @@
       defaultModel = data.model; outputLimit = data.max_output_tokens;
       reasoningByModel = data.reasoning_by_model || {};
       updateModelLabels();
+      claudeConfigured=data.anthropic_configured===true;
       setKeyState(data.configured);
       if (data.vault_error) showError(data.vault_error);
-      if (!configured) openSettings();
+      if (!configured&&!claudeConfigured) openSettings();
       else loadModels();
     } catch (err) { showError(err.message + " start.bat 실행 상태를 확인하세요."); }
   }
@@ -373,7 +377,7 @@
     loadEfforts($("model-id").value);
     $("output-limit").value = String(outputLimit);
     if (!$("settings-dialog").open) $("settings-dialog").showModal();
-    if (configured) loadModels();
+    if (configured||claudeConfigured) loadModels();
   }
 
   async function loadEfforts(model) {
@@ -418,7 +422,7 @@
     }
     const textModels = [], others = [];
     for (const model of filtered) {
-      const likelyText = /^(gpt-|chatgpt-|o[1-9]|ft:)/i.test(model.id) && !/(image|audio|realtime|transcribe|tts|live|search-preview)/i.test(model.id);
+      const likelyText = /^(gpt-|chatgpt-|claude-|o[1-9]|ft:)/i.test(model.id) && !/(image|audio|realtime|transcribe|tts|live|search-preview)/i.test(model.id);
       (likelyText ? textModels : others).push(model);
     }
     for (const [label, models] of [["텍스트 후보",textModels],["기타 모델",others]]) {
@@ -426,7 +430,7 @@
       const group = document.createElement("optgroup"); group.label = label;
       for (const model of models) {
         const option = document.createElement("option"); option.value = model.id;
-        option.textContent = model.id; option.selected = model.id === selected; group.append(option);
+        option.textContent = model.id + " · " + providerLabel(model.id); option.selected = model.id === selected; group.append(option);
       }
       list.append(group);
     }
@@ -435,10 +439,10 @@
     note.classList.toggle("is-error", !!modelError);
     note.textContent = modelError || (modelData
       ? `${all.length}개 · API 조회 ${new Date(modelData.fetched_at).toLocaleTimeString("ko-KR", {hour:"2-digit",minute:"2-digit"})}` + (all.some(m => m.id === selected) ? " · 대화 지원은 모델별 상이" : " · 모델을 선택하세요")
-      : configured ? "모델 목록 조회 중…" : "키 입력 후 ↻로 조회");
+      : configured||claudeConfigured ? "모델 목록 조회 중…" : "키 입력 후 ↻로 조회");
   }
   async function loadModels(refresh = false) {
-    if (!configured) { drawModels(); return; }
+    if (!configured&&!claudeConfigured) { drawModels(); return; }
     const ticket = ++modelTicket;
     $("refresh-models").disabled = true;
     modelError = "";
@@ -448,6 +452,7 @@
       const data = refresh ? await api("/api/models", {}) : await readJSON("/api/models");
       if (ticket !== modelTicket) return;
       modelData = data;
+      if(data.provider_errors)modelError=Object.values(data.provider_errors).join(" · ");
     } catch (error) {
       if (ticket !== modelTicket) return;
       modelData = null; modelError = error.message;
@@ -455,6 +460,17 @@
       if (ticket === modelTicket) { $("refresh-models").disabled = false; drawModels(); }
     }
   }
+  window.addEventListener("gpt-anthropic-key",async event=>{
+    claudeConfigured=event.detail.configured;
+    effortProfiles.clear();
+    await loadModels(true);
+    if(claudeConfigured&&!configured&&!String($("model-id").value).startsWith("claude-")){
+      const first=modelData?.models.find(model=>model.provider==="anthropic");
+      if(first){$("model-id").value=first.id;$("model-manual").value=first.id;drawModels();}
+    }
+    loadEfforts($("model-id").value);
+    updateControls();
+  });
   async function saveEnteredKey() {
     const key = $("api-key").value.trim();
     if (!key) return false;
@@ -487,6 +503,12 @@
     $("usage-badge").title = usage.period + " · 이 PC에 기록된 토큰";
     for (const [id, key] of [["local-input","input_tokens"],["local-output","output_tokens"],["local-total","total_tokens"],["local-requests","requests"]]) $(id).textContent = number(usage[key]);
     $("usage-period").textContent = usage.period + " · UTC";
+    const modelRows=(usage.by_model||[]).map(row=>{
+      const item=document.createElement("li");
+      item.textContent=providerLabel(row.model)+" · "+row.model+" · "+number(row.total_tokens)+" 토큰";
+      return item;
+    });
+    $("usage-by-model").replaceChildren(...modelRows);
     $("local-usage-note").textContent = `${new Date(usage.started_at).toLocaleDateString("ko-KR")} 기록 시작 · 수신한 완료 응답 기준 · 중단 시 누락 가능`;
   }
   function drawOrganization(data) {
@@ -689,6 +711,7 @@
     const meta = article.querySelector(".message-heading small");
     if (meta) {
       meta.textContent = message.model || current()?.model || defaultModel;
+      if(providerFor(meta.textContent)==="anthropic")meta.textContent += " · Anthropic";
       if (message.reasoning_effort && message.reasoning_effort !== "default") meta.textContent += " · " + (effortLabels[message.reasoning_effort] || message.reasoning_effort);
       if (Number.isInteger(message.usage?.total_tokens)) {
         meta.textContent += " · " + number(message.usage.total_tokens) + " 토큰";
@@ -801,7 +824,7 @@
   async function sendMessage() {
     const question = $("prompt").value.trim();
     if (isBusy() || current()?.archived || !vaultReady || !question) return;
-    if (!configured) { openSettings(); return; }
+    if (!readyFor(current()?.model||defaultModel)) { openSettings(); return; }
     await window.GPTProjects?.ready;
     if(isBusy()||!vaultReady)return;
     let chat = current();
@@ -1185,7 +1208,7 @@
     event.preventDefault();
     if (!effortReady) return;
     const key = $("api-key").value.trim();
-    if (!key && !configured) { $("settings-error").textContent = "저장할 OpenAI API 키를 입력하세요."; $("settings-error").hidden = false; return; }
+    if (!readyFor($("model-id").value) && !(key && providerFor($("model-id").value)==="openai")) { $("settings-error").textContent = providerLabel($("model-id").value)+" API 키를 입력하세요."; $("settings-error").hidden = false; return; }
     $("save-key").disabled = true; $("settings-error").hidden = true;
     try {
       if (await saveEnteredKey()) {
@@ -1204,7 +1227,7 @@
       const chat = chats.find(item => item.id === settingsChatId);
       if (chat) {
         await syncChat(chat);
-        const proposed = {...chat, model:defaultModel, reasoning_effort:effort};
+        const proposed = {...chat, model:defaultModel, provider:providerFor(defaultModel), reasoning_effort:effort};
         await saveChat(proposed); Object.assign(chat, proposed);
       }
       updateModelLabels();

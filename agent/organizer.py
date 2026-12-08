@@ -156,7 +156,9 @@ class MemoryOrganizer:
         # One lightweight discovery pass per minute; no model request for unchanged inputs.
         if time.monotonic()-self.last_scan<60:return
         self.last_scan=time.monotonic()
-        if self.manager.server.store.path.exists() and self.enabled():
+        claude=getattr(self.manager.server,'claude',None)
+        has_key=self.manager.server.store.path.exists() or bool(claude and claude.available())
+        if has_key and self.enabled():
             signature=tuple(sorted((p.name,p.stat().st_size,p.stat().st_mtime_ns) for p in self.memory.vault.chats_dir.glob('*.md')))
             if signature!=self.discovery_signature:
                 self.scan();self.discovery_signature=signature

@@ -42,6 +42,7 @@ from .mcp import MCP
 from .plugins import Plugins
 from .hooks import Hooks
 from .github import GitHub
+from config import provider_for
 
 
 def object_schema(properties):
@@ -426,7 +427,8 @@ class ToolRouter:
                 for part in item.get('content',[]):
                     for annotation in part.get('annotations',[]):
                         if annotation.get('type')=='url_citation':sources.append({'url':annotation.get('url'),'title':annotation.get('title')})
-            return {'text':response['text'],'sources':sources,'source_type':'untrusted_web'}
+            return {'text':response['text'],'sources':sources,'source_type':'untrusted_web',
+                    'provider':response.get('provider',provider_for(config['model']))}
         if name=='preview_open':return self.previews.open(project_id,**args)
         if name.startswith('browser_'):return self.browser.call(name,args,project_id,run['chat_id'])
         if name=='runtime_info':return {'platform':sys.platform,'python':coding_python(),**self.backends.status(project_id),'executables':{key:shutil.which(key) for key in ('python','node','npm','git','powershell','bash','ssh')},'project':self.projects.get(project_id)}
@@ -568,7 +570,7 @@ class ToolRouter:
         if path=='/api/memories':handler.json({'memories':self.memory.all(query.get('project_id',[None])[0],True),'memory_version':self.memory.revision()});return True
         if path=='/api/agent/usage':
             with self.store.connect() as db:
-                rows=[dict(r,usage=json.loads(r['usage'])) for r in db.execute('SELECT * FROM receipts ORDER BY created_at DESC LIMIT 500')]
+                rows=[dict(r,provider=provider_for(r['model']),usage=json.loads(r['usage'])) for r in db.execute('SELECT * FROM receipts ORDER BY created_at DESC LIMIT 500')]
                 unknown=db.execute("SELECT COUNT(*) FROM events WHERE type='usage.unknown'").fetchone()[0]
             unknown+=self.organizer.status()['unknown_requests']
             handler.json({'receipts':rows,'unknown_requests':unknown});return True

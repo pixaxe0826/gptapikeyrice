@@ -211,6 +211,9 @@ class Verification:
         if mode!='web' and not project_id:raise APIError('인용 파일이 있는 프로젝트를 선택하세요.')
         if mode=='web' and project_id and not self.router.projects.get(project_id)['config']['internet']:
             raise APIError('이 프로젝트의 인터넷 연결이 꺼져 있습니다.',403)
+        claude=getattr(self.manager.server,'claude',None)
+        if mode!='local' and claude and claude.available() and not self.manager.server.store.path.exists():
+            raise APIError('AI·웹 검증에는 OpenAI API 키가 필요합니다. 로컬 인용 검사를 사용할 수 있습니다.',401)
         if mode!='local' and not importlib.util.find_spec('openai'):
             raise APIError('AI 검증에는 requirements-verification.txt의 구성 요소가 필요합니다.',422)
         if mode!='web' and len(parse_citations_regex(text,include_uncited=True))>100:

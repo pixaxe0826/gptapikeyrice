@@ -73,7 +73,8 @@ def compact(history,run,manager,processes):
     # Summarizer gets bounded text, not opaque provider reasoning data.
     material=[]
     for item in prefix:
-        if item.get('type')=='reasoning':continue
+        if item.get('type') in ('reasoning','anthropic_server'):continue
+        if item.get('anthropic_block'):item={key:value for key,value in item.items() if key!='anthropic_block'}
         if isinstance(item.get('content'),list):
             item=dict(item,content=[part if part.get('type')!='input_image' else {'type':'input_text','text':'[Earlier screenshot: use browser_screenshot again to inspect current pixels]'} for part in item['content']])
         material.append(item)

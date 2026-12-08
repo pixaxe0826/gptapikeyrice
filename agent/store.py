@@ -220,7 +220,8 @@ class RunStore:
         value = self.get(run_id)
         result = {k:value[k] for k in ('id','chat_id','answer_id','project_id','status','content','note','step','created_at','updated_at','cancel_requested')}
         if value['config'].get('worktree'):result['worktree']=value['config']['worktree']
-        result.update(model=value['config']['model'], reasoning_effort=value['config']['reasoning_effort'])
+        from config import provider_for
+        result.update(model=value['config']['model'],provider=provider_for(value['config']['model']), reasoning_effort=value['config']['reasoning_effort'])
         with self.connect() as db:
             usage_rows = db.execute('SELECT usage FROM receipts WHERE run_id=?', (run_id,)).fetchall()
             result['usage'] = {k:sum(json.loads(row['usage']).get(k, 0) for row in usage_rows) for k in ('input_tokens','output_tokens','total_tokens')}
