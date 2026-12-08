@@ -36,6 +36,10 @@ def get(handler, path, query):
         parts=path.split('/')
         run_id=parts[3]
         manager.store.get(run_id)
+        if len(parts)==5 and parts[4]=='result':
+            if not handler.server.auth.authenticated(handler.headers.get('Cookie')):
+                raise APIError('로그인이 필요합니다.',401)
+            handler.json(manager.result(run_id));return True
         if len(parts)==4:
             handler.json({'run':manager.store.public(run_id)}); return True
         if len(parts)==5 and parts[4]=='events':
@@ -78,6 +82,10 @@ def post(handler, path, body):
         if not body.get('cancel') and (manager.store.active() or handler.server.active_chats or checking):raise APIError('진행 중인 작업이 있습니다.',409)
         handler.json({'ok':True})
         threading.Thread(target=handler.server.shutdown,daemon=True).start();return True
+    if path=='/api/runs/headless':
+        if not handler.server.auth.authenticated(handler.headers.get('Cookie')):
+            raise APIError('로그인이 필요합니다.',401)
+        handler.json({'run':manager.create_headless(body)},202);return True
     if path=='/api/runs':
         handler.json({'run':manager.create(body)}); return True
     if path.startswith('/api/runs/') and path.endswith('/cancel'):

@@ -10,7 +10,7 @@ from .store import encode, now
 
 def execution_config(raw):
     # Legacy projects gain continuation without rewriting their stored settings.
-    return {'auto_continue':True,'max_total_steps':200,**json.loads(raw)}
+    return {'auto_continue':True,'max_total_steps':200,'permission_rules':[],'unattended':False,'check_command':[],**json.loads(raw)}
 
 
 class Workspaces:
@@ -133,7 +133,7 @@ class Workspaces:
 
     def configure(self, project_id, body):
         project=self.get(project_id); config=project['config']
-        for key in ('commands','internet','git_push','memory','auto_continue'):
+        for key in ('commands','internet','git_push','memory','auto_continue','unattended'):
             if key in body:
                 if type(body[key]) is not bool: raise APIError('프로젝트 권한 값을 확인하세요.')
                 config[key]=body[key]
@@ -141,5 +141,11 @@ class Workspaces:
             if key in body:
                 if type(body[key]) is not int or not low<=body[key]<=high: raise APIError('작업 한도를 확인하세요.')
                 config[key]=body[key]
+        if 'permission_rules' in body:
+            from .policy import rules
+            config['permission_rules']=rules(body['permission_rules'])
+        if 'check_command' in body:
+            from .checks import validate_command
+            config['check_command']=validate_command(body['check_command'])
         with self.store.connect() as db: db.execute('UPDATE projects SET config=? WHERE id=?',(encode(config),project_id))
         return self.get(project_id)

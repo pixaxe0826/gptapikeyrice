@@ -2,6 +2,12 @@
 
 Docker Engine과 Compose 플러그인이 설치된 x86_64/arm64 서버에서 실행합니다. Python·Node 22·Git·빌드 도구·Chromium은 이미지에 설치됩니다. 서버에는 이 앱 전용 계정을 권장합니다. 단일 사용자가 파일·명령 실행 권한을 가진 서비스입니다.
 
+## 헤드리스 실행 API
+
+`POST /api/auth/login`의 세션 쿠키로 `POST /api/runs/headless`를 인증합니다. 다른 변경 API와 동일하게 서버의 `Origin`과 `X-GPT-Request: 1` 헤더를 보냅니다. JSON은 `project`(서버의 프로젝트 ID 또는 폴더), `prompt`, 선택적인 `unattended`(기본 true), `model`을 받습니다. `GET /api/runs/<id>` 또는 `/events`에서 진행을 보고 `GET /api/runs/<id>/result`에서 답변, 근거, 변경 파일, 종료 상태를 읽습니다. 결과는 일반 프로젝트 채팅에도 표시됩니다.
+
+프로젝트 설정에서 `check_command`의 argv 배열과 프로젝트 및 전역 권한 규칙을 관리합니다. 무인 실행에서 승인 필요 규칙은 즉시 거절됩니다. `python app.py run --server <origin> --project <id> --prompt "..." --json`은 비밀번호를 대화형으로 입력받습니다.
+
 ## 저장소 검색과 작업 계획
 
 `search_files`와 `glob_files`는 같은 프로젝트 읽기 권한으로 작동합니다. 이미지에 ripgrep이 없으면 Python으로 검색합니다. 루트와 하위 경로의 `AGENTS.md`, `CLAUDE.md` 적용 내역 및 `update_plan` 상태는 진행 카드와 실행 기록에서 확인할 수 있습니다.

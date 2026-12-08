@@ -18,6 +18,11 @@ def probe(state):
         return value.get('instance_id')==state.get('instance_id') and value.get('app')=='openai-local-chat-v1'
     except (OSError,ValueError,KeyError):return False
 def main(argv=None):
+    argv=sys.argv[1:] if argv is None else argv
+    if argv[:1]==['run']:
+        from agent.headless import main as run_headless
+        from app import create_server
+        return run_headless(argv[1:],create_server)
     parser=argparse.ArgumentParser(description='GPT Local')
     parser.add_argument('--data-dir',type=Path,default=default_data_dir());parser.add_argument('--port',type=int)
     parser.add_argument('--host',default='127.0.0.1');parser.add_argument('--public-origin')
