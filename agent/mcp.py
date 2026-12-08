@@ -269,7 +269,7 @@ class MCP:
                     db.execute('SELECT * FROM mcp_servers WHERE scope=?', (scope,))}
 
     def effective(self, project):
-        return self.configuration('') | self.configuration(project)
+        return self.router.plugins.mcp_servers(project) | self.configuration('') | self.configuration(project)
 
     def credentials(self, ref):
         return self.router.manager.server.secret_backend(ref)
@@ -319,11 +319,18 @@ class MCP:
             if key[1] == name and (not scope or key[0] == scope):
                 self.connections.pop(key).close()
 
+    def close_plugins(self, name, scope):
+        prefix='plugin-'+name+'__'
+        with self.lock:
+            for key in tuple(self.connections):
+                if key[1].startswith(prefix) and (not scope or key[0]==scope):
+                    self.connections.pop(key).close()
+
     def set_enabled(self, scope, name, enabled):
         with self.lock:
             row = self.configuration(scope).get(name)
             if row is None and scope:
-                row = self.configuration('').get(name)
+                row = self.effective(scope).get(name)
             if row is None or type(enabled) is not bool:
                 raise APIError('MCP 서버와 상태를 확인하세요.')
             config, ref = row
@@ -363,10 +370,14 @@ class MCP:
             return None
         with self.lock:
             key = (project, name)
+            existing = self.connections.get(key)
+            if existing and (existing.config != config or existing.ref != ref):
+                self.connections.pop(key).close()
             if key not in self.connections:
                 cwd = self.router.files.path(project, config.get('cwd', '.'), directory=True)
                 secrets = json.loads(self.credentials(ref).load()) if ref else {}
                 self.connections[key] = Connection(config, secrets, cwd)
+                self.connections[key].ref = ref
             return self.connections[key]
 
     def schemas(self, run):

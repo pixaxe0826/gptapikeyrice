@@ -39,6 +39,7 @@ from . import repository_rules, search
 from .policy import Policy, PermissionDenied, looks_like_push
 from .checks import CompletionCheck
 from .mcp import MCP
+from .plugins import Plugins
 
 
 def object_schema(properties):
@@ -53,6 +54,7 @@ S={'type':'string'}
 I={'type':'integer'}
 H={'type':['string','null']}
 FILE_TOOLS=[
+    function('load_skill','Load the body of an enabled skill using the listed plugin/skill ID.',{'skill':S}),
     function('search_files','Find regex matches in project text files. glob is relative to path, or "**" for all files. Returns bounded excerpts with line numbers.',
         {'path':S,'glob':S,'pattern':S,'context':I,'limit':I}),
     function('glob_files','Find project file paths matching a glob. ** spans subdirectories. Use a narrower path or pattern when truncated.',
@@ -155,6 +157,7 @@ class ToolRouter:
         self.policy=Policy(data_dir)
         self.checks=CompletionCheck(self)
         self.mcp=MCP(self)
+        self.plugins=Plugins(self,data_dir)
         self.memory=MemoryService(self.store,manager.server.vault,self.projects)
         self.catalog=ChatCatalog(self.store)
         self.verification=Verification(self)
@@ -165,7 +168,7 @@ class ToolRouter:
             manager.server.vault.semantic=SemanticHistory(manager.server.vault,OpenAIEmbeddings(manager.server.store,manager.server.usage),manager.stopping.is_set,
                 lambda:{chat for chat,_ in self.memory.blocked_sources()})
         self.definitions=list(FILE_TOOLS)+list(COMMAND_TOOLS)+list(WEB_TOOLS)+list(MEMORY_TOOLS)+list(VERIFICATION_TOOLS)+list(EVIDENCE_TOOLS)
-        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp']
+        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp','plugins']
 
     def prepare_project(self,project_id,chat_id):
         title=self.manager.server.vault.get(chat_id)['title']
@@ -184,11 +187,13 @@ class ToolRouter:
         project=self.projects.get(run['project_id'])
         rules=repository_rules.load(self.files,run['project_id'])
         repository_rules.observe(self.store,run,rules)
+        skills=self.plugins.catalog(run['project_id'])
+        skill_context='\nAvailable plugin skills (use load_skill for instructions): '+encode(skills)[:5000] if skills else ''
         repository_context=''.join('\nRepository instructions from '+r['path']+' (root scope):\n'+r['text'] for r in rules)
         return ('Current project: '+project['name']+'\nCurrent chat id: '+run['chat_id']+'\nProject root: '+project['root']+'\nOS: '+sys.platform+'; Python interpreter: '+str(coding_python() or 'not installed; install Python for Python project commands')+
                 '\nUse project-relative paths and actual available executables. Write runnable files, run checks, inspect failure logs, then fix them.'+
                 '\nThis directory is shared by project chats. Other chats may edit files concurrently. Read current content/hash before edits; on a conflict read again and merge. Never force-overwrite another chat or assume its work is complete.'+
-                '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+repository_context+
+                '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+repository_context+skill_context+
                 '\nUse repository_rules for the target path before editing or running a command in a nested directory. The nearest file of each name takes precedence within its directory.'+
                 '\nWhen asked to remember/update/forget, use memory tools and report success only after saving. Stable user preferences and confirmed decisions may be stored with exact user evidence.'+
                 '\nRelevant original messages from this chat and other chats in the SAME project are retrieved automatically, including compressed history. Use their evidence IDs when relying on them so the answer links to the exact source conversation/message. A summary is incomplete; search_chats/read_chat can retrieve more. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.\n'+DECISION_POLICY+'\n'+self.memory.context(run))
@@ -302,6 +307,7 @@ class ToolRouter:
         if name in ('finish_answer','finish_with_decisions'):
             blocked=self.checks.blocked(run)
             if blocked:return blocked
+        if name=='load_skill':return self.plugins.skill(project_id,args['skill'])
         if name=='glob_files':return search.glob_files(self.files,project_id,cancelled=cancelled,**args)
         if name=='search_files':return search.search_files(self.files,project_id,cancelled=cancelled,**args)
         if name=='repository_rules':
@@ -447,6 +453,10 @@ class ToolRouter:
         self.verification.close();self.browser.close();self.previews.close();self.processes.close()
 
     def http_get(self,handler,path,query):
+        if path=='/api/plugins':
+            project=self.mcp.scope(query.get('project_id',[None])[0])
+            scope='' if query.get('scope',['project'])[0]=='global' else project
+            handler.json({'plugins':list(self.plugins.rows(scope).values())});return True
         if path=='/api/mcp':
             project=self.mcp.scope(query.get('project_id',[None])[0])
             scope='' if query.get('scope',['project'])[0]=='global' else project
@@ -549,6 +559,16 @@ class ToolRouter:
         handler.end_headers();handler.wfile.write(data)
 
     def http_post(self,handler,path,body):
+        if path=='/api/plugins':
+            project=self.mcp.scope(body.get('project_id'))
+            scope='' if body.get('scope')=='global' else project
+            if not scope and body.get('scope')!='global':raise APIError('플러그인 프로젝트를 선택하세요.')
+            action=body.get('action')
+            if action=='install':self.plugins.install(scope,body.get('source'),body.get('source_type'))
+            elif action=='toggle':self.plugins.set_enabled(scope,body.get('name'),body.get('enabled'))
+            elif action=='remove':self.plugins.remove(scope,body.get('name'))
+            else:raise APIError('플러그인 작업을 확인하세요.')
+            handler.json({'plugins':list(self.plugins.rows(scope).values())});return True
         if path=='/api/mcp':
             project=self.mcp.scope(body.get('project_id'))
             scope='' if body.get('scope')=='global' else project
