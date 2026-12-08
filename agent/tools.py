@@ -29,7 +29,7 @@ from .organizer import MemoryOrganizer
 from .chat_catalog import ChatCatalog
 from runtime_paths import coding_python
 from .context import compact
-from .backend import LocalBackend
+from .backend import Backends
 from .filelinks import resolve_links
 from .verification import Verification
 from .evidence import Evidence
@@ -40,6 +40,7 @@ from .policy import Policy, PermissionDenied, looks_like_push
 from .checks import CompletionCheck
 from .mcp import MCP
 from .plugins import Plugins
+from .hooks import Hooks
 
 
 def object_schema(properties):
@@ -153,11 +154,14 @@ class ToolRouter:
         self.git=Git(self.processes,self.files)
         self.previews=Previews(self.files,self.processes)
         self.browser=Browser(self.store,self.previews,self.projects)
-        self.backend=LocalBackend(self.files,self.processes,self.browser)
+        self.backends=Backends(self.files,self.processes,self.browser)
+        self.backend=self.backends.local
+        self.git.backends=self.backends
         self.policy=Policy(data_dir)
         self.checks=CompletionCheck(self)
         self.mcp=MCP(self)
         self.plugins=Plugins(self,data_dir)
+        self.hooks=Hooks(self)
         self.memory=MemoryService(self.store,manager.server.vault,self.projects)
         self.catalog=ChatCatalog(self.store)
         self.verification=Verification(self)
@@ -168,7 +172,7 @@ class ToolRouter:
             manager.server.vault.semantic=SemanticHistory(manager.server.vault,OpenAIEmbeddings(manager.server.store,manager.server.usage),manager.stopping.is_set,
                 lambda:{chat for chat,_ in self.memory.blocked_sources()})
         self.definitions=list(FILE_TOOLS)+list(COMMAND_TOOLS)+list(WEB_TOOLS)+list(MEMORY_TOOLS)+list(VERIFICATION_TOOLS)+list(EVIDENCE_TOOLS)
-        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp','plugins']
+        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp','plugins','container_backend','worktree','hooks']
 
     def prepare_project(self,project_id,chat_id):
         title=self.manager.server.vault.get(chat_id)['title']
@@ -301,6 +305,30 @@ class ToolRouter:
             if looks_like_push('run_command',policy_args) and not project['git_push']:
                 default='ask'
         self.authorize(name,policy_args,run,cancelled,default)
+        return self.with_hooks(name,args,run,cancelled,lambda:self.dispatch(name,args,run,cancelled,policy_args))
+
+    def with_hooks(self,name,args,run,cancelled,operation):
+        receipts, failure=self.hooks.run('pre_tool',name,args,run,cancelled)
+        finishing=name in ('finish_answer','finish_with_decisions')
+        if not failure and finishing:
+            blocked=self.checks.blocked(run)
+            if blocked:return blocked
+            before,failure=self.hooks.run('before_finish',name,args,run,cancelled)
+            receipts.extend(before)
+        if failure:
+            return {'status':'blocked','error':'A project hook blocked this tool.','hook':failure}
+        output=operation()
+        if not finishing:
+            after,failure=self.hooks.run('post_tool',name,args,run,cancelled)
+            receipts.extend(after)
+        if receipts:
+            result=dict(output,hook_evidence=[item['evidence'] for item in receipts])
+            if failure:result.update(status='failed',hook=failure)
+            return result
+        return output
+
+    def dispatch(self,name,args,run,cancelled,policy_args):
+        project_id=run['project_id']
         if name=='run_project_check':
             self.authorize('run_command',policy_args,run,cancelled)
             return self.checks.execute(run,cancelled)
@@ -372,9 +400,14 @@ class ToolRouter:
             return {'text':response['text'],'sources':sources,'source_type':'untrusted_web'}
         if name=='preview_open':return self.previews.open(project_id,**args)
         if name.startswith('browser_'):return self.browser.call(name,args,project_id,run['chat_id'])
-        if name=='runtime_info':return {'platform':sys.platform,'python':coding_python(),'backend':self.backend.name,'isolation':self.backend.isolation,'executables':{key:shutil.which(key) for key in ('python','node','npm','git','powershell','bash','ssh')},'project':self.projects.get(project_id)}
+        if name=='runtime_info':return {'platform':sys.platform,'python':coding_python(),**self.backends.status(project_id),'executables':{key:shutil.which(key) for key in ('python','node','npm','git','powershell','bash','ssh')},'project':self.projects.get(project_id)}
         if name in ('run_command','shell_script'):
-            if name=='run_command':return self.backend.exec(project_id,run['id'],**args)
+            backend=self.backends.for_project(project_id)
+            if name=='run_command':return backend.exec(project_id,run['id'],**args)
+            if backend.name=='container':
+                if args['language']!='bash':raise APIError('Linux 컨테이너에서 bash 스크립트를 사용하세요.')
+                return backend.shell(project_id,run['id'],args['script'],cwd=args['cwd'],
+                                     timeout_seconds=args['timeout_seconds'],background=args['background'])
             script_dir=self.store.directory/'scripts';script_dir.mkdir(exist_ok=True)
             language=args['language']
             filename=script_dir/(str(uuid4())+('.ps1' if language=='powershell' else '.sh'))
@@ -461,6 +494,8 @@ class ToolRouter:
             project=self.mcp.scope(query.get('project_id',[None])[0])
             scope='' if query.get('scope',['project'])[0]=='global' else project
             handler.json({'servers':self.mcp.listing(project,scope)});return True
+        if path=='/api/projects/backend':
+            handler.json(self.backends.status(query.get('project_id',[''])[0]));return True
         if path=='/api/policy':
             handler.json({'rules':self.policy.global_rules()});return True
         if path=='/api/history/search-status':
@@ -632,7 +667,11 @@ class ToolRouter:
                 run=self.store.get(row['run_id']);self.git.allow_push(run['project_id'],run['id'],json.loads(row['args']),remember=True)
             handler.json({'ok':True});return True
         if path=='/api/commands/start':
-            handler.json(self.processes.start(body['project_id'],'manual:'+str(uuid4()),body.get('argv'),body.get('cwd','.'),body.get('timeout_seconds',120),body.get('background',False),wait_seconds=2));return True
+            project_id=body['project_id']
+            backend=self.backends.for_project(project_id)
+            result=backend.exec(project_id,'manual:'+str(uuid4()),argv=body.get('argv'),cwd=body.get('cwd','.'),
+                                timeout_seconds=body.get('timeout_seconds',120),background=body.get('background',False),wait_seconds=2)
+            handler.json(result);return True
         if path=='/api/commands/stop':handler.json(self.processes.stop(body.get('command_id')));return True
         if path=='/api/git':
             name=body.get('tool');args=body.get('arguments',{});project_id=body.get('project_id')

@@ -219,6 +219,7 @@ class RunStore:
     def public(self, run_id):
         value = self.get(run_id)
         result = {k:value[k] for k in ('id','chat_id','answer_id','project_id','status','content','note','step','created_at','updated_at','cancel_requested')}
+        if value['config'].get('worktree'):result['worktree']=value['config']['worktree']
         result.update(model=value['config']['model'], reasoning_effort=value['config']['reasoning_effort'])
         with self.connect() as db:
             usage_rows = db.execute('SELECT usage FROM receipts WHERE run_id=?', (run_id,)).fetchall()

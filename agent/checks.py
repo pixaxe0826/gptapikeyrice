@@ -52,7 +52,7 @@ class CompletionCheck:
         with self.store.connect() as db:
             db.execute('DELETE FROM completion_checks WHERE run_id=?', (run['id'],))
         before = fingerprint(self.router.files, project_id)
-        command = self.router.backend.exec(project_id, run['id'], argv=argv, cwd='.',
+        command = self.router.backends.for_project(project_id).exec(project_id, run['id'], argv=argv, cwd='.',
                                            timeout_seconds=300, background=False)
         while not command['finished'] and not cancelled():
             command = self.router.processes.poll(command['id'], 2)

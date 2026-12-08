@@ -13,7 +13,11 @@ class Git:
 
     def call(self,project_id,run_id,args):
         config=self.files.projects.get(project_id)['config']
-        result=self.processes.start(project_id,run_id,['git',*args],cwd=config.get('git_directory','.'),timeout_seconds=120,enforce_policy=True)
+        backend=getattr(self,'backends',None)
+        if backend and backend.for_project(project_id).name=='container':
+            result=backend.container.exec(project_id,run_id,['git',*args],cwd=config.get('git_directory','.'),timeout_seconds=120)
+        else:
+            result=self.processes.start(project_id,run_id,['git',*args],cwd=config.get('git_directory','.'),timeout_seconds=120,enforce_policy=True)
         while not result['finished']:result=self.processes.poll(result['id'],2)
         return result
 
@@ -63,7 +67,11 @@ class Git:
                 if parsed.scheme in ('http','https') and (parsed.username or parsed.password):raise APIError('인증 정보가 포함된 저장소 URL은 사용할 수 없습니다.')
                 target=self.files.path(project_id,args['directory'],True)
                 if target.exists() and any(target.iterdir()):raise APIError('clone 대상 폴더가 비어 있지 않습니다.',409)
-                result=self.call(project_id,run_id,['clone','--',url,str(target)])
+                project_root=Path(self.files.projects.get(project_id)['root'])
+                if self.files.projects.get(project_id)['config']['backend']=='container':
+                    destination='/workspace/'+target.relative_to(project_root).as_posix()
+                else:destination=str(target)
+                result=self.call(project_id,run_id,['clone','--',url,destination])
                 if result['exit_code']==0:
                     project=self.files.projects.get(project_id)
                     project['config']['git_directory']=target.relative_to(Path(project['root'])).as_posix()
@@ -103,6 +111,8 @@ class Git:
                 if head!=args['expected_head']:raise APIError('승인 기준 HEAD가 변경됐습니다. Git 상태를 다시 확인하세요.',409)
                 return self.call(project_id,run_id,['push','--porcelain',remote,'HEAD:refs/heads/'+branch])
             if name=='git_worktree':
+                if self.files.projects.get(project_id)['config']['backend']=='container':
+                    raise APIError('연결된 Git worktree는 호스트 Git 저장소를 참조합니다. 로컬 실행 프로젝트에서 worktree를 만드세요.',409)
                 branch=self.ref(args['branch'])
                 project=self.files.projects.create('작업 브랜치 '+branch)
                 result=self.call(project_id,run_id,['worktree','add','-b',branch,project['root']])

@@ -269,7 +269,9 @@ class MCP:
                     db.execute('SELECT * FROM mcp_servers WHERE scope=?', (scope,))}
 
     def effective(self, project):
-        return self.router.plugins.mcp_servers(project) | self.configuration('') | self.configuration(project)
+        parent=self.router.projects.get(project)['config'].get('parent_project_id')
+        inherited=self.configuration(parent) if parent else {}
+        return self.router.plugins.mcp_servers(project) | self.configuration('') | inherited | self.configuration(project)
 
     def credentials(self, ref):
         return self.router.manager.server.secret_backend(ref)
@@ -366,7 +368,7 @@ class MCP:
         project_data = self.router.projects.get(project)
         flags = project_data['config']
         if (not config['enabled'] or ('url' in config and not flags['internet'])
-                or ('command' in config and not flags['commands'])):
+                or ('command' in config and (not flags['commands'] or flags['backend']=='container'))):
             return None
         with self.lock:
             key = (project, name)
@@ -416,6 +418,9 @@ class MCP:
         if permission == 'deny':
             raise APIError('MCP 도구 실행이 거절되었습니다.', 403)
         self.router.authorize(name, args, run, cancelled, 'ask' if permission == 'ask' else 'allow')
+        return self.router.with_hooks(name,args,run,cancelled,lambda:self.invoke(connection,server,tool,args,cancelled))
+
+    def invoke(self,connection,server,tool,args,cancelled):
         result = clean(connection.invoke(tool, args, cancelled))
         if len(encode(result)) > MAX_PAYLOAD:
             raise APIError('MCP 결과가 저장 한도인 4MB를 넘었습니다.', 413)

@@ -68,6 +68,8 @@ def main(argv, create_server):
     parser.add_argument('--prompt', required=True)
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--model')
+    parser.add_argument('--worktree',action='store_true')
+    parser.add_argument('--branch',help='Optional branch name for --worktree')
     parser.add_argument('--server', help='Origin of a running password-protected GPT Local server')
     parser.add_argument('--data-dir', type=Path, default=default_data_dir())
     parser.add_argument('--interactive-approvals', action='store_true', help='Approve tools in the running server UI')
@@ -75,6 +77,8 @@ def main(argv, create_server):
     if args.interactive_approvals and not args.server:
         parser.error('--interactive-approvals requires --server')
     body = {'project': args.project, 'prompt': args.prompt, 'unattended': not args.interactive_approvals}
+    if args.worktree or args.branch:
+        body.update(worktree=True,branch=args.branch)
     if args.model:
         body['model'] = args.model
     try:
@@ -108,6 +112,9 @@ def main(argv, create_server):
     else:
         if result['answer']:
             print(result['answer'])
+        if result.get('worktree'):
+            print('Worktree branch '+result['worktree']['branch'])
+            if result['worktree'].get('diff'):print(result['worktree']['diff'])
         if result['run']['note']:
             print(result['run']['note'], file=sys.stderr)
     return result['exit_status']

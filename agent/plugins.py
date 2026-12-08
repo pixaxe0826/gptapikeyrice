@@ -68,7 +68,9 @@ class Plugins:
                     db.execute('SELECT * FROM plugins WHERE scope=? ORDER BY name', (scope,))}
 
     def effective(self, project):
-        return [item for item in (self.rows('') | self.rows(project)).values() if item['enabled']]
+        parent=self.router.projects.get(project)['config'].get('parent_project_id') if project else None
+        inherited=self.rows(parent) if parent else {}
+        return [item for item in (self.rows('') | inherited | self.rows(project)).values() if item['enabled']]
 
     def folder(self, scope, name):
         return self.directory / (scope or 'global') / name
