@@ -3,7 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from provider import APIError
-from .files import redact
+from .files import SECRET_FILENAMES, SECRET_SUFFIXES, redact
 from .store import encode
 
 
@@ -46,7 +46,9 @@ def result(router, run):
         return dict(metadata,error='The worktree uses linked host Git metadata.')
     try:
         status=git.call(project_id,run_id,['-c','core.fsmonitor=false','status','--short','--branch'])
-        diff=git.call(project_id,run_id,['-c','core.fsmonitor=false','diff','--no-ext-diff','--no-textconv',base,'--'])
+        patterns=('.git','.env.*',*SECRET_FILENAMES,*('*'+suffix for suffix in SECRET_SUFFIXES))
+        excludes=[f':(exclude,glob,icase)**/{pattern}{suffix}' for pattern in patterns for suffix in ('','/**')]
+        diff=git.call(project_id,run_id,['-c','core.fsmonitor=false','diff','--no-ext-diff','--no-textconv',base,'--',*excludes])
         return dict(metadata,status=redact(status['stdout']),diff=redact(diff['stdout']),
                     diff_command_id=diff['id'],diff_exit_status=diff['exit_code'])
     except (APIError,OSError) as exc:

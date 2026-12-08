@@ -382,10 +382,11 @@ class MCP:
                 self.connections[key].ref = ref
             return self.connections[key]
 
-    def schemas(self, run):
+    def schemas(self, run, limit=96):
         available = {}
         project = run['project_id']
         for name, row in self.effective(project).items():
+            if len(available)>=limit:break
             try:
                 connection = self.connection(project, name, row)
                 if not connection:
@@ -396,7 +397,7 @@ class MCP:
                         continue
                     alias = function_name(name, tool.name)
                     schema = clean(tool.input_schema)
-                    if alias in available or len(encode(schema)) > 26000 or len(available) >= 96:
+                    if alias in available or len(encode(schema)) > 26000 or len(available) >= limit:
                         continue
                     definition = {'type': 'function', 'name': alias, 'strict': False,
                                   'description': redact(tool.description or '')[:2000], 'parameters': schema}
@@ -422,7 +423,7 @@ class MCP:
 
     def invoke(self,connection,server,tool,args,cancelled):
         result = clean(connection.invoke(tool, args, cancelled))
-        if len(encode(result)) > MAX_PAYLOAD:
+        if len(encode(result).encode()) > MAX_PAYLOAD:
             raise APIError('MCP 결과가 저장 한도인 4MB를 넘었습니다.', 413)
         return {'server': server, 'tool': tool, 'status': 'failed' if result.get('isError') else 'completed',
                 'mcp_result': result}

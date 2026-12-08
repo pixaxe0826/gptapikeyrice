@@ -207,7 +207,7 @@ class ToolRouter:
 
     def schemas(self,run):
         official=self.definitions if self.github.available() else [d for d in self.definitions if not d['name'].startswith('github_')]
-        return official+self.mcp.schemas(run)
+        return official+self.mcp.schemas(run,max(0,128-len(official)))
 
     def run_config(self,project_id):
         project=self.projects.get(project_id);settings=project['config']
