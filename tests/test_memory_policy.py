@@ -35,6 +35,7 @@ class MemoryPolicyTests(unittest.TestCase):
         self.organizer.set_enabled(False)
         self.organizer.cancelled.clear()
     def tearDown(self):
+        if hasattr(self,'router'):self.router.close()
         self.organizer.close();self.temp.cleanup()
     def chat(self,*texts,project=None):
         chat=self.vault.save(dict(id=str(uuid4()),title='Memory',revision=0,shared=True,
@@ -147,7 +148,7 @@ class MemoryPolicyTests(unittest.TestCase):
         chat=self.chat('Odyssey 포트는 4300으로 정했어.','Odyssey 프리뷰 포트는 4301이야.','Odyssey 포트를 전에 뭐라고 했지?')
         base=Path(self.temp.name)
         router=ToolRouter(NS(store=self.store,server=self.manager.server),base,base/'app')
-        self.addCleanup(router.close)
+        self.router=router
         run=dict(project_id=self.project['id'],chat_id=chat['id'],answer_id=str(uuid4()),
                  config=dict(source_message_id=chat['messages'][-1]['id'],use_knowledge=True))
         result=ToolRouter.execute(router,'search_chats',dict(query='Odyssey 포트'),run,lambda:False)
