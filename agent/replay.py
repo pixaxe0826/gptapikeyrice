@@ -1,10 +1,21 @@
 """Avoid exact echoes in model input; original receipts remain in the journal."""
 from .files import redact
+from .store import encode
 
 
-def model_result(name,args,result,call_id):
+def model_result(name,args,result,call_id,context_chars=180000):
     if not isinstance(result,dict) or result.get('error'):return result
     output=dict(result)
+    if name.startswith('mcp__') or name in ('get_evidence','run_project_check','search_files','glob_files'):
+        cap=min(16000,context_chars//2)
+        serialized=encode(output)
+        if len(encode(serialized))>cap:
+            preview=serialized[:cap//2]
+            while len(encode(encode(preview)))>cap-500:
+                preview=preview[:len(preview)//2]
+            return {'status':output.get('status'),'truncated':True,'preview':preview,
+                    'evidence':output.get('evidence',[])}
+
     if name=='write_file' and args.get('expected_hash') is None and result.get('change_id') and 'diff' in result:
         output.pop('diff')
         output['diff_source']={'call_id':call_id,'field':'content','change_id':result['change_id'],

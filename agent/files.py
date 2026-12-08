@@ -25,7 +25,22 @@ def secret_name(path):
             or name in ('id_rsa','id_ed25519','credentials.json','auth.json','.git-credentials','.netrc','.npmrc','.pypirc'))
 
 
+_secrets = frozenset()
+_secrets_lock = threading.Lock()
+
+
+def register_secret(value):
+    global _secrets
+    if not isinstance(value, str) or not value:
+        return
+    variants = {value, json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value, ensure_ascii=True)[1:-1]}
+    with _secrets_lock:
+        _secrets = _secrets | variants
+
+
 def redact(text):
+    for value in sorted(_secrets, key=len, reverse=True):
+        text=text.replace(value,'[REDACTED]')
     text=re.sub(r'\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})','[REDACTED_GIT_TOKEN]',text)
     text=re.sub(r'(https?://)[^\s/@]+@',r'\1[REDACTED]@',text)
     text=re.sub(r'\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{18,}', '[REDACTED_API_KEY]',text)

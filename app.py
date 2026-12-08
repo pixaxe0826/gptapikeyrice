@@ -84,8 +84,15 @@ def validate_key(value: object) -> str:
     return value
 
 
+def validate_blob(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 250000 or '\0' in value:
+        raise AppError('저장할 비밀 데이터의 형식이 올바르지 않습니다.')
+    return value
+
+
 class SecretStore:
-    def __init__(self, directory: Path, filename="openai-key.dpapi",keychain_path=None):
+    def __init__(self, directory: Path, filename="openai-key.dpapi",keychain_path=None,validator=validate_key):
+        self.validate = validator
         self.path = directory / filename
         self.lock = threading.RLock()
         self.backend=None
@@ -99,16 +106,16 @@ class SecretStore:
 
     def load(self) -> str:
         with self.lock:
-            if self.backend:return validate_key(self.backend.load())
+            if self.backend:return self.validate(self.backend.load())
             if not self.path.exists():
                 raise AppError("먼저 설정에서 OpenAI API 키를 저장하세요.", 401)
             try:
-                return validate_key(dpapi(self.path.read_bytes(), decrypt=True).decode("utf-8"))
+                return self.validate(dpapi(self.path.read_bytes(), decrypt=True).decode("utf-8"))
             except (OSError, UnicodeError):
                 raise AppError("저장된 키를 읽지 못했습니다. 설정에서 키를 다시 저장하세요.", 503) from None
 
     def save(self, value: object):
-        key = validate_key(value)
+        key = self.validate(value)
         if self.backend:
             with self.lock:self.backend.save(key)
             return
@@ -173,6 +180,7 @@ class ChatServer(LocalHTTPServer):
         if remote and auth_required is False:raise AppError('외부 수신에서 로그인을 끌 수 없습니다.')
         self.auth=ServerAuth(directory,remote if auth_required is None else auth_required)
         super().__init__((host, port), Handler)
+        self.secret_backend = lambda filename: SecretStore(directory,filename,validator=validate_blob)
         self.store = SecretStore(directory)
         self.admin_store = SecretStore(directory, "openai-admin-key.dpapi")
         self.account = AccountService()

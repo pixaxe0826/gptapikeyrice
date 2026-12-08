@@ -38,6 +38,7 @@ from .decisions import Decisions,POLICY as DECISION_POLICY
 from . import repository_rules, search
 from .policy import Policy, PermissionDenied, looks_like_push
 from .checks import CompletionCheck
+from .mcp import MCP
 
 
 def object_schema(properties):
@@ -153,6 +154,7 @@ class ToolRouter:
         self.backend=LocalBackend(self.files,self.processes,self.browser)
         self.policy=Policy(data_dir)
         self.checks=CompletionCheck(self)
+        self.mcp=MCP(self)
         self.memory=MemoryService(self.store,manager.server.vault,self.projects)
         self.catalog=ChatCatalog(self.store)
         self.verification=Verification(self)
@@ -163,7 +165,7 @@ class ToolRouter:
             manager.server.vault.semantic=SemanticHistory(manager.server.vault,OpenAIEmbeddings(manager.server.store,manager.server.usage),manager.stopping.is_set,
                 lambda:{chat for chat,_ in self.memory.blocked_sources()})
         self.definitions=list(FILE_TOOLS)+list(COMMAND_TOOLS)+list(WEB_TOOLS)+list(MEMORY_TOOLS)+list(VERIFICATION_TOOLS)+list(EVIDENCE_TOOLS)
-        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes']
+        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp']
 
     def prepare_project(self,project_id,chat_id):
         title=self.manager.server.vault.get(chat_id)['title']
@@ -171,7 +173,7 @@ class ToolRouter:
         if project_id and linked and project_id!=linked:raise APIError('대화의 프로젝트가 변경됐습니다. 새로고침 후 다시 보내세요.',409)
         return self.projects.for_chat(project_id,chat_id,title)
 
-    def schemas(self,run):return self.definitions
+    def schemas(self,run):return self.definitions+self.mcp.schemas(run)
 
     def run_config(self,project_id):
         project=self.projects.get(project_id);settings=project['config']
@@ -259,6 +261,10 @@ class ToolRouter:
         except Exception:self.store.event(run['id'],'memory.warning',{'note':'자동 기억 추출을 완료하지 못했습니다. 대화와 실행 결과는 보존됐습니다.'})
 
     def execute(self,name,args,run,cancelled):
+        if name.startswith('mcp__'):
+            if not isinstance(args,dict) or len(encode(args))>200000:
+                raise APIError('MCP 도구 인자를 확인하세요.')
+            return self.mcp.call(name,args,run,cancelled)
         if name in ('read_file','read_document','write_file','apply_patch','run_command','shell_script'):
             path=args.get('cwd') if 'cwd' in args else args.get('path')
             if isinstance(path,str) and path:
@@ -436,10 +442,15 @@ class ToolRouter:
 
     def cancel(self,run_id):self.backend.cancel(run_id)
     def close(self):
+        self.mcp.close()
         self.organizer.close()
         self.verification.close();self.browser.close();self.previews.close();self.processes.close()
 
     def http_get(self,handler,path,query):
+        if path=='/api/mcp':
+            project=self.mcp.scope(query.get('project_id',[None])[0])
+            scope='' if query.get('scope',['project'])[0]=='global' else project
+            handler.json({'servers':self.mcp.listing(project,scope)});return True
         if path=='/api/policy':
             handler.json({'rules':self.policy.global_rules()});return True
         if path=='/api/history/search-status':
@@ -538,6 +549,20 @@ class ToolRouter:
         handler.end_headers();handler.wfile.write(data)
 
     def http_post(self,handler,path,body):
+        if path=='/api/mcp':
+            project=self.mcp.scope(body.get('project_id'))
+            scope='' if body.get('scope')=='global' else project
+            if not scope and body.get('scope')!='global':
+                raise APIError('MCP 프로젝트를 선택하세요.')
+            name=body.get('name')
+            action=body.get('action')
+            if action=='save':self.mcp.put(scope,name,body.get('config'))
+            elif action=='toggle':self.mcp.set_enabled(scope,name,body.get('enabled'))
+            elif action=='remove':self.mcp.remove(scope,name)
+            elif action=='import':self.mcp.import_config(scope,body.get('toml'))
+            elif action=='refresh' and project:self.mcp.refresh(project,name)
+            else:raise APIError('MCP 작업을 확인하세요.')
+            handler.json({'servers':self.mcp.listing(project,scope)});return True
         if path=='/api/policy':
             handler.json({'rules':self.policy.save(body.get('rules'))});return True
         if path=='/api/chats/preferences':
