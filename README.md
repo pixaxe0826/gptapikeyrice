@@ -52,13 +52,13 @@ Codex `config.toml`의 `[mcp_servers.<name>]`를 가져오거나 JSON으로 저�
 
 작업 공간 설정에서 프로젝트·전역 권한 규칙을 JSON 배열로 편집합니다. 프로젝트 규칙을 먼저 검사하고 첫 일치 규칙을 적용합니다. `decision`은 `allow`, `ask`, `deny` 중 하나입니다. `tool`, 선택적인 `command`와 `arguments`는 대소문자를 구분하는 glob입니다. 인자는 키로 정렬한 JSON 문자열, 명령은 argv를 공백으로 연결한 문자열 또는 셸 본문과 대조합니다. 일치하는 규칙이 없으면 기존 승인 동작을 적용합니다. 무인 모드에서 `ask`는 즉시 거절되고 실행 기록에 남습니다.
 
-`check_command`에 argv 배열(예: `["python","-m","unittest"]`)을 저장하면 에이전트가 루트에서 `run_project_check`를 실행합니다. 검사 실패 또는 검사 이후 파일 변경은 완료를 차단합니다. 실패 로그는 도구 결과에 포함됩니다.
+`check_command`에 argv 배열(예: `["python","-m","unittest"]`)을 저장하면 에이전트가 루트에서 `run_project_check`를 실행합니다. 같은 argv를 루트에서 `run_command`로 실행한 경우에도 검사로 기록합니다. 검사 실패 또는 검사 이후 파일 변경은 완료를 차단합니다. 실패 로그는 도구 결과에 포함됩니다.
 
 ~~~bash
 python app.py run --project <id-or-folder> --prompt "검사 추가" --json
 ~~~
 
-로컬 CLI는 앱의 데이터 폴더를 사용합니다. 이미 서버가 그 폴더를 쓰고 있으면 `--server <origin>`으로 비밀번호 보호 서버에 연결합니다. 실행은 정상 채팅으로 저장됩니다. JSON 결과에는 답변, 근거, 파일 변경 기록 및 종료 상태가 포함됩니다. 기본은 무인 모드이며, 서버 UI에서 승인할 경우 `--interactive-approvals`를 추가합니다.
+로컬 CLI는 앱의 데이터 폴더를 사용합니다. 이미 서버가 그 폴더를 쓰고 있으면 `--server <origin>`으로 비밀번호 보호 서버에 연결합니다. 실행은 정상 채팅으로 저장됩니다. JSON 결과에는 답변, 근거, 실행 전후에 관찰한 프로젝트 파일 변경 및 종료 상태가 포함됩니다. 기본은 무인 모드이며, 서버 UI에서 승인할 경우 `--interactive-approvals`를 추가합니다.
 
 ## 저장소 검색과 작업 계획
 

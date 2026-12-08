@@ -26,7 +26,7 @@ Compose 애플리케이션 안의 MCP 실행 파일과 프로젝트 디렉터리
 
 ## 헤드리스 실행 API
 
-`POST /api/auth/login`의 세션 쿠키로 `POST /api/runs/headless`를 인증합니다. 다른 변경 API와 동일하게 서버의 `Origin`과 `X-GPT-Request: 1` 헤더를 보냅니다. JSON은 `project`(서버의 프로젝트 ID 또는 폴더), `prompt`, 선택적인 `unattended`(기본 true), `model`을 받습니다. `GET /api/runs/<id>` 또는 `/events`에서 진행을 보고 `GET /api/runs/<id>/result`에서 답변, 근거, 변경 파일, 종료 상태를 읽습니다. 결과는 일반 프로젝트 채팅에도 표시됩니다.
+`POST /api/auth/login`의 세션 쿠키로 `POST /api/runs/headless`를 인증합니다. 다른 변경 API와 동일하게 서버의 `Origin`과 `X-GPT-Request: 1` 헤더를 보냅니다. JSON은 `project`(서버의 프로젝트 ID 또는 폴더), `prompt`, 선택적인 `unattended`(기본 true), `model`을 받습니다. `GET /api/runs/<id>` 또는 `/events`에서 진행을 보고 `GET /api/runs/<id>/result`에서 답변, 근거, 변경 파일, 종료 상태를 읽습니다. 결과는 일반 프로젝트 채팅에도 표시됩니다. 파일 변경에는 셸 작업 등 실행 전후 프로젝트에서 관찰한 변경이 포함됩니다.
 
 프로젝트 설정에서 `check_command`의 argv 배열과 프로젝트 및 전역 권한 규칙을 관리합니다. 무인 실행에서 승인 필요 규칙은 즉시 거절됩니다. `python app.py run --server <origin> --project <id> --prompt "..." --json`은 비밀번호를 대화형으로 입력받습니다.
 

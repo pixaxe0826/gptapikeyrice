@@ -38,6 +38,7 @@ from .decisions import Decisions,POLICY as DECISION_POLICY
 from . import repository_rules, search
 from .policy import Policy, PermissionDenied, looks_like_push
 from .checks import CompletionCheck
+from .workspace_receipts import WorkspaceReceipts
 from .mcp import MCP
 from .plugins import Plugins
 from .hooks import Hooks
@@ -182,6 +183,7 @@ class ToolRouter:
         self.git.github=self.github
         self.policy=Policy(data_dir)
         self.checks=CompletionCheck(self)
+        self.workspace_receipts=WorkspaceReceipts(self)
         self.mcp=MCP(self)
         self.plugins=Plugins(self,data_dir)
         self.hooks=Hooks(self)
@@ -205,7 +207,7 @@ class ToolRouter:
 
     def schemas(self,run):
         official=self.definitions if self.github.available() else [d for d in self.definitions if not d['name'].startswith('github_')]
-        return official+self.mcp.schemas(run)
+        return official+self.mcp.schemas(run,max(0,128-len(official)))
 
     def run_config(self,project_id):
         project=self.projects.get(project_id);settings=project['config']
@@ -434,7 +436,13 @@ class ToolRouter:
         if name=='runtime_info':return {'platform':sys.platform,'python':coding_python(),**self.backends.status(project_id),'executables':{key:shutil.which(key) for key in ('python','node','npm','git','powershell','bash','ssh')},'project':self.projects.get(project_id)}
         if name in ('run_command','shell_script'):
             backend=self.backends.for_project(project_id)
-            if name=='run_command':return backend.exec(project_id,run['id'],**args)
+            if name=='run_command':
+                argv=args['argv']
+                if argv and argv==self.checks.command(run):
+                    root=self.files.path(project_id,'.',directory=True)
+                    if self.files.path(project_id,args['cwd'],directory=True)==root:
+                        return self.checks.start(run,argv,{key:value for key,value in args.items() if key!='argv'})
+                return backend.exec(project_id,run['id'],**args)
             if backend.name=='container':
                 if args['language']!='bash':raise APIError('Linux 컨테이너에서 bash 스크립트를 사용하세요.')
                 return backend.shell(project_id,run['id'],args['script'],cwd=args['cwd'],

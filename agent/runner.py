@@ -202,10 +202,10 @@ class RunManager:
     def result(self, run_id):
         run=self.store.get(run_id)
         public=self.store.public(run_id)
-        return {'run':public,'answer':public['content'],
-                'worktree':task_worktree.result(self.router,run) if run['status'] in TERMINAL else run['config'].get('worktree'),
+        changed_files,worktree=self.router.workspace_receipts.result(run)
+        return {'run':public,'answer':public['content'],'worktree':worktree,
                 'evidence':self.router.evidence.listing(run,limit=100),
-                'changed_files':self.router.files.changes(run['project_id'],run_id),
+                'changed_files':changed_files,
                 'exit_status':(0 if run['status']=='completed' else 1) if run['status'] in TERMINAL else None}
 
     def _worker(self):
@@ -268,6 +268,7 @@ class RunManager:
             if self.cancelled(run_id): raise Cancelled()
             self.store.transition(run_id,'running')
             self.progress.report(run_id,'preparing','작업 준비 중')
+            if config.get('headless'):self.router.workspace_receipts.start(run)
             extra=self.router.context(run)
             instructions=INSTRUCTIONS+('\n'+extra if extra else '')
             checkpoint=config.get('max_steps',40)
@@ -351,6 +352,7 @@ class RunManager:
             self.store.update(run_id,content=final_text,history=history)
             if hasattr(self.router,'after_run'):self.router.after_run(run)
             if self.cancelled(run_id):raise Cancelled()
+            if config.get('headless'):self.router.workspace_receipts.finish(run)
             self._publish_final(run_id,status_override='completed');published=True
             self.store.transition(run_id,'completed',content=final_text)
         except Cancelled:
@@ -365,7 +367,11 @@ class RunManager:
         finally:
             self.progress.forget(run_id)
             self.set_upstream(run_id,None)
-            if not published:self._publish_final(run_id)
+            if not published:
+                if config.get('headless'):
+                    try:self.router.workspace_receipts.finish(run)
+                    except (APIError,OSError):pass
+                self._publish_final(run_id)
             with self.server.state_lock:
                 self.server.active_chats.discard(run['chat_id'])
             with self.lock: self.signals.pop(run_id,None)

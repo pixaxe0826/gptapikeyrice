@@ -19,10 +19,14 @@ SKIP={'.git','node_modules','.runtime','__pycache__','.venv','venv'}
 def digest(data): return hashlib.sha256(data).hexdigest()
 
 
+SECRET_SUFFIXES=('.dpapi','.pem','.key','.p12','.pfx')
+SECRET_FILENAMES=('.env','id_rsa','id_ed25519','credentials.json','auth.json',
+                  '.git-credentials','.netrc','.npmrc','.pypirc')
+
+
 def secret_name(path):
     name=Path(path).name.lower()
-    return (name=='.env' or name.startswith('.env.') or name.endswith(('.dpapi','.pem','.key','.p12','.pfx'))
-            or name in ('id_rsa','id_ed25519','credentials.json','auth.json','.git-credentials','.netrc','.npmrc','.pypirc'))
+    return name in SECRET_FILENAMES or name.startswith('.env.') or name.endswith(SECRET_SUFFIXES)
 
 
 _secrets = frozenset()
