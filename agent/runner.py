@@ -15,6 +15,7 @@ from .transport import Cancelled, ResponsesTransport, close_upstream
 from .progress import Progress, activity
 from .replay import model_result
 from .policy import PermissionDenied
+from .evidence import clean
 
 INSTRUCTIONS = '''You are an assistant with coding and research tools in GPT Local. Follow the requested task type.
 For implementation, edit actual project files, run relevant checks, inspect failures and fix them.
@@ -295,7 +296,7 @@ class RunManager:
                     if not isinstance(args,dict): raise APIError('도구 인자가 객체가 아닙니다.')
                     self.store.tool_result(run_id,step,call['call_id'],'started')
                     summary={k:v for k,v in args.items() if k not in ('content','patch','script','text')}
-                    self.store.event(run_id,'tool.start',{'call_id':call['call_id'],'name':call['name'],'arguments':summary})
+                    self.store.event(run_id,'tool.start',{'call_id':call['call_id'],'name':call['name'],'arguments':clean(summary)})
                     self.progress.report(run_id,*activity(call['name'],args))
                     denied=False
                     try:
@@ -310,7 +311,7 @@ class RunManager:
                         result=self.router.record_evidence(call['name'],args,result,run,call['call_id'],status)
                     self.store.event(run_id,'tool.result',{'call_id':call['call_id'],'name':call['name'],'status':status,'result':result})
                     self.progress.report(run_id,*activity(call['name'],args,status,result))
-                    projected=model_result(call['name'],args,result,call['call_id'])
+                    projected=model_result(call['name'],args,result,call['call_id'],config.get('context_chars',180000))
                     history.append({'type':'function_call_output','call_id':call['call_id'],'output':json.dumps(projected,ensure_ascii=False)})
                     if call['name']=='browser_screenshot' and status=='succeeded' and result.get('artifact_id') and hasattr(self.router,'browser'):
                         image_path=Path(self.router.browser.artifact(result['artifact_id'])['path'])

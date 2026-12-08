@@ -33,7 +33,7 @@ def main():
              '--add-data',str(ROOT/'static')+':static','--add-data',str(notices)+':THIRD_PARTY_LICENSES',
              '--add-data',str(ROOT/'THIRD_PARTY_NOTICES.md')+':.',
              '--exclude-module','pymupdf','--exclude-module','fitz','--exclude-module','tkinter']
-    for module in ('openai','pypdf','playwright','psutil','cryptography','certifi'):
+    for module in ('openai','pypdf','playwright','psutil','cryptography','certifi','mcp','mcp_types'):
         command+=['--collect-all',module]
     # SDK 2.x and 3.x have different HTTP client dependencies. Collect the installed one.
     for module in ('httpx','httpx2'):

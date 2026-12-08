@@ -42,9 +42,11 @@ class Evidence:
                 CREATE TABLE IF NOT EXISTS evidence_answers(
                 run_id TEXT PRIMARY KEY,answer TEXT,sections TEXT,created_at TEXT);""")
 
-    def save(self,run,call_id,index,kind,title,metadata,snapshot):
+    def save(self,run,call_id,index,kind,title,metadata,snapshot,*,keep_full=False):
         sid='ev_'+hashlib.sha256((run['id']+'\0'+call_id+'\0'+str(index)).encode()).hexdigest()[:24]
-        snapshot=redact(str(snapshot))[:64000];metadata=clean(metadata)
+        snapshot=redact(str(snapshot))
+        if not keep_full:snapshot=snapshot[:64000]
+        metadata=clean(metadata)
         with self.store.connect() as db:
             db.execute('INSERT OR IGNORE INTO evidence_sources VALUES(?,?,?,?,?,?,?,?,?,?)',
                 (sid,run['id'],call_id,run['project_id'],kind,redact(title)[:500],
@@ -113,7 +115,7 @@ class Evidence:
                 url=safe_url(data.get('page_url','')),locator='화면 캡처 '+data['artifact_id'])
             artifact=Path(self.router.browser.artifact(data['artifact_id'])['path'])
             meta['artifact_sha256']=hashlib.sha256(artifact.read_bytes()).hexdigest()
-        if not refs:refs.append(self.save(run,call_id,0,kind,title,meta,snapshot))
+        if not refs:refs.append(self.save(run,call_id,0,kind,title,meta,snapshot,keep_full=name.startswith('mcp__')))
         return dict(data,evidence=refs)
 
     def scope(self,run):

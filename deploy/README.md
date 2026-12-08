@@ -2,6 +2,10 @@
 
 Docker Engine과 Compose 플러그인이 설치된 x86_64/arm64 서버에서 실행합니다. Python·Node 22·Git·빌드 도구·Chromium은 이미지에 설치됩니다. 서버에는 이 앱 전용 계정을 권장합니다. 단일 사용자가 파일·명령 실행 권한을 가진 서비스입니다.
 
+## MCP 서버
+
+Compose 애플리케이션 안의 MCP 실행 파일과 프로젝트 디렉터리를 기준으로 **MCP** 설정을 저장합니다. stdio 서버는 앱 서비스 계정으로 시작됩니다. 프로젝트의 명령 허용이 필요합니다. Streamable HTTP는 프로젝트 인터넷 허용과 HTTPS 또는 루프백 주소가 필요합니다. HTTP의 루프백은 앱이 실행 중인 네트워크 환경을 가리킵니다. 인증 값은 암호화된 앱 데이터 저장소에 저장됩니다. UI의 연결 확인으로 버전·도구·로그를 확인하고 `permission` 또는 `tool_permissions`로 실행 승인 방식을 선택합니다.
+
 ## 헤드리스 실행 API
 
 `POST /api/auth/login`의 세션 쿠키로 `POST /api/runs/headless`를 인증합니다. 다른 변경 API와 동일하게 서버의 `Origin`과 `X-GPT-Request: 1` 헤더를 보냅니다. JSON은 `project`(서버의 프로젝트 ID 또는 폴더), `prompt`, 선택적인 `unattended`(기본 true), `model`을 받습니다. `GET /api/runs/<id>` 또는 `/events`에서 진행을 보고 `GET /api/runs/<id>/result`에서 답변, 근거, 변경 파일, 종료 상태를 읽습니다. 결과는 일반 프로젝트 채팅에도 표시됩니다.

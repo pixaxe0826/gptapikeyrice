@@ -14,6 +14,14 @@
 
 앱 자체는 Python 설치가 필요하지 않습니다. 프로젝트의 Python·Node·Git 명령 및 Chromium 검사는 해당 외부 도구가 필요합니다. Docker 이미지에는 이 도구들이 포함됩니다. 데스크톱에서는 Chrome/Edge를 사용하거나 Python Playwright의 Chromium을 설치할 수 있습니다. 앱을 종료하려면 설정의 **앱 종료**를 누릅니다. 실행 중인 작업이 있으면 종료를 거부합니다. 창을 닫아도 백그라운드 서버는 유지되며 다시 실행하면 기존 서버를 엽니다.
 
+## MCP 도구
+
+작업 공간의 **MCP**에서 전역 및 현재 프로젝트 서버를 관리합니다. 같은 이름의 프로젝트 설정이 우선합니다. 연결 확인에서 프로토콜, 도구 목록, 서버 로그를 확인할 수 있습니다. MCP Python SDK가 현행 프로토콜과 기존 초기화 방식, stdio 및 Streamable HTTP를 처리합니다.
+
+Codex `config.toml`의 `[mcp_servers.<name>]`를 가져오거나 JSON으로 저장합니다. 지원 필드는 `command`, `args`, `env`, `cwd`, `url`, `bearer_token_env_var`, `enabled`, `enabled_tools`, `disabled_tools`, `startup_timeout_sec`, `tool_timeout_sec`입니다. `cwd`는 작업 폴더 안의 경로를 사용합니다. HTTP는 HTTPS 및 루프백 HTTP를 지원합니다. 명령 인자에는 인증 정보를 넣지 마세요. `env`와 직접 입력한 Bearer 토큰은 기존 암호화 백엔드에 저장되며 설정 조회에서 값이 반환되지 않습니다.
+
+`permission`과 `tool_permissions`의 값은 `auto`, `ask`, `deny`입니다. 기본은 `ask`입니다. MCP 결과의 모델 입력은 제한하고, 저장 한도 4 MB 안의 전체 마스킹된 결과는 근거와 실행 기록에 남깁니다.
+
 ## 권한 정책과 헤드리스 실행
 
 작업 공간 설정에서 프로젝트·전역 권한 규칙을 JSON 배열로 편집합니다. 프로젝트 규칙을 먼저 검사하고 첫 일치 규칙을 적용합니다. `decision`은 `allow`, `ask`, `deny` 중 하나입니다. `tool`, 선택적인 `command`와 `arguments`는 대소문자를 구분하는 glob입니다. 인자는 키로 정렬한 JSON 문자열, 명령은 argv를 공백으로 연결한 문자열 또는 셸 본문과 대조합니다. 일치하는 규칙이 없으면 기존 승인 동작을 적용합니다. 무인 모드에서 `ask`는 즉시 거절되고 실행 기록에 남습니다.
