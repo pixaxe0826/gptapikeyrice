@@ -157,8 +157,8 @@
     <form id="password-change-form">
       <div class="dialog-heading"><h2 id="password-title">비밀번호 변경</h2><button id="close-password" class="icon-button" type="button" aria-label="닫기">×</button></div>
       <label class="field-label" for="current-password">현재 비밀번호</label><div class="key-input-wrap"><input id="current-password" type="password" autocomplete="current-password" maxlength="1024" required></div>
-      <label class="field-label" for="new-password">새 비밀번호 · 12자 이상</label><div class="key-input-wrap"><input id="new-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></div>
-      <label class="field-label" for="confirm-password">새 비밀번호 확인</label><div class="key-input-wrap"><input id="confirm-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></div>
+      <label id="new-password-label" class="field-label" for="new-password">새 비밀번호</label><div class="key-input-wrap"><input id="new-password" type="password" autocomplete="new-password" maxlength="1024" required></div>
+      <label class="field-label" for="confirm-password">새 비밀번호 확인</label><div class="key-input-wrap"><input id="confirm-password" type="password" autocomplete="new-password" maxlength="1024" required></div>
       <p id="password-error" class="settings-error" role="alert" hidden></p>
       <button id="save-password" class="primary-button settings-save" type="submit">변경 후 다시 로그인</button>
     </form>
