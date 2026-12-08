@@ -10,8 +10,9 @@ import time
 from uuid import uuid4
 
 from provider import APIError
+from config import provider_for
 from .store import RunStore, TERMINAL, OwnerLock
-from .transport import Cancelled, ResponsesTransport, close_upstream
+from .transport import Cancelled, ProviderTransport, ResponsesTransport, close_upstream
 from .progress import Progress, activity
 from .replay import model_result
 from .policy import PermissionDenied
@@ -81,7 +82,8 @@ class RunManager:
         self.server=server
         self.store=RunStore(data_dir)
         self.owner=OwnerLock(self.store.directory)
-        self.transport=transport or ResponsesTransport(server.store)
+        claude=getattr(server,'claude',None)
+        self.transport=transport or (ProviderTransport(server.store,claude) if claude else ResponsesTransport(server.store))
         self.router=router or EmptyRouter()
         self.queue=queue.Queue()
         self.lock=threading.RLock()
@@ -119,7 +121,7 @@ class RunManager:
             if type(body.get('use_knowledge',True)) is not bool:raise APIError('기억 사용 설정을 확인하세요.')
             history=[{'role':m['role'],'content':m['content']} for m in visible]
             settings=self.server.settings.load()
-            config={'model':chat['model'],'reasoning_effort':chat['reasoning_effort'],
+            config={'model':chat['model'],'provider':provider_for(chat['model']),'reasoning_effort':chat['reasoning_effort'],
                     'max_output_tokens':settings['max_output_tokens'],'max_steps':40,
                     'message_ids':[m['id'] for m in chat['messages']],
                     'visible_hashes':[hashlib.sha256((m['role']+'\n'+m['content']).encode()).hexdigest() for m in chat['messages'][:-1]],
@@ -184,11 +186,13 @@ class RunManager:
             worktree_meta=None
             if worktree:project,worktree_meta=task_worktree.create(self.router,project,branch)
             settings=self.server.settings.load()
+            selected_model=body.get('model',settings['model'])
+            selected_effort=settings.get('reasoning_by_model',{}).get(selected_model,'default') if isinstance(selected_model,str) else 'default'
             chat_id, user_id, answer_id=(str(uuid4()) for _ in range(3))
             chat,_=self.server.vault.save({
                 'id':chat_id,'title':prompt.strip().splitlines()[0][:120],
-                'model':body.get('model',settings['model']),
-                'reasoning_effort':body.get('reasoning_effort',settings['reasoning_effort']),
+                'model':selected_model,
+                'reasoning_effort':body.get('reasoning_effort',selected_effort),
                 'messages':[{'id':user_id,'role':'user','content':prompt,'status':'complete'},
                             {'id':answer_id,'role':'assistant','content':'','status':'pending'}],
             })
@@ -367,21 +371,26 @@ class RunManager:
             with self.lock: self.signals.pop(run_id,None)
 
     def generate(self,run,history,config,tools,instructions,on_delta=lambda _:None,purpose='tool_loop'):
-        self.store.event(run['id'],'usage.requested',{'purpose':purpose,'model':config['model']})
+        self.store.event(run['id'],'usage.requested',{'purpose':purpose,'model':config['model'],'provider':provider_for(config['model'])})
         labels={'tool_loop':'모델 응답 대기 중','compaction':'문맥 정리 중',
                 'memory':'기억 정리 중','web_search':'웹 검색 중'}
         self.progress.report(run['id'],'model',labels.get(purpose,'모델 응답 대기 중'))
         try:
-            return self.transport.generate(history,config,tools,instructions,on_delta,
+            response=self.transport.generate(history,config,tools,instructions,on_delta,
                 lambda:self.cancelled(run['id']),lambda upstream:self.set_upstream(run['id'],upstream),purpose=purpose)
+            for receipt in response.get('additional_receipts',[]):
+                self.record_aux(run,receipt,purpose+'.continuation')
+            return response
         except Exception as exc:
+            for extra in getattr(exc,'additional_receipts',[]):
+                self.record_aux(run,extra,purpose+'.continuation')
             receipt=getattr(exc,'receipt',None)
             if receipt:self.record_aux(run,receipt,purpose)
             else:self.store.event(run['id'],'usage.unknown',{'purpose':purpose,'note':'공급자 사용량을 받지 못했습니다.'})
             raise
 
     def _record_usage(self, run_id, response_id, model, usage):
-        payload={'id':'agent:'+response_id,'model':model,'usage':usage}
+        payload={'id':'agent:'+response_id,'model':model,'provider':provider_for(model),'usage':usage}
         self.store.put_outbox(payload['id'],'usage',payload)
         self._flush_outbox()
         self.store.event(run_id,'usage',usage)
@@ -396,7 +405,7 @@ class RunManager:
             run=self.store.get(run_id)
             payload={k:run[k] for k in ('id','chat_id','answer_id','content','note','status')}
             if status_override:payload['status']=status_override
-            payload.update(model=run['config']['model'],reasoning_effort=run['config']['reasoning_effort'],usage=self.store.public(run_id)['usage'])
+            payload.update(model=run['config']['model'],provider=provider_for(run['config']['model']),reasoning_effort=run['config']['reasoning_effort'],usage=self.store.public(run_id)['usage'])
             self.store.put_outbox('publish:'+run_id,'publish',payload)
             self._flush_outbox()
         except Exception:
@@ -419,7 +428,7 @@ class RunManager:
                             if answer:
                                 answer.update(content=payload['content'],note=payload['note'],
                                     status='complete' if payload['status']=='completed' else 'interrupted' if payload['status'] in ('cancelled','recovery_required','budget_exhausted') else 'failed',
-                                    model=payload['model'],reasoning_effort=payload['reasoning_effort'],usage=payload['usage'])
+                                    model=payload['model'],provider=payload.get('provider',provider_for(payload['model'])),reasoning_effort=payload['reasoning_effort'],usage=payload['usage'])
                                 self.server.vault.save(chat)
                     with self.store.connect() as db: db.execute('DELETE FROM outbox WHERE id=?',(row['id'],))
                 except Exception:

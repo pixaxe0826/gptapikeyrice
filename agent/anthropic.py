@@ -1,0 +1,361 @@
+"""Claude Messages adapter for the durable Responses-shaped run history."""
+from copy import deepcopy
+import json
+import re
+import threading
+import time
+from urllib import error, request
+from urllib.parse import quote, urlencode, urlsplit
+
+from config import validate_model
+from provider import APIError, read_events
+from runtime_paths import tls_context
+from .evidence import safe_url
+from .files import redact, register_secret
+from .store import encode
+from .transport import Cancelled
+
+BASE = 'https://api.anthropic.com/v1'
+VERSION = '2026-10-21'
+EFFORTS = ('low','medium','high','xhigh','max')
+BUDGETS = {'low':1024,'medium':4096,'high':8192}
+
+
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+
+def open_request(key,path,body=None,timeout=25):
+    req=request.Request(BASE+path,data=encode(body).encode() if body is not None else None,
+        headers={'Authorization':'Bearer '+key,'anthropic-version':VERSION,'Content-Type':'application/json',
+                 'Accept':'text/event-stream' if body is not None else 'application/json',
+                 'User-Agent':'GPTLocalAgent/2.0'})
+    opener=request.build_opener(request.ProxyHandler({}),NoRedirect(),request.HTTPSHandler(context=tls_context()))
+    try:
+        return opener.open(req,timeout=timeout)
+    except error.HTTPError as exc:
+        status=exc.code
+        exc.close()
+        messages={400:'Claude 모델, 문맥 또는 도구 설정을 확인하세요.',401:'Anthropic API 키를 확인하세요.',
+                  403:'이 Claude 모델 또는 도구에 접근할 수 없습니다.',404:'Claude 모델을 찾을 수 없습니다.',
+                  429:'Anthropic 요청 한도 또는 크레딧을 확인하세요.',529:'Anthropic 서비스가 혼잡합니다.'}
+        raise APIError(messages.get(status,'Anthropic API 요청이 실패했습니다.'),status) from None
+    except (OSError,TimeoutError):
+        raise APIError('Anthropic API에 연결하지 못했습니다.',502) from None
+
+
+def read_object(key,path):
+    with open_request(key,path) as response:
+        data=response.read(4_000_001)
+    try:
+        if len(data)>4_000_000:raise ValueError()
+        result=json.loads(data)
+        if not isinstance(result,dict):raise ValueError()
+        return result
+    except (ValueError,UnicodeError):
+        raise APIError('Anthropic 모델 응답을 읽지 못했습니다.',502) from None
+
+
+class ClaudeModels:
+    def __init__(self,key_store):
+        self.store=key_store
+        self.lock=threading.RLock()
+        self.expires=0
+        self.catalog={}
+
+    def available(self):
+        return self.store.path.exists()
+
+    def key(self):
+        if not self.available():
+            raise APIError('설정에서 Anthropic API 키를 저장하세요.',401)
+        key=self.store.load()
+        register_secret(key)
+        return key
+
+    def reset(self):
+        with self.lock:
+            self.expires=0
+            self.catalog.clear()
+
+    def models(self,refresh=False):
+        with self.lock:
+            if refresh or time.monotonic()>=self.expires:
+                key=self.key()
+                catalog,cursor={},None
+                for _ in range(20):
+                    params={'limit':100}
+                    if cursor:params['after_id']=cursor
+                    page=read_object(key,'/models?'+urlencode(params))
+                    for model in page.get('data',[]):
+                        if model.get('id') and model.get('lifecycle')!='retired':
+                            catalog[model['id']]=model
+                    next_cursor=page.get('last_id')
+                    if not page.get('has_more') or not next_cursor or next_cursor==cursor:break
+                    cursor=next_cursor
+                self.catalog=catalog
+                self.expires=time.monotonic()+300
+            return list(self.catalog.values())
+
+    def details(self,model):
+        with self.lock:
+            if self.expires<=time.monotonic() or model not in self.catalog:
+                if self.expires<=time.monotonic():self.models()
+                if model not in self.catalog:
+                    self.catalog[model]=read_object(self.key(),'/models/'+quote(model,safe=''))
+            return self.catalog[model]
+
+
+def profile(details):
+    capabilities=details.get('capabilities') or {}
+    effort=capabilities.get('effort') or {}
+    thinking=(capabilities.get('thinking') or {}).get('types') or {}
+    modes={mode for mode,value in thinking.items() if value.get('supported') is True}
+    levels=[level for level in EFFORTS if (effort.get(level) or {}).get('supported') is True]
+    if not levels and 'enabled' in modes:
+        levels=list(BUDGETS)
+    if 'disabled' in modes:
+        levels.insert(0,'none')
+    return {'known':bool(capabilities),'levels':levels},modes,effort
+
+
+def thinking_config(details,effort,max_tokens):
+    if effort=='default':return {}
+    public,modes,native=profile(details)
+    if effort not in public['levels']:
+        raise APIError('선택한 Claude 모델에서 지원되는 추론 수준을 선택하세요.')
+    if effort=='none':
+        return {'thinking':{'type':'disabled'}}
+    if (native.get(effort) or {}).get('supported') is True:
+        options={'output_config':{'effort':effort}}
+        if 'adaptive' in modes:options['thinking']={'type':'adaptive','display':'omitted'}
+        return options
+    budget=min(BUDGETS[effort],max_tokens-1)
+    if budget<1024:raise APIError('Claude 확장 추론에는 1,024개보다 많은 출력 토큰이 필요합니다.')
+    return {'thinking':{'type':'enabled','budget_tokens':budget,'display':'omitted'}}
+
+
+def text_block(text):
+    return {'type':'text','text':text}
+
+
+def message_part(part):
+    kind=part.get('type')
+    if kind in ('text','input_text','output_text','refusal'):
+        text=part.get('text') or part.get('refusal')
+        return text_block(text) if text else None
+    if kind!='input_image':
+        return None
+    url=part.get('image_url','')
+    match=re.fullmatch(r'data:(image/(?:jpeg|png|gif|webp));base64,([A-Za-z0-9+/=\r\n]+)',url)
+    if match:
+        media,data=match.groups()
+        return {'type':'image','source':{'type':'base64','media_type':media,'data':data}}
+    if urlsplit(url).scheme=='https':
+        return {'type':'image','source':{'type':'url','url':url}}
+    raise APIError('Claude가 지원하는 PNG, JPEG, GIF 또는 WebP 이미지를 선택하세요.')
+
+
+def messages_for(history):
+    messages=[]
+
+    def append(role,blocks):
+        if not blocks:return
+        if messages and messages[-1]['role']==role:
+            current=messages[-1]['content']
+            for block in blocks:
+                if block['type']=='tool_result':
+                    index=next((i for i,b in enumerate(current) if b['type']!='tool_result'),len(current))
+                    current.insert(index,block)
+                else:current.append(block)
+        else:
+            messages.append({'role':role,'content':blocks})
+
+    for item in history:
+        kind=item.get('type')
+        if item.get('anthropic_block'):
+            append('assistant',[deepcopy(item['anthropic_block'])])
+        elif kind=='function_call':
+            append('assistant',[{'type':'tool_use','id':item['call_id'],'name':item['name'],
+                                 'input':json.loads(item['arguments'])}])
+        elif kind=='function_call_output':
+            output=item.get('output','')
+            try:
+                detail=json.loads(output)
+            except ValueError:
+                detail={}
+            failed=isinstance(detail,dict) and (bool(detail.get('error')) or detail.get('status') in ('failed','blocked'))
+            append('user',[{'type':'tool_result','tool_use_id':item['call_id'],'content':output,'is_error':failed}])
+        elif item.get('role') in ('user','assistant'):
+            content=item.get('content','')
+            if isinstance(content,str):
+                blocks=[text_block(content)] if content.strip() else []
+            else:
+                blocks=[block for part in content if (block:=message_part(part)) is not None]
+            append(item['role'],blocks)
+    if not messages or messages[0]['role']!='user':
+        messages.insert(0,{'role':'user','content':[text_block('Continue the recorded task.')]})
+    return messages
+
+
+def tools_for(tools):
+    output=[]
+    for tool in tools:
+        if tool.get('type')=='web_search':
+            output.append({'type':'web_search_20250305','name':'web_search','max_uses':5})
+        elif tool.get('type')=='function':
+            output.append({'name':tool['name'],'description':tool.get('description',''),
+                           'input_schema':tool['parameters']})
+    return output
+
+
+def usage_for(value):
+    usage={}
+    if type(value.get('input_tokens')) is int:
+        usage['input_tokens']=sum(value.get(key) or 0 for key in
+            ('input_tokens','cache_creation_input_tokens','cache_read_input_tokens'))
+    if type(value.get('output_tokens')) is int:usage['output_tokens']=value['output_tokens']
+    if len(usage)==2:usage['total_tokens']=sum(usage.values())
+    for key in ('cache_creation_input_tokens','cache_read_input_tokens','server_tool_use'):
+        if value.get(key) is not None:usage[key]=value[key]
+    return usage
+
+
+def make_receipt(message):
+    return {'id':message['id'],'model':message.get('model'),'provider':'anthropic',
+            'usage':usage_for(message.get('usage') or {})}
+
+
+def collect(upstream,on_delta,cancelled):
+    message={}
+    blocks={}
+    pending=set()
+    json_args={}
+    emitted=0
+    try:
+        for raw in read_events(upstream):
+            if cancelled():raise Cancelled()
+            event=json.loads(raw)
+            kind=event.get('type')
+            if kind=='message_start':
+                message=dict(event['message'])
+            elif kind=='content_block_start':
+                index=event['index'];blocks[index]=dict(event['content_block']);pending.add(index)
+                if blocks[index].get('type')=='text' and blocks[index].get('text'):
+                    emitted+=len(blocks[index]['text'])
+                    on_delta(redact(blocks[index]['text']))
+            elif kind=='content_block_delta':
+                index=event['index'];block=blocks[index];delta=event['delta'];delta_type=delta['type']
+                fields={'text_delta':'text','thinking_delta':'thinking','signature_delta':'signature'}
+                if delta_type in fields:
+                    field=fields[delta_type]
+                    value=delta.get(field,'')
+                    block[field]=block.get(field,'')+value
+                    if field=='text':
+                        emitted+=len(value)
+                        if emitted>2_000_000:raise APIError('Claude 응답이 너무 큽니다.',502)
+                        on_delta(redact(value))
+                elif delta_type=='input_json_delta':
+                    json_args.setdefault(index,[]).append(delta['partial_json'])
+                elif delta_type=='citations_delta':
+                    if not block.get('citations'):block['citations']=[]
+                    block['citations'].append(delta['citation'])
+            elif kind=='content_block_stop':
+                index=event['index'];pending.discard(index)
+                if index in json_args:blocks[index]['input']=json.loads(''.join(json_args.pop(index)))
+            elif kind=='message_delta':
+                message.update(event.get('delta',{}))
+                message['usage']=(message.get('usage') or {}) | (event.get('usage') or {})
+            elif kind=='error':
+                raise APIError('Claude가 스트림에서 오류를 반환했습니다.',502)
+            elif kind=='message_stop':
+                if not message.get('id') or pending or not message.get('stop_reason'):
+                    raise APIError('Claude의 도구 호출이 완성되지 않았습니다.',502)
+                message['content']=[blocks[i] for i in sorted(blocks)]
+                return message
+        if cancelled():raise Cancelled()
+        raise APIError('Claude 연결이 완료 전에 끊겼습니다.',502)
+    except (OSError,ValueError,KeyError,TypeError) as exc:
+        if cancelled():raise Cancelled() from None
+        failure=APIError('Claude 스트림을 읽지 못했습니다.',502)
+        if message.get('id'):failure.receipt=make_receipt(message)
+        raise failure from exc
+    except (APIError,Cancelled) as exc:
+        if message.get('id'):exc.receipt=make_receipt(message)
+        raise
+
+
+def normalize(message):
+    receipt=make_receipt(message)
+    stop=message['stop_reason']
+    if stop not in ('end_turn','stop_sequence','tool_use'):
+        status=422 if stop in ('max_tokens','model_context_window_exceeded','refusal') else 502
+        failure=APIError('Claude 응답이 완료되지 않았습니다. 종료 사유: '+redact(stop),status)
+        failure.receipt=receipt
+        raise failure
+    calls,items,text,seen=[],[],[],set()
+    for block in message['content']:
+        kind=block['type']
+        if kind=='tool_use':
+            call_id,name,arguments=block.get('id'),block.get('name'),block.get('input')
+            if stop!='tool_use' or not call_id or call_id in seen or not name or not isinstance(arguments,dict):
+                failure=APIError('Claude 도구 호출이 완성되지 않았습니다.',502)
+                failure.receipt=receipt
+                raise failure
+            seen.add(call_id)
+            call={'type':'function_call','status':'completed','call_id':call_id,'name':name,'arguments':encode(arguments)}
+            calls.append(call);items.append(call)
+        elif kind=='text':
+            value=block.get('text','');text.append(value)
+            annotations=[{'type':'url_citation','url':safe_url(citation.get('url','')),
+                          'title':redact(citation.get('title') or '')}
+                         for citation in block.get('citations') or [] if citation.get('type')=='web_search_result_location']
+            items.append({'type':'message','role':'assistant','content':[dict(text_block(value),type='output_text',
+                annotations=annotations)],'anthropic_block':block})
+        elif kind in ('thinking','redacted_thinking'):
+            items.append({'type':'reasoning','anthropic_block':block})
+        elif kind in ('server_tool_use','web_search_tool_result'):
+            items.append({'type':'anthropic_server','anthropic_block':block})
+    if stop=='tool_use' and not calls or not calls and not any(text):
+        failure=APIError('Claude가 완성된 답변이나 도구를 반환하지 않았습니다.',502)
+        failure.receipt=receipt
+        raise failure
+    return dict(receipt,items=items,calls=calls,text=''.join(text),stop_reason=stop)
+
+
+class ClaudeTransport:
+    def __init__(self, models):
+        self.models=models
+
+    def generate(self,history,config,tools,instructions,on_delta,cancelled,set_upstream,purpose='tool_loop'):
+        model=validate_model(config['model'])
+        key=self.models.key()
+        details=self.models.details(model)
+        limit=config['max_output_tokens']
+        max_tokens=details.get('max_tokens')
+        if type(max_tokens) is int and max_tokens>0:limit=min(limit,max_tokens)
+        body={'model':model,'messages':messages_for(history),'max_tokens':limit,'stream':True,'system':instructions}
+        body.update(thinking_config(details,config['reasoning_effort'],limit))
+        if tools:body['tools']=tools_for(tools)
+        receipts=[]
+        try:
+            for _ in range(5):
+                if cancelled():raise Cancelled()
+                upstream=open_request(key,'/messages',body,timeout=180)
+                set_upstream(upstream)
+                try:
+                    message=collect(upstream,on_delta,cancelled)
+                finally:
+                    set_upstream(None)
+                    upstream.close()
+                if message['stop_reason']!='pause_turn':
+                    result=normalize(message)
+                    result['additional_receipts']=receipts
+                    return result
+                receipts.append(make_receipt(message))
+                body['messages'].append({'role':'assistant','content':message['content']})
+            raise APIError('Claude 서버 도구가 여러 번 일시 정지했습니다.',502)
+        except Exception as exc:
+            if receipts:exc.additional_receipts=receipts
+            raise

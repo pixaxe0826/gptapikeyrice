@@ -2,6 +2,10 @@
 
 Docker Engine과 Compose 플러그인이 설치된 x86_64/arm64 서버에서 실행합니다. Python·Node 22·Git·빌드 도구·Chromium은 이미지에 설치됩니다. 서버에는 이 앱 전용 계정을 권장합니다. 단일 사용자가 파일·명령 실행 권한을 가진 서비스입니다.
 
+## Claude 연결과 사용량
+
+설정에서 Anthropic API 키를 별도로 연결합니다. 서버가 Claude Models API의 모델을 조회하고, 새 채팅과 헤드리스 `model`에서 Claude 모델을 선택할 수 있습니다. Claude 웹 검색은 Anthropic 프로젝트에서 사용할 수 있어야 합니다. 사용량 영수증은 모델과 제공자별로 집계됩니다. 의미 검색과 AI·웹 검증에 OpenAI 키가 필요한 경우 별도로 연결합니다.
+
 ## GitHub 토큰
 
 서버 설정 화면에서 fine-grained PAT를 연결합니다. GitHub.com HTTPS Git 도구와 REST 도구가 토큰을 사용합니다. 앱의 암호화 백엔드에 저장하고, URL·명령 인자·작업 폴더에 기록하지 않습니다. 기존 SSH 인증은 서버 서비스 계정에서 별도로 구성합니다. 프로젝트별 컨테이너 실행에는 앱 토큰을 주입하지 않습니다.

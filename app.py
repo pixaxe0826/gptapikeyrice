@@ -18,10 +18,11 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 from uuid import uuid4
 from knowledge import KnowledgeVault, GenerationRecord, VaultError, add_references, identifier
-from config import DEFAULT_MODEL, Settings, validate_model, validate_effort, reasoning_profile
+from config import DEFAULT_MODEL, Settings, validate_model, validate_effort, reasoning_profile, provider_for
 from account import AccountService, UsageLedger
 from provider import API_URL, APIError as AppError, openai_request, response_events
 from agent.runner import RunManager
+from agent.anthropic import ClaudeModels, profile as claude_profile
 from agent import api as agent_api
 from agent.tools import ToolRouter
 from agent.processes import WindowsJob
@@ -184,6 +185,8 @@ class ChatServer(LocalHTTPServer):
         self.store = SecretStore(directory)
         self.admin_store = SecretStore(directory, "openai-admin-key.dpapi")
         self.github_store = SecretStore(directory,"github-token.dpapi")
+        self.anthropic_store = SecretStore(directory,"anthropic-key.dpapi")
+        self.claude = ClaudeModels(self.anthropic_store)
         self.account = AccountService()
         self.usage = UsageLedger(directory)
         self.settings = Settings(directory)
@@ -285,6 +288,23 @@ class Handler(BaseHTTPRequestHandler):
             raise AppError("JSON 객체가 필요합니다.")
         return value
 
+    def models(self,refresh=False):
+        if not self.server.claude.available():
+            return self.server.account.models(self.server.store,refresh=refresh)
+        from account import utc_now
+        result={'models':[],'fetched_at':utc_now().isoformat()}
+        errors={}
+        if self.server.store.path.exists():
+            try:
+                value=self.server.account.models(self.server.store,refresh=refresh)
+                result=dict(value,models=[dict(model,provider='openai') for model in value['models']])
+            except AppError as exc:errors['openai']=exc.message
+        try:
+            result['models'] += [dict(model,provider='anthropic') for model in self.server.claude.models(refresh)]
+        except AppError as exc:errors['anthropic']=exc.message
+        if errors:result['provider_errors']=errors
+        return result
+
     def do_GET(self):
         try:
             self.guard()
@@ -305,13 +325,18 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/reasoning":
                 model = parse_qs(urlsplit(self.path).query).get("model", [DEFAULT_MODEL])[0]
                 try:
-                    self.json(reasoning_profile(model))
+                    validate_model(model)
+                    if provider_for(model)=='anthropic' and self.server.claude.available():
+                        self.json(claude_profile(self.server.claude.details(model))[0])
+                    else:self.json(reasoning_profile(model))
                 except ValueError as exc:
                     raise AppError(str(exc)) from None
                 return
             if path == "/api/models":
-                self.json(self.server.account.models(self.server.store))
+                self.json(self.models())
                 return
+            if path == "/api/providers/anthropic":
+                self.json({"configured":self.server.claude.available()});return
             if path == "/api/usage/local":
                 self.json(self.server.usage.summary())
                 return
@@ -365,7 +390,7 @@ class Handler(BaseHTTPRequestHandler):
                         vault_error = exc.message
                 settings = self.server.settings.load()
                 self.json({"app": APP_ID, **settings,
-                           "configured": configured, "vault_error": vault_error})
+                           "configured": configured, "anthropic_configured":self.server.claude.available(), "vault_error": vault_error})
                 return
             if path == "/":
                 file = ROOT / "static" / "index.html"
@@ -423,6 +448,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/settings":
                 try:
+                    model=body.get("model",DEFAULT_MODEL)
+                    effort=body.get("reasoning_effort","default")
+                    if provider_for(model)=='anthropic':
+                        validate_model(model)
+                        details=self.server.claude.details(model)
+                        if effort!='default' and effort not in claude_profile(details)[0]['levels']:
+                            raise AppError('선택한 Claude 모델에서 지원되는 추론 수준을 선택하세요.')
                     settings = self.server.settings.save(body)
                 except ValueError as exc:
                     raise AppError(str(exc)) from None
@@ -463,7 +495,19 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.account.model_cache = None
                 self.json({"ok": True})
             elif path == "/api/models":
-                self.json(self.server.account.models(self.server.store, refresh=True))
+                self.json(self.models(refresh=True))
+            elif path == "/api/providers/anthropic":
+                key=validate_key(body.get('key'))
+                if not key.startswith('sk-ant-'):raise AppError('Anthropic API 키 형식을 확인하세요.')
+                from agent.anthropic import read_object
+                read_object(key,'/models?limit=1')
+                self.server.anthropic_store.save(key)
+                self.server.claude.reset()
+                self.json({"configured":True})
+            elif path == "/api/providers/anthropic/delete":
+                self.server.anthropic_store.delete()
+                self.server.claude.reset()
+                self.json({"configured":False})
             elif path == "/api/admin-key":
                 with self.server.account.org_lock:
                     self.server.admin_store.save(body.get("key"))
@@ -483,7 +527,6 @@ class Handler(BaseHTTPRequestHandler):
                 streaming = body.get("stream", True)
                 if not isinstance(streaming, bool):
                     raise AppError("스트리밍 설정이 올바르지 않습니다.")
-                key = self.server.store.load()
                 record, reserved = None, None
                 try:
                     settings = self.server.settings.load()
@@ -526,7 +569,9 @@ class Handler(BaseHTTPRequestHandler):
                         validate_effort(effort, model)
                     except ValueError as exc:
                         raise AppError(str(exc)) from None
-                    self.chat(key, messages, streaming, record, model, settings["max_output_tokens"], effort)
+                    if provider_for(model)=='anthropic':
+                        self.claude_chat(messages,streaming,record,model,settings["max_output_tokens"],effort)
+                    else:self.chat(self.server.store.load(),messages,streaming,record,model,settings["max_output_tokens"],effort)
                 except (AppError, VaultError) as exc:
                     if record and not record.finished:
                         record.finish("failed", exc.message)
@@ -549,6 +594,44 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": "모델 설정 파일을 읽지 못했습니다. data/settings.json을 확인하세요."}, 422)
         except OSError:
             self.json({"error": "로컬 파일을 처리하지 못했습니다. 폴더 쓰기 권한을 확인하세요."}, 500)
+
+    def claude_chat(self,messages,streaming,record,model,limit,effort):
+        self.server.claude.key()
+        self.send_response(200)
+        self.send_header('Content-Type','application/x-ndjson; charset=utf-8')
+        self.send_header('Connection','close')
+        self.end_headers()
+        self.close_connection=True
+
+        def emit(item):
+            self.wfile.write((json.dumps(item,ensure_ascii=False)+'\n').encode())
+            self.wfile.flush()
+
+        def delta(text):
+            if record:record.parts.append(text)
+            if streaming:emit({'type':'delta','content':text})
+
+        try:
+            if record:emit({'type':'memory','sources':record.answer['sources']})
+            emit({'type':'model','model':model,'provider':'anthropic','reasoning_effort':effort})
+            result=self.server.agent.transport.generate(messages,
+                {'model':model,'reasoning_effort':effort,'max_output_tokens':limit},[],
+                'Answer the user clearly and accurately.',delta,lambda:False,lambda _:None)
+            if not streaming:emit({'type':'delta','content':result['text']})
+            self.server.usage.record('claude:'+result['id'],model,result['usage'])
+            item={'type':'done','model':model,'provider':'anthropic','usage':result['usage']}
+            if record:
+                if not record.parts:record.parts.append(result['text'])
+                record.answer.update(model=model,provider='anthropic',usage=result['usage'])
+                item.update(revision=record.finish('complete'),warning=record.warning)
+            emit(item)
+        except (BrokenPipeError,ConnectionResetError):
+            return
+        except (AppError,VaultError) as exc:
+            if record and not record.finished:record.finish('failed',exc.message)
+            receipt=getattr(exc,'receipt',None)
+            if receipt:self.server.usage.record('claude:'+receipt['id'],model,receipt['usage'])
+            emit({'type':'error','error':exc.message})
 
     def chat(self, key, messages, streaming, record=None, model=DEFAULT_MODEL, max_output_tokens=16384, reasoning_effort="default"):
         receipt_id = str(uuid4())

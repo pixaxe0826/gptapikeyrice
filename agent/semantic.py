@@ -161,7 +161,10 @@ class SemanticHistory:
         self.local.status='idle'
         blocked=self.blocked_chats();chats=[chat for chat in chats if chat['shared'] and chat['id'] not in blocked]
         if not chats or not query.strip():return []
-        if not self.embedder.available():self.local.status='unavailable';return []
+        if not self.embedder.available():
+            self.local.status='unavailable'
+            with self.lock:self.state.update(status='unavailable',error='OpenAI 키가 없어 키워드 검색을 사용합니다.')
+            return []
         with self.lock:
             if time.monotonic()<self.cooldown:self.local.status='degraded';return []
             self.active+=1;self.state.update(status='indexing')

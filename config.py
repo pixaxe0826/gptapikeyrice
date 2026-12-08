@@ -9,9 +9,14 @@ DEFAULT_OUTPUT_LIMIT = 16384
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
+def provider_for(model):
+    return 'anthropic' if isinstance(model,str) and model.lower().startswith('claude-') else 'openai'
+
+
 def reasoning_profile(model):
     """Documented levels (2026-11-02); unknown IDs remain explicitly unverified."""
     model = validate_model(model)
+    if provider_for(model)=="anthropic":return {"levels":[],"known":False}
     base = model.split(":")[1] if model.startswith("ft:") and ":" in model[3:] else model
     base = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", base)
     profiles = {
@@ -68,7 +73,7 @@ class Settings:
         if not isinstance(efforts, dict) or len(efforts) > 1000:
             raise ValueError("모델별 추론 설정을 확인하세요.")
         efforts = {validate_model(name): validate_effort(effort) for name, effort in efforts.items()}
-        return {"model": model, "max_output_tokens": limit, "reasoning_by_model": efforts,
+        return {"model": model, "provider": provider_for(model), "max_output_tokens": limit, "reasoning_by_model": efforts,
                 "reasoning_effort": efforts.get(model, "default")}
 
     def load(self):

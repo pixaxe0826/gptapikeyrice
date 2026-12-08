@@ -23,6 +23,7 @@
   <script src="/static/agent-mcp.js" defer></script>
   <script src="/static/agent-plugins.js" defer></script>
   <script src="/static/github-settings.js" defer></script>
+  <script src="/static/anthropic-settings.js" defer></script>
   <script src="/static/agent-preview.js" defer></script>
   <script src="/static/agent-memory.js" defer></script>
   <script src="/static/personal-memory.js" defer></script>
@@ -121,6 +122,7 @@
     <div class="usage-grid">
       <div class="usage-metric"><span>입력 토큰</span><strong id="local-input">—</strong></div><div class="usage-metric"><span>출력 토큰</span><strong id="local-output">—</strong></div><div class="usage-metric"><span>합계 토큰</span><strong id="local-total">—</strong></div><div class="usage-metric"><span>응답</span><strong id="local-requests">—</strong></div>
     </div>
+    <ul id="usage-by-model" aria-label="Provider and model usage"></ul>
     <p id="local-usage-note" class="field-hint">API가 반환한 토큰 기록</p>
     <section class="organization-usage">
       <div class="usage-heading"><h3>조직 전체</h3><span id="organization-status" class="badge">관리자 키 필요</span></div>

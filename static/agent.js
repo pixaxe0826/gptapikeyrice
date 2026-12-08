@@ -126,7 +126,7 @@
           const stream = watch(run,callback);
           const abort = () => { if (!closed) { closed=true; stream.listeners.delete(callback); controller.error(new DOMException("Aborted","AbortError")); } };
           job.controller.signal.addEventListener("abort",abort,{once:true});
-          send({type:"model",model:run.model,reasoning_effort:run.reasoning_effort});
+          send({type:"model",model:run.model,provider:run.provider,reasoning_effort:run.reasoning_effort});
           stream.promise.then(final => {
             stream.listeners.delete(callback);
             job.controller.signal.removeEventListener("abort",abort);

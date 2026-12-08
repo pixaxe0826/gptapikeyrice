@@ -176,7 +176,13 @@ class UsageLedger:
                     COALESCE(SUM(output_tokens),0), COALESCE(SUM(total_tokens),0)
                     FROM receipts WHERE recorded_at >= ?""", (since,)).fetchone()
                 started = db.execute("SELECT value FROM meta WHERE name = 'started_at'").fetchone()[0]
+                grouped=db.execute("SELECT model,COUNT(*),SUM(input_tokens),SUM(output_tokens),SUM(total_tokens) "
+                    "FROM receipts WHERE recorded_at >= ? GROUP BY model ORDER BY SUM(total_tokens) DESC LIMIT 100",(since,)).fetchall()
+            from config import provider_for
+            by_model=[{'model':model,'provider':provider_for(model),'requests':requests,
+                       'input_tokens':input_count,'output_tokens':output_count,'total_tokens':total}
+                      for model,requests,input_count,output_count,total in grouped]
             return dict(zip(("requests", "input_tokens", "output_tokens", "total_tokens"), row),
-                        period=now.strftime("%Y-%m"), started_at=started)
+                        period=now.strftime("%Y-%m"), started_at=started,by_model=by_model)
         except sqlite3.Error:
             raise APIError("로컬 사용량 기록을 읽지 못했습니다.", 500) from None
