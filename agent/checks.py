@@ -1,12 +1,7 @@
 """Validate a project's completion check against the current workspace."""
-import hashlib
-import os
-import stat
-
 from provider import APIError
-from .search import paths
 from .store import encode
-
+from .workspace_receipts import fingerprint
 
 def validate_command(value):
     if (not isinstance(value, list) or len(value) > 100
@@ -18,18 +13,6 @@ def validate_command(value):
         raise APIError('검사 명령에 비밀값을 저장할 수 없습니다.')
     return value
 
-
-def fingerprint(files, project_id):
-    digest = hashlib.sha256()
-    for path in paths(files, project_id, '.', '**'):
-        try:
-            info = files.path(project_id, path).stat()
-        except (APIError, OSError):
-            continue
-        if stat.S_ISREG(info.st_mode):
-            state = (path, info.st_size, info.st_mode, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
-            digest.update(encode(state).encode())
-    return digest.hexdigest()
 
 
 class CompletionCheck:
@@ -43,25 +26,26 @@ class CompletionCheck:
     def command(self, run):
         return self.router.projects.get(run['project_id'])['config'].get('check_command', [])
 
-    def execute(self, run, cancelled):
-        project_id = run['project_id']
-        argv = self.command(run)
-        if not argv:
-            raise APIError('프로젝트 완료 검사 명령을 설정하세요.')
-        # Starting a new attempt invalidates any previous passing receipt.
+    def start(self,run,argv,options):
+        project_id=run['project_id']
         with self.store.connect() as db:
-            db.execute('DELETE FROM completion_checks WHERE run_id=?', (run['id'],))
-        before = fingerprint(self.router.files, project_id)
-        command = self.router.backends.for_project(project_id).exec(project_id, run['id'], argv=argv, cwd='.',
-                                           timeout_seconds=300, background=False)
+            db.execute('DELETE FROM completion_checks WHERE run_id=?',(run['id'],))
+        before=fingerprint(self.router.files,project_id)
+        command=self.router.backends.for_project(project_id).exec(project_id,run['id'],argv=argv,**options)
+        with self.store.connect() as db:
+            db.execute('INSERT OR REPLACE INTO completion_checks VALUES(?,?,?,?)',
+                       (run['id'],encode(argv),command['id'],before))
+        return command
+
+    def execute(self, run, cancelled):
+        argv=self.command(run)
+        if not argv:raise APIError('프로젝트 완료 검사 명령을 설정하세요.')
+        command=self.start(run,argv,{'cwd':'.','timeout_seconds':300,'background':False})
         while not command['finished'] and not cancelled():
-            command = self.router.processes.poll(command['id'], 2)
-        after = fingerprint(self.router.files, project_id)
-        if not cancelled():
-            with self.store.connect() as db:
-                db.execute('INSERT OR REPLACE INTO completion_checks VALUES(?,?,?,?)',
-                           (run['id'], encode(argv), command['id'], after if before == after else None))
-        return self.report(command, before == after)
+            command=self.router.processes.poll(command['id'],2)
+        with self.store.connect() as db:
+            before=db.execute('SELECT fingerprint FROM completion_checks WHERE run_id=?',(run['id'],)).fetchone()[0]
+        return self.report(command,before==fingerprint(self.router.files,run['project_id']))
 
     @staticmethod
     def report(command, unchanged):

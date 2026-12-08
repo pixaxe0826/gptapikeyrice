@@ -41,7 +41,9 @@ def main():
     for module in ('httpx','httpx2'):
         if __import__('importlib.util',fromlist=['find_spec']).find_spec(module):command+=['--collect-all',module]
     if sys.platform=='win32':command+=['--onefile','--windowed']
-    elif sys.platform=='darwin':command+=['--onedir','--windowed','--osx-bundle-identifier','com.pixaxe0826.gptapikeyrice','--codesign-identity','-']
+    elif sys.platform=='darwin':
+        # PyInstaller's default ad-hoc signing avoids enabling library validation without a Team ID.
+        command+=['--onedir','--windowed','--osx-bundle-identifier','com.pixaxe0826.gptapikeyrice']
     else:command+=['--onedir']
     subprocess.run(command+[str(ROOT/'desktop.py')],cwd=ROOT,check=True)
     system={'win32':'windows','darwin':'macos'}.get(sys.platform,'linux');arch={'AMD64':'x64','x86_64':'x64','arm64':'arm64','aarch64':'arm64'}.get(platform.machine(),platform.machine())

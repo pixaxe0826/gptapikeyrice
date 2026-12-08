@@ -116,3 +116,20 @@ class HeadlessTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('HTTP ready', body['answer'])
         self.assertEqual(body['exit_status'], 0)
+
+    def test_exact_command_gate_and_shell_created_file_receipts(self):
+        check=[sys.executable,'-c',"from pathlib import Path;assert Path('shell.txt').is_file()"]
+        self.router.projects.configure(self.project['id'],{'check_command':check})
+        def command(argv):
+            return ('run_command',{'argv':argv,'cwd':'.','timeout_seconds':5,'background':False})
+        self.fake_model(enumerate([
+            command([sys.executable,'-c',"from pathlib import Path;Path('shell.txt').write_text('saved')"]),
+            command(check),
+            ('finish_answer',{'sections':[{'text':'Verified','kind':'unverified','evidence':[]}]}),
+        ]))
+        run=self.server.agent.create_headless({'project':self.project['id'],'prompt':'Create a file and check it'})
+        result=self.wait(run['id'])
+        self.assertEqual(result['exit_status'],0,result['run'])
+        self.assertIn({'path':'shell.txt','status':'created','source':'workspace'},result['changed_files'])
+        (self.root/'after.txt').write_text('outside the run')
+        self.assertEqual(self.server.agent.result(run['id'])['changed_files'],result['changed_files'])
