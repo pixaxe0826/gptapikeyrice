@@ -6,12 +6,16 @@
     if(runtime.login_required){
       const change=document.createElement('button');change.id='change-password';change.type='button';change.textContent='비밀번호 변경';
       const dialog=document.getElementById('password-dialog'),passwordForm=document.getElementById('password-change-form'),error=document.getElementById('password-error');
+      const next=document.getElementById('new-password'),repeat=document.getElementById('confirm-password');
+      const minimum=runtime.min_password_length;
+      next.minLength=minimum;repeat.minLength=minimum;
+      document.getElementById('new-password-label').textContent=`새 비밀번호 · ${minimum}자 이상`;
       change.onclick=()=>{passwordForm.reset();error.hidden=true;dialog.showModal();};form.append(change);
       document.getElementById('close-password').onclick=()=>dialog.close();
       dialog.addEventListener('close',()=>passwordForm.reset());
       passwordForm.onsubmit=async event=>{
         event.preventDefault();error.hidden=true;
-        const current=document.getElementById('current-password'),next=document.getElementById('new-password'),repeat=document.getElementById('confirm-password');
+        const current=document.getElementById('current-password');
         if(next.value!==repeat.value){error.textContent='새 비밀번호가 일치하지 않습니다.';error.hidden=false;repeat.focus();return;}
         const submit=document.getElementById('save-password');submit.disabled=true;
         try{

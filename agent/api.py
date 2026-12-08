@@ -17,6 +17,7 @@ def get(handler, path, query):
                       'platform':sys.platform,'shell_prefix':shell_prefix(),'python':coding_python(),
                       'instance_id':handler.server.instance_id,'desktop_launcher':handler.server.desktop_launcher,
                       'login_required':handler.server.auth.required,
+                      'min_password_length':handler.server.auth.min_password_length,
                       'process_job_bound':getattr(handler.server,'process_job_bound',False),
                       'active_legacy':len(handler.server.active_chats-set(r['chat_id'] for r in manager.store.active())),
                       'active_verifications':manager.router.verification.active() if hasattr(manager.router,'verification') else 0,

@@ -48,9 +48,10 @@ def main(argv=None):
             return 1
     from server_auth import ServerAuth
     if args.set_password:
-        password=getpass.getpass('Server login password (12+ characters): ')
+        auth=ServerAuth(args.data_dir)
+        password=getpass.getpass(f'Server login password ({auth.min_password_length}+ characters): ')
         if password!=getpass.getpass('Confirm password: '):parser.error('Passwords do not match.')
-        ServerAuth(args.data_dir).set_password(password);return 0
+        auth.set_password(password);return 0
     runtime=args.data_dir/'runtime';runtime.mkdir(parents=True,exist_ok=True)
     if frozen():
         sys.stdout=(runtime/'desktop.log').open('a',encoding='utf-8',buffering=1)
