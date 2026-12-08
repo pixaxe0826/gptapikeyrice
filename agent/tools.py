@@ -35,6 +35,7 @@ from .verification import Verification
 from .evidence import Evidence
 from .semantic import SemanticHistory,OpenAIEmbeddings
 from .decisions import Decisions,POLICY as DECISION_POLICY
+from . import repository_rules, search
 
 
 def object_schema(properties):
@@ -49,6 +50,14 @@ S={'type':'string'}
 I={'type':'integer'}
 H={'type':['string','null']}
 FILE_TOOLS=[
+    function('search_files','Find regex matches in project text files. glob is relative to path, or "**" for all files. Returns bounded excerpts with line numbers.',
+        {'path':S,'glob':S,'pattern':S,'context':I,'limit':I}),
+    function('glob_files','Find project file paths matching a glob. ** spans subdirectories. Use a narrower path or pattern when truncated.',
+        {'path':S,'glob':S,'limit':I}),
+    function('repository_rules','Read the nearest repository instructions that apply to a file or directory before working there.',{'path':S}),
+    function('update_plan','Replace the current visible plan with a short step list and observed progress.',
+        {'steps':{'type':'array','minItems':1,'maxItems':12,'items':object_schema(
+            {'title':S,'status':{'type':'string','enum':['pending','in_progress','completed']}})}}),
     function('read_document','Read an actual project PDF, DOCX, HWPX, Markdown or code location. locator examples: 3페이지, 10~20행, section title. Returns an evidence ID; scanned text absence is explicit.',{'path':S,'locator':S}),
     function('list_files','List files in the current project. Paths are relative to its root. cursor is null initially; pass next_cursor to read the next page.',{'path':S,'cursor':H}),
     function('read_file','Read a UTF-8 file. offset is a 1-based line number. Keep content_hash for edits. Read all pages before whole-file replacement.',{'path':S,'offset':{'type':'integer','minimum':1},'limit':{'type':'integer','minimum':1,'maximum':2000}}),
@@ -166,10 +175,14 @@ class ToolRouter:
 
     def context(self,run):
         project=self.projects.get(run['project_id'])
+        rules=repository_rules.load(self.files,run['project_id'])
+        repository_rules.observe(self.store,run,rules)
+        repository_context=''.join('\nRepository instructions from '+r['path']+' (root scope):\n'+r['text'] for r in rules)
         return ('Current project: '+project['name']+'\nCurrent chat id: '+run['chat_id']+'\nProject root: '+project['root']+'\nOS: '+sys.platform+'; Python interpreter: '+str(coding_python() or 'not installed; install Python for Python project commands')+
                 '\nUse project-relative paths and actual available executables. Write runnable files, run checks, inspect failure logs, then fix them.'+
                 '\nThis directory is shared by project chats. Other chats may edit files concurrently. Read current content/hash before edits; on a conflict read again and merge. Never force-overwrite another chat or assume its work is complete.'+
-                '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+
+                '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+repository_context+
+                '\nUse repository_rules for the target path before editing or running a command in a nested directory. The nearest file of each name takes precedence within its directory.'+
                 '\nWhen asked to remember/update/forget, use memory tools and report success only after saving. Stable user preferences and confirmed decisions may be stored with exact user evidence.'+
                 '\nRelevant original messages from this chat and other chats in the SAME project are retrieved automatically, including compressed history. Use their evidence IDs when relying on them so the answer links to the exact source conversation/message. A summary is incomplete; search_chats/read_chat can retrieve more. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.\n'+DECISION_POLICY+'\n'+self.memory.context(run))
 
@@ -241,10 +254,36 @@ class ToolRouter:
         except Exception:self.store.event(run['id'],'memory.warning',{'note':'자동 기억 추출을 완료하지 못했습니다. 대화와 실행 결과는 보존됐습니다.'})
 
     def execute(self,name,args,run,cancelled):
+        if name in ('read_file','read_document','write_file','apply_patch','run_command','shell_script'):
+            path=args.get('cwd') if 'cwd' in args else args.get('path')
+            if isinstance(path,str) and path:
+                rules=repository_rules.load(self.files,run['project_id'],path)
+                loaded=repository_rules.observe(self.store,run,rules)
+                awaiting=any(run['repository_rules_seen'][rule['path']]==run.get('step',0) for rule in rules)
+                if awaiting and name in ('write_file','apply_patch','run_command','shell_script'):
+                    return {'status':'blocked','error':'Review these repository instructions before repeating the operation.',
+                            'repository_rules':rules}
+                result=self._execute(name,args,run,cancelled)
+                return dict(result,repository_rules=rules) if loaded else result
+        return self._execute(name,args,run,cancelled)
+
+    def _execute(self,name,args,run,cancelled):
         definition=next((d for d in self.definitions if d.get('name')==name),None)
         if not definition:raise APIError('등록되지 않은 도구입니다: '+name)
         validate(definition['parameters'],args)
         project_id=run['project_id']
+        if name=='glob_files':return search.glob_files(self.files,project_id,cancelled=cancelled,**args)
+        if name=='search_files':return search.search_files(self.files,project_id,cancelled=cancelled,**args)
+        if name=='repository_rules':
+            rules=repository_rules.load(self.files,project_id,args['path'])
+            repository_rules.observe(self.store,run,rules)
+            return {'repository_rules':rules}
+        if name=='update_plan':
+            steps=[{'title':redact(step['title'].strip()),'status':step['status']} for step in args['steps']]
+            if not 1<=len(steps)<=12 or any(not 1<=len(step['title'])<=180 for step in steps):
+                raise APIError('계획은 1~12개의 짧은 단계로 입력하세요.')
+            self.store.event(run['id'],'plan.updated',{'steps':steps})
+            return {'steps':steps}
         if name=='read_document':return self.evidence.read_document(project_id,**args)
         if name=='list_evidence':return self.evidence.listing(run,**args)
         if name=='get_evidence':return self.evidence.get(args['evidence_id'],run)

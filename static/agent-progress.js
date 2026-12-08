@@ -2,7 +2,7 @@
 (() => {
   const terminal=new Set(["completed","failed","cancelled","recovery_required","budget_exhausted"]);
   const ended={completed:"작업 완료",failed:"작업 중 오류 발생",cancelled:"작업 중단",recovery_required:"재개 전 상태 확인 필요",budget_exhausted:"설정한 한도에서 일시 정지"};
-  const runs=new Map(),latest=new Map();let chat=null;
+  const runs=new Map(),latest=new Map(),empty=[];let chat=null;
   const status=document.createElement("span");status.id="agent-progress";status.role="status";status.hidden=true;
   document.getElementById("agent-open").after(status);
   const resume=document.createElement("button");resume.id="agent-resume";resume.className="agent-open-button";resume.textContent="이어서";resume.hidden=true;status.after(resume);
@@ -44,7 +44,10 @@
     const details=document.createElement("details");details.className="agent-progress-history";
     const summary=state.summary=document.createElement("summary");
     const records=state.records=document.createElement("ol");records.className="agent-progress-records";
-    details.append(summary,records);card.append(row,message,details);
+    const plan=state.plan=document.createElement("ol");plan.className="agent-progress-records";
+    plan.setAttribute("aria-label","작업 계획");
+    const rules=state.rules=document.createElement("p");rules.className="agent-progress-message";
+    details.append(summary,records);card.append(row,message,plan,rules,details);
   }
   function draw() {
     const current=runs.get(latest.get(chat));
@@ -66,6 +69,20 @@
       state.elapsed.textContent=duration((finish-Date.parse(state.run.created_at))/1000);
       const message=[...entries].reverse().find(entry=>entry.kind==="message");
       state.message.textContent=message?.text||"";state.message.hidden=!message||done;
+      const plan=state.run.plan||empty;
+      if(state.drawnPlan!==plan) {
+        state.plan.replaceChildren(...plan.map(step=>{
+          const item=document.createElement("li");
+          const label={pending:"대기",in_progress:"진행 중",completed:"완료"};
+          item.textContent=label[step.status]+" · "+step.title;
+          return item;
+        }));
+        state.plan.hidden=!plan.length;
+        state.drawnPlan=plan;
+      }
+      const rules=state.run.repository_rules||[];
+      state.rules.textContent=rules.length?"저장소 지침 · "+rules.map(rule=>rule.path+(rule.truncated?" (일부)":"")).join(", "):"";
+      state.rules.hidden=!rules.length;
       if(state.drawn!==state.revision) {
         state.records.replaceChildren();
         for(const entry of entries) {
@@ -101,6 +118,12 @@
     if(item.type==="settled")Object.assign(state.run,item.data);
     else if(item.type.startsWith("run.")&&item.data.status) {
       state.run.status=item.data.status;state.run.updated_at=item.created_at||state.run.updated_at;
+    }
+    if(item.type==="plan.updated")state.run.plan=item.data.steps;
+    if(item.type==="repository_rules.loaded") {
+      const paths=new Map((state.run.repository_rules||[]).map(rule=>[rule.path,rule]));
+      for(const rule of item.data.paths)paths.set(rule.path,rule);
+      state.run.repository_rules=[...paths.values()];
     }
     if(item.type==="progress.report"||item.type==="assistant.commentary") {
       add(state,{...item.data,seq:item.seq,created_at:item.created_at,

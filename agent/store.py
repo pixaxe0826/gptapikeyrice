@@ -229,4 +229,8 @@ class RunStore:
             result['approvals'] = [dict(r) for r in db.execute("SELECT id,tool,args,status FROM approvals WHERE run_id=? AND status='pending'",(run_id,))]
             from .progress import public_reports
             result['progress'] = public_reports(db,run_id)
+            plan = db.execute("SELECT payload FROM events WHERE run_id=? AND type='plan.updated' ORDER BY seq DESC LIMIT 1",(run_id,)).fetchone()
+            if plan:result['plan']=json.loads(plan['payload'])['steps']
+            rules = db.execute("SELECT payload FROM events WHERE run_id=? AND type='repository_rules.loaded' ORDER BY seq LIMIT 100",(run_id,))
+            result['repository_rules']=[item for row in rules for item in json.loads(row['payload'])['paths']]
         return result
