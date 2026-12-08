@@ -14,6 +14,12 @@
 
 앱 자체는 Python 설치가 필요하지 않습니다. 프로젝트의 Python·Node·Git 명령 및 Chromium 검사는 해당 외부 도구가 필요합니다. Docker 이미지에는 이 도구들이 포함됩니다. 데스크톱에서는 Chrome/Edge를 사용하거나 Python Playwright의 Chromium을 설치할 수 있습니다. 앱을 종료하려면 설정의 **앱 종료**를 누릅니다. 실행 중인 작업이 있으면 종료를 거부합니다. 창을 닫아도 백그라운드 서버는 유지되며 다시 실행하면 기존 서버를 엽니다.
 
+## 플러그인과 스킬
+
+작업 공간의 **플러그인**에서 서버 로컬 폴더나 HTTPS/SSH Git URL을 전역 또는 프로젝트 범위에 설치합니다. 설치된 플러그인은 비활성 상태로 시작합니다. `plugin.json`에 `name`, `version`, `permissions`(`mcp`, `skills`, `commands`, `hooks` 중 선택)를 넣습니다. 선택 파일은 `mcp.toml`, `skills/*.md`, `commands/*.md`, `hooks.json`입니다. 프로젝트에 설치한 같은 이름의 플러그인이 전역 설정보다 우선합니다.
+
+스킬 Markdown의 머리말에 `name`과 `description`을 적습니다. 이름과 설명이 모델 문맥에 표시되고 `load_skill`로 본문을 읽습니다. `/플러그인이름/명령이름 인자`는 현재 발언의 모델 입력에 템플릿을 적용합니다. 템플릿의 `{{arguments}}` 자리에 인자가 들어갑니다. 채팅 원문에는 슬래시 명령을 보존합니다.
+
 ## MCP 도구
 
 작업 공간의 **MCP**에서 전역 및 현재 프로젝트 서버를 관리합니다. 같은 이름의 프로젝트 설정이 우선합니다. 연결 확인에서 프로토콜, 도구 목록, 서버 로그를 확인할 수 있습니다. MCP Python SDK가 현행 프로토콜과 기존 초기화 방식, stdio 및 Streamable HTTP를 처리합니다.

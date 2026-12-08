@@ -142,6 +142,10 @@ class RunManager:
                 config.update(self.router.run_config(project_id))
             if body.get('_headless') is HEADLESS:
                 config.update(headless=True,unattended=body['unattended'])
+            if hasattr(self.router,'plugins'):
+                expanded=self.router.plugins.expand(project_id,config['prompt'])
+                if expanded!=config['prompt']:
+                    history[-1]=dict(history[-1],content=expanded)
             run,new=self.store.create(chat_id,answer_id,request_id,config,history,project_id)
             if new:
                 self.server.active_chats.add(chat_id)
