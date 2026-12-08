@@ -10,7 +10,7 @@ from .store import encode, now
 
 def execution_config(raw):
     # Legacy projects gain continuation without rewriting their stored settings.
-    return {'auto_continue':True,'max_total_steps':200,'permission_rules':[],'unattended':False,'check_command':[],**json.loads(raw)}
+    return {'auto_continue':True,'max_total_steps':200,'permission_rules':[],'unattended':False,'check_command':[],'backend':'local','container_image':'python:3.12-bookworm','hooks':{},**json.loads(raw)}
 
 
 class Workspaces:
@@ -141,6 +141,15 @@ class Workspaces:
             if key in body:
                 if type(body[key]) is not int or not low<=body[key]<=high: raise APIError('작업 한도를 확인하세요.')
                 config[key]=body[key]
+        if 'backend' in body:
+            if body['backend'] not in ('local','container'):raise APIError('실행 환경을 확인하세요.')
+            config['backend']=body['backend']
+        if 'container_image' in body:
+            from .backend import validate_image
+            config['container_image']=validate_image(body['container_image'])
+        if 'hooks' in body:
+            from .hooks import validate_hooks
+            config['hooks']=validate_hooks(body['hooks'])
         if 'permission_rules' in body:
             from .policy import rules
             config['permission_rules']=rules(body['permission_rules'])

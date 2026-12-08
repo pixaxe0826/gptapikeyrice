@@ -16,6 +16,7 @@ from .progress import Progress, activity
 from .replay import model_result
 from .policy import PermissionDenied
 from .evidence import clean
+from . import task_worktree
 
 INSTRUCTIONS = '''You are an assistant with coding and research tools in GPT Local. Follow the requested task type.
 For implementation, edit actual project files, run relevant checks, inspect failures and fix them.
@@ -141,7 +142,7 @@ class RunManager:
             if hasattr(self.router,'run_config'):
                 config.update(self.router.run_config(project_id))
             if body.get('_headless') is HEADLESS:
-                config.update(headless=True,unattended=body['unattended'])
+                config.update(headless=True,unattended=body['unattended'],worktree=body.get('worktree'))
             if hasattr(self.router,'plugins'):
                 expanded=self.router.plugins.expand(project_id,config['prompt'])
                 if expanded!=config['prompt']:
@@ -156,6 +157,9 @@ class RunManager:
     def create_headless(self, body):
         prompt, ref = body.get('prompt'), body.get('project')
         unattended = body.get('unattended', True)
+        worktree, branch = body.get('worktree',False), body.get('branch')
+        if type(worktree) is not bool or (branch is not None and (not worktree or not isinstance(branch,str))):
+            raise APIError('작업 worktree 설정을 확인하세요.')
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt)>200000:
             raise APIError('실행할 요청을 1~200000자로 입력하세요.')
         if not isinstance(ref, str) or not ref or len(ref)>4096 or type(unattended) is not bool:
@@ -177,6 +181,8 @@ class RunManager:
                     raise APIError('실행할 작업 폴더가 없습니다.',404) from None
                 project=next((p for p in projects.all() if Path(p['root'])==root),None)
                 if project is None:project=projects.create(root.name or 'Headless run',str(root))
+            worktree_meta=None
+            if worktree:project,worktree_meta=task_worktree.create(self.router,project,branch)
             settings=self.server.settings.load()
             chat_id, user_id, answer_id=(str(uuid4()) for _ in range(3))
             chat,_=self.server.vault.save({
@@ -187,12 +193,13 @@ class RunManager:
                             {'id':answer_id,'role':'assistant','content':'','status':'pending'}],
             })
             return self.create({'chat_id':chat_id,'answer_id':answer_id,'revision':chat['revision'],
-                                'project_id':project['id'],'_headless':HEADLESS,'unattended':unattended})
+                                'project_id':project['id'],'_headless':HEADLESS,'unattended':unattended,'worktree':worktree_meta})
 
     def result(self, run_id):
         run=self.store.get(run_id)
         public=self.store.public(run_id)
         return {'run':public,'answer':public['content'],
+                'worktree':task_worktree.result(self.router,run) if run['status'] in TERMINAL else run['config'].get('worktree'),
                 'evidence':self.router.evidence.listing(run,limit=100),
                 'changed_files':self.router.files.changes(run['project_id'],run_id),
                 'exit_status':(0 if run['status']=='completed' else 1) if run['status'] in TERMINAL else None}

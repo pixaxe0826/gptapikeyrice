@@ -14,6 +14,14 @@
 
 앱 자체는 Python 설치가 필요하지 않습니다. 프로젝트의 Python·Node·Git 명령 및 Chromium 검사는 해당 외부 도구가 필요합니다. Docker 이미지에는 이 도구들이 포함됩니다. 데스크톱에서는 Chrome/Edge를 사용하거나 Python Playwright의 Chromium을 설치할 수 있습니다. 앱을 종료하려면 설정의 **앱 종료**를 누릅니다. 실행 중인 작업이 있으면 종료를 거부합니다. 창을 닫아도 백그라운드 서버는 유지되며 다시 실행하면 기존 서버를 엽니다.
 
+## 실행 환경, 작업 브랜치, 훅
+
+프로젝트에서 로컬 실행 또는 Docker/Podman 컨테이너를 선택합니다. 기본은 로컬입니다. 컨테이너에는 프로젝트만 `/workspace`에 마운트하며, 프로젝트 인터넷 설정을 끄면 네트워크를 연결하지 않습니다. 기본 이미지 `python:3.12-bookworm` 또는 프로젝트 설정의 이미지를 실행 엔진에 미리 받아 둡니다. 실행 환경과 실행기 유무는 프로젝트 설정과 `runtime_info`에 표시됩니다.
+
+`python app.py run --project <id> --prompt "..." --worktree --branch task/example --json`은 로컬 Git 프로젝트의 현재 커밋에 새 worktree와 브랜치를 만듭니다. `--branch`를 생략하면 이름이 생성됩니다. 결과에 브랜치, 기준 커밋, 상태와 diff가 포함됩니다. 연결된 Git 메타데이터에는 원본 저장소 접근이 필요하므로 로컬 실행을 사용합니다.
+
+프로젝트 설정의 훅과 플러그인의 `hooks.json`은 `pre_tool`, `post_tool`, `before_finish`의 명령 목록입니다. 항목에 `argv`를 입력하고, 선택적으로 `tool`, `command`, `arguments` glob과 `timeout_seconds`를 설정합니다. argv 한 요소를 `{path}`, `{cwd}`, `{tool}`로 지정해 대상 값을 전달할 수 있습니다. 명령은 프로젝트 실행 환경과 승인 정책에 따릅니다. 실패한 사전·완료 훅은 작업을 막으며, 출력과 종료 코드는 근거와 `hook.result` 기록에 남습니다.
+
 ## 플러그인과 스킬
 
 작업 공간의 **플러그인**에서 서버 로컬 폴더나 HTTPS/SSH Git URL을 전역 또는 프로젝트 범위에 설치합니다. 설치된 플러그인은 비활성 상태로 시작합니다. `plugin.json`에 `name`, `version`, `permissions`(`mcp`, `skills`, `commands`, `hooks` 중 선택)를 넣습니다. 선택 파일은 `mcp.toml`, `skills/*.md`, `commands/*.md`, `hooks.json`입니다. 프로젝트에 설치한 같은 이름의 플러그인이 전역 설정보다 우선합니다.

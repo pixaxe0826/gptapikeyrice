@@ -10,7 +10,11 @@
   tab("git","Git",`<div class="agent-actions"><button data-git="git_status">상태</button><button data-git="git_diff">변경</button><button data-git="git_log">기록</button><button data-git="git_init">초기화</button></div><div class="agent-git-fields"><input id="agent-git-remote" value="origin" aria-label="Git remote"><input id="agent-git-branch" value="main" aria-label="Git branch"></div><div class="agent-actions"><button data-git="git_fetch">fetch</button><button data-git="git_pull">pull</button><button data-git="git_push">push</button></div><form id="agent-git-clone"><input id="agent-git-url" placeholder="저장소 URL" aria-label="clone 저장소 주소"><button type="submit">clone</button></form><form id="agent-git-commit"><input id="agent-git-message" placeholder="커밋 메시지" required><textarea id="agent-git-paths" rows="2" placeholder="커밋할 파일 경로, 줄마다 하나" required></textarea><button type="submit">commit</button></form><pre id="agent-git-output" class="agent-log"></pre>`);
   const settingsButton=document.createElement("button");settingsButton.className="icon-button";settingsButton.id="agent-project-settings";settingsButton.title="프로젝트 설정";settingsButton.textContent="⚙";$("agent-refresh").before(settingsButton);
   const dialog=document.createElement("dialog");dialog.className="agent-project-dialog";dialog.id="agent-policy-dialog";
-  dialog.innerHTML=`<form id="agent-policy-form"><div class="dialog-heading"><h2>프로젝트 설정</h2><button id="agent-policy-close" class="icon-button" type="button">×</button></div><label><input id="agent-policy-commands" type="checkbox"> 로컬 명령 실행</label><label><input id="agent-policy-internet" type="checkbox"> 인터넷 연결</label><label><input id="agent-policy-push" type="checkbox"> Git push 허용</label><label><input id="agent-policy-memory" type="checkbox"> 프로젝트 기억 사용</label><label><input id="agent-policy-auto" type="checkbox"> 긴 작업 자동 계속</label><label><span id="agent-policy-steps-label">작업 점검 간격</span><input id="agent-policy-steps" type="number" min="1" max="100" required></label><label id="agent-policy-total-row">전체 라운드 한도 <input id="agent-policy-total" type="number" min="1" max="1000" required></label><label><input id="agent-policy-unattended" type="checkbox"> 승인 요청 즉시 거절</label>
+  dialog.innerHTML=`<form id="agent-policy-form"><div class="dialog-heading"><h2>프로젝트 설정</h2><button id="agent-policy-close" class="icon-button" type="button">×</button></div><label><input id="agent-policy-commands" type="checkbox"> 로컬 명령 실행</label><label><input id="agent-policy-internet" type="checkbox"> 인터넷 연결</label><label><input id="agent-policy-push" type="checkbox"> Git push 허용</label><label><input id="agent-policy-memory" type="checkbox"> 프로젝트 기억 사용</label><label><input id="agent-policy-auto" type="checkbox"> 긴 작업 자동 계속</label><label><span id="agent-policy-steps-label">작업 점검 간격</span><input id="agent-policy-steps" type="number" min="1" max="100" required></label><label id="agent-policy-total-row">전체 라운드 한도 <input id="agent-policy-total" type="number" min="1" max="1000" required></label><label>명령 실행 환경 <select id="agent-policy-backend"><option value="local">로컬</option><option value="container">컨테이너</option></select></label>
+    <p id="agent-policy-isolation" class="field-hint"></p>
+    <label>컨테이너 이미지 <input id="agent-policy-image" placeholder="python:3.12-bookworm"></label>
+    <label>프로젝트 훅 (JSON)<textarea id="agent-policy-hooks" rows="3"></textarea></label>
+    <label><input id="agent-policy-unattended" type="checkbox"> 승인 요청 즉시 거절</label>
     <label>완료 검사 명령 (JSON 배열)<input id="agent-policy-check" placeholder='["python","-m","unittest"]'></label>
     <label>프로젝트 권한 규칙<textarea id="agent-policy-rules" rows="3" placeholder='[{"decision":"ask","tool":"git_push"}]'></textarea></label>
     <label>전역 기본 권한 규칙<textarea id="agent-policy-global" rows="3"></textarea></label>
@@ -21,7 +25,11 @@
     $("agent-policy-steps").value=project.config.max_steps;
     $("agent-policy-auto").checked=project.config.auto_continue!==false;
     $("agent-policy-total").value=project.config.max_total_steps??200;
-    const global=await agent.api("/api/policy");
+    const [global,backend]=await Promise.all([agent.api("/api/policy"),agent.api("/api/projects/backend?project_id="+project.id)]);
+    $("agent-policy-isolation").textContent=[backend.isolation,backend.container_engine,backend.available?"":"실행기 없음"].filter(Boolean).join(" · ");
+    $("agent-policy-backend").value=project.config.backend;
+    $("agent-policy-image").value=project.config.container_image;
+    $("agent-policy-hooks").value=JSON.stringify(project.config.hooks||{},null,2);
     $("agent-policy-global").value=JSON.stringify(global.rules,null,2);
     $("agent-policy-global").dataset.original=$("agent-policy-global").value;
     $("agent-policy-unattended").checked=project.config.unattended;
@@ -43,7 +51,8 @@
     const checkCommand=JSON.parse($("agent-policy-check").value||"[]");
     const projectRules=JSON.parse($("agent-policy-rules").value||"[]");
     const result=await agent.api("/api/projects/config",{unattended:$("agent-policy-unattended").checked,
-      check_command:checkCommand,permission_rules:projectRules,project_id:workspace.projectId,commands:$("agent-policy-commands").checked,internet:$("agent-policy-internet").checked,git_push:$("agent-policy-push").checked,memory:$("agent-policy-memory").checked,max_steps:Number($("agent-policy-steps").value),auto_continue:$("agent-policy-auto").checked,max_total_steps:Number($("agent-policy-total").value)});
+      check_command:checkCommand,permission_rules:projectRules,backend:$("agent-policy-backend").value,
+      container_image:$("agent-policy-image").value.trim(),hooks:JSON.parse($("agent-policy-hooks").value||"{}"),project_id:workspace.projectId,commands:$("agent-policy-commands").checked,internet:$("agent-policy-internet").checked,git_push:$("agent-policy-push").checked,memory:$("agent-policy-memory").checked,max_steps:Number($("agent-policy-steps").value),auto_continue:$("agent-policy-auto").checked,max_total_steps:Number($("agent-policy-total").value)});
     project=result.project;
     if(global.value!==global.dataset.original)await agent.api("/api/policy",{rules:globalRules});
     dialog.close();workspace.refresh();
@@ -63,7 +72,7 @@
   $("agent-command-form").onsubmit=event=>{event.preventDefault();workspace.action(async()=>{
     if(!workspace.projectId)throw new Error("프로젝트를 먼저 연결하세요.");
     const command=$("agent-command-input").value.trim();if(!command)return;
-    const prefix=agent.runtime?.shell_prefix||["powershell.exe","-NoProfile","-NonInteractive","-Command"];
+    const prefix=project?.config.backend==="container"?["bash","-c"]:agent.runtime?.shell_prefix||["powershell.exe","-NoProfile","-NonInteractive","-Command"];
     const result=await agent.api("/api/commands/start",{project_id:workspace.projectId,argv:[...prefix,command],cwd:".",timeout_seconds:120,background:false});
     selectedCommand=result.id;draw(result);await commands();
   });};

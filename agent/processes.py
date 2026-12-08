@@ -74,7 +74,7 @@ class Processes:
                 stdout_path TEXT,stderr_path TEXT,exit_code INTEGER,started_at TEXT,ended_at TEXT,note TEXT)''')
             db.execute("UPDATE processes SET status='lost',note='서버 재시작으로 프로세스 상태가 손실됐습니다.' WHERE status='running'")
 
-    def start(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, enforce_policy=True,wait_seconds=None):
+    def start(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, enforce_policy=True,wait_seconds=None,executable_prefix=None,cleanup=None):
         project=self.files.projects.get(project_id)
         if enforce_policy and not project['config']['commands']:raise APIError('이 프로젝트의 명령 실행이 꺼져 있습니다.',403)
         if not isinstance(argv,list) or not 1<=len(argv)<=200 or any(not isinstance(a,str) or '\0' in a or len(a)>100000 for a in argv):raise APIError('실행할 명령 인자를 확인하세요.')
@@ -82,9 +82,9 @@ class Processes:
         if wait_seconds is not None and (type(wait_seconds) is not int or not 0<=wait_seconds<=60):raise APIError('명령 조회 대기는 0~60초입니다.')
         workdir=self.files.path(project_id,cwd,True)
         if not workdir.is_dir():raise APIError('작업 폴더가 없습니다.',404)
-        executable=shutil.which(argv[0])
+        executable=executable_prefix[0] if executable_prefix else shutil.which(argv[0])
         if not executable:raise APIError('실행 파일이 없습니다: '+argv[0])
-        actual=[executable,*argv[1:]]
+        actual=[*executable_prefix,*argv] if executable_prefix else [executable,*argv[1:]]
         if os.name=='nt' and executable.lower().endswith(('.cmd','.bat')):
             if any(re.search(r'[\r\n&|<>^%!"()]',a) for a in argv[1:]) or re.search(r'[%!\r\n"]',executable):raise APIError('배치 명령의 특수 문자는 shell_script 도구를 사용하세요.')
             # cmd.exe uses its own /s /c quoting. Passing a Python argv list here
@@ -106,7 +106,7 @@ class Processes:
             with self.store.connect() as db:db.execute("UPDATE processes SET status='failed',note=? WHERE id=?",('프로세스를 시작하지 못했습니다.',command_id))
             raise APIError('명령을 시작하지 못했습니다.') from None
         job=WindowsJob(process)
-        record={'process':process,'job':job,'done':threading.Event(),'bytes':0,'truncated':False,'reason':None,'threads':[]}
+        record={'process':process,'job':job,'done':threading.Event(),'bytes':0,'truncated':False,'reason':None,'threads':[],'cleanup':cleanup}
         with self.lock:self.owned[command_id]=record
         with self.store.connect() as db:db.execute("UPDATE processes SET status='running',pid=? WHERE id=?",(process.pid,command_id))
         for pipe,path in [(process.stdout,stdout_path),(process.stderr,stderr_path)]:
@@ -135,6 +135,7 @@ class Processes:
         except subprocess.TimeoutExpired:
             self.stop(command_id,'timed_out');process.wait()
         finally:
+            if record['cleanup']:record['cleanup']()
             # End detached descendants before joining their inherited output pipes.
             with self.lock:record['job'].close()
             for thread in record['threads']:thread.join(3)
