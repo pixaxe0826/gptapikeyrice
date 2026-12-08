@@ -249,7 +249,7 @@ class RunManager:
                     self.progress.report(run_id,*activity(call['name'],args))
                     try:
                         result=self.router.execute(call['name'],args,run,lambda:self.cancelled(run_id))
-                        status='failed' if isinstance(result,dict) and (result.get('status') in ('failed','timed_out','lost','cancelled') or result.get('exit_code') not in (None,0)) else 'succeeded'
+                        status='failed' if isinstance(result,dict) and (result.get('status') in ('blocked','failed','timed_out','lost','cancelled') or result.get('exit_code') not in (None,0)) else 'succeeded'
                     except Cancelled: raise
                     except (APIError, OSError, ValueError, TimeoutError) as exc:
                         result={'error':getattr(exc,'message',str(exc))[:1500]}; status='failed'
