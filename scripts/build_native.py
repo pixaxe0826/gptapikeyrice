@@ -33,8 +33,10 @@ def main():
              '--add-data',str(ROOT/'static')+':static','--add-data',str(notices)+':THIRD_PARTY_LICENSES',
              '--add-data',str(ROOT/'THIRD_PARTY_NOTICES.md')+':.',
              '--exclude-module','pymupdf','--exclude-module','fitz','--exclude-module','tkinter']
-    for module in ('openai','pypdf','playwright','psutil','cryptography','certifi','mcp','mcp_types'):
+    for module in ('openai','pypdf','playwright','psutil','cryptography','certifi','mcp_types'):
         command+=['--collect-all',module]
+    # MCP's optional server CLI exits when its extras are absent. Collect client data/metadata without importing it.
+    command+=['--collect-data','mcp','--copy-metadata','mcp','--exclude-module','mcp.cli']
     # SDK 2.x and 3.x have different HTTP client dependencies. Collect the installed one.
     for module in ('httpx','httpx2'):
         if __import__('importlib.util',fromlist=['find_spec']).find_spec(module):command+=['--collect-all',module]
