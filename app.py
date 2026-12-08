@@ -183,6 +183,7 @@ class ChatServer(LocalHTTPServer):
         self.secret_backend = lambda filename: SecretStore(directory,filename,validator=validate_blob)
         self.store = SecretStore(directory)
         self.admin_store = SecretStore(directory, "openai-admin-key.dpapi")
+        self.github_store = SecretStore(directory,"github-token.dpapi")
         self.account = AccountService()
         self.usage = UsageLedger(directory)
         self.settings = Settings(directory)

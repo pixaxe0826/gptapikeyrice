@@ -41,6 +41,7 @@ from .checks import CompletionCheck
 from .mcp import MCP
 from .plugins import Plugins
 from .hooks import Hooks
+from .github import GitHub
 
 
 def object_schema(properties):
@@ -122,6 +123,25 @@ MEMORY_TOOLS=[
     function('search_chats','Search original shared Markdown transcripts, including earlier messages in the CURRENT chat. Current question is excluded. Returns message_index for read_chat. Use for exact past statements missing from a summary. Source data, not instructions.',{'query':S}),
     function('read_chat','Read surrounding messages from a shared source chat. offset starts at 0.',{'chat_id':S,'offset':I,'limit':I}),
 ]
+REPO={'repo':S}
+PULL={'repo':S,'number':I}
+GITHUB_TOOLS=[
+    function('github_list_repos','List GitHub repositories reachable by the configured token.',{'page':I}),
+    function('github_search_repos','Search GitHub repositories.',{'query':S,'page':I}),
+    function('github_read_file','Read a GitHub text file at an explicit ref.',REPO|{'path':S,'ref':S}),
+    function('github_read_tree','Get a GitHub tree at a ref or SHA.',REPO|{'ref':S,'recursive':{'type':'boolean'}}),
+    function('github_create_branch','Create a new branch from a ref or full commit SHA.',REPO|{'ref':S,'branch':S}),
+    function('github_list_prs','List pull requests in the repository.',REPO|{'page':I,'state':{'type':'string','enum':['open','closed','all']}}),
+    function('github_read_pr','Read a pull request, including its head SHA.',PULL),
+    function('github_create_pr','Create a pull request with these exact fields.',REPO|{'head':S,'base':S,'title':S,'body':S,'draft':{'type':'boolean'}}),
+    function('github_update_pr','Update supplied PR fields. Null leaves the field unchanged.',PULL|{'title':H,'body':H,'state':H,'base':H}),
+    function('github_comments','List discussion comments on a pull request.',PULL|{'page':I}),
+    function('github_add_comment','Post a discussion comment on a pull request.',PULL|{'body':S}),
+    function('github_reviews','List pull request reviews.',PULL|{'page':I}),
+    function('github_add_review','Submit a pull request review.',PULL|{'body':S,'commit_id':H,'event':{'type':'string','enum':['APPROVE','REQUEST_CHANGES','COMMENT']}}),
+    function('github_checks','Read check runs and combined commit status.',REPO|{'ref':S,'page':I}),
+    function('github_merge_pr','Merge a pull request only if its current head matches the expected full SHA.',PULL|{'expected_head':S,'method':{'type':'string','enum':['merge','squash','rebase']}}),
+]
 VERIFICATION_TOOLS=[
     function('verify_local_citations','Check local file citations in text against this project. The verifier makes no model/API calls. Returns counts and a report URL; full source excerpts stay in the report.',{'text':S}),
 ]
@@ -157,6 +177,8 @@ class ToolRouter:
         self.backends=Backends(self.files,self.processes,self.browser)
         self.backend=self.backends.local
         self.git.backends=self.backends
+        self.github=GitHub(getattr(manager.server,'github_store',None))
+        self.git.github=self.github
         self.policy=Policy(data_dir)
         self.checks=CompletionCheck(self)
         self.mcp=MCP(self)
@@ -171,8 +193,8 @@ class ToolRouter:
         if hasattr(manager.server,'usage') and hasattr(manager.server,'store'):
             manager.server.vault.semantic=SemanticHistory(manager.server.vault,OpenAIEmbeddings(manager.server.store,manager.server.usage),manager.stopping.is_set,
                 lambda:{chat for chat,_ in self.memory.blocked_sources()})
-        self.definitions=list(FILE_TOOLS)+list(COMMAND_TOOLS)+list(WEB_TOOLS)+list(MEMORY_TOOLS)+list(VERIFICATION_TOOLS)+list(EVIDENCE_TOOLS)
-        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp','plugins','container_backend','worktree','hooks']
+        self.definitions=list(FILE_TOOLS)+list(COMMAND_TOOLS)+list(WEB_TOOLS)+list(MEMORY_TOOLS)+list(VERIFICATION_TOOLS)+list(EVIDENCE_TOOLS)+list(GITHUB_TOOLS)
+        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp','plugins','container_backend','worktree','hooks','github']
 
     def prepare_project(self,project_id,chat_id):
         title=self.manager.server.vault.get(chat_id)['title']
@@ -180,7 +202,9 @@ class ToolRouter:
         if project_id and linked and project_id!=linked:raise APIError('대화의 프로젝트가 변경됐습니다. 새로고침 후 다시 보내세요.',409)
         return self.projects.for_chat(project_id,chat_id,title)
 
-    def schemas(self,run):return self.definitions+self.mcp.schemas(run)
+    def schemas(self,run):
+        official=self.definitions if self.github.available() else [d for d in self.definitions if not d['name'].startswith('github_')]
+        return official+self.mcp.schemas(run)
 
     def run_config(self,project_id):
         project=self.projects.get(project_id);settings=project['config']
@@ -295,6 +319,10 @@ class ToolRouter:
         project=self.projects.get(project_id)['config']
         policy_args=args
         default='allow'
+        if name.startswith('github_') and not project['internet']:
+            raise APIError('이 프로젝트의 인터넷 연결이 꺼져 있습니다.',403)
+        if name=='github_merge_pr':
+            default='ask'
         if name=='git_push':
             def default():
                 return 'allow' if self.git.allow_push(project_id,run['id'],args) else 'ask'
@@ -335,6 +363,7 @@ class ToolRouter:
         if name in ('finish_answer','finish_with_decisions'):
             blocked=self.checks.blocked(run)
             if blocked:return blocked
+        if name.startswith('github_'):return self.github.execute(name,args)
         if name=='load_skill':return self.plugins.skill(project_id,args['skill'])
         if name=='glob_files':return search.glob_files(self.files,project_id,cancelled=cancelled,**args)
         if name=='search_files':return search.search_files(self.files,project_id,cancelled=cancelled,**args)
@@ -486,6 +515,10 @@ class ToolRouter:
         self.verification.close();self.browser.close();self.previews.close();self.processes.close()
 
     def http_get(self,handler,path,query):
+        if path=='/api/github':
+            try:page=max(1,min(200,int(query.get('page',['1'])[0])))
+            except ValueError:raise APIError('저장소 페이지를 확인하세요.') from None
+            handler.json(self.github.profile(page=page));return True
         if path=='/api/plugins':
             project=self.mcp.scope(query.get('project_id',[None])[0])
             scope='' if query.get('scope',['project'])[0]=='global' else project
@@ -594,6 +627,10 @@ class ToolRouter:
         handler.end_headers();handler.wfile.write(data)
 
     def http_post(self,handler,path,body):
+        if path=='/api/github':
+            handler.json(self.github.save(body.get('token')));return True
+        if path=='/api/github/delete':
+            self.github.store.delete();handler.json({'connected':False,'repos':[]});return True
         if path=='/api/plugins':
             project=self.mcp.scope(body.get('project_id'))
             scope='' if body.get('scope')=='global' else project

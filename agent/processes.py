@@ -74,7 +74,7 @@ class Processes:
                 stdout_path TEXT,stderr_path TEXT,exit_code INTEGER,started_at TEXT,ended_at TEXT,note TEXT)''')
             db.execute("UPDATE processes SET status='lost',note='서버 재시작으로 프로세스 상태가 손실됐습니다.' WHERE status='running'")
 
-    def start(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, enforce_policy=True,wait_seconds=None,executable_prefix=None,cleanup=None):
+    def start(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, enforce_policy=True,wait_seconds=None,executable_prefix=None,cleanup=None,credential_env=None):
         project=self.files.projects.get(project_id)
         if enforce_policy and not project['config']['commands']:raise APIError('이 프로젝트의 명령 실행이 꺼져 있습니다.',403)
         if not isinstance(argv,list) or not 1<=len(argv)<=200 or any(not isinstance(a,str) or '\0' in a or len(a)>100000 for a in argv):raise APIError('실행할 명령 인자를 확인하세요.')
@@ -92,7 +92,13 @@ class Processes:
             actual=subprocess.list2cmdline([os.environ.get('COMSPEC','cmd.exe')])+' /d /s /c "'+subprocess.list2cmdline(actual)+'"'
         command_id=str(uuid4());stdout_path=self.logs/(command_id+'.out.log');stderr_path=self.logs/(command_id+'.err.log')
         stdout_path.touch();stderr_path.touch()
-        kwargs={'cwd':str(workdir),'env':environment(),'stdin':subprocess.DEVNULL,'stdout':subprocess.PIPE,'stderr':subprocess.PIPE}
+        env=environment()
+        credential_env=credential_env or {}
+        if credential_env:
+            env={key:value for key,value in env.items() if not key.startswith(('GIT_TRACE','GIT_CONFIG_'))
+                 and key!='GIT_SSL_NO_VERIFY'}
+            env.update(credential_env)
+        kwargs={'cwd':str(workdir),'env':env,'stdin':subprocess.DEVNULL,'stdout':subprocess.PIPE,'stderr':subprocess.PIPE}
         if os.name=='nt':kwargs['creationflags']=subprocess.CREATE_NO_WINDOW|subprocess.CREATE_NEW_PROCESS_GROUP
         else:kwargs['start_new_session']=True
         with self.store.connect() as db:
@@ -106,7 +112,8 @@ class Processes:
             with self.store.connect() as db:db.execute("UPDATE processes SET status='failed',note=? WHERE id=?",('프로세스를 시작하지 못했습니다.',command_id))
             raise APIError('명령을 시작하지 못했습니다.') from None
         job=WindowsJob(process)
-        record={'process':process,'job':job,'done':threading.Event(),'bytes':0,'truncated':False,'reason':None,'threads':[],'cleanup':cleanup}
+        record={'process':process,'job':job,'done':threading.Event(),'bytes':0,'truncated':False,'reason':None,'threads':[],'cleanup':cleanup,
+                'log_secret':credential_env.get('GPT_LOCAL_GITHUB_CREDENTIAL','').encode()}
         with self.lock:self.owned[command_id]=record
         with self.store.connect() as db:db.execute("UPDATE processes SET status='running',pid=? WHERE id=?",(process.pid,command_id))
         for pipe,path in [(process.stdout,stdout_path),(process.stderr,stderr_path)]:
@@ -120,13 +127,28 @@ class Processes:
     def _drain(self,record,pipe,path):
         try:
             with path.open('ab') as output:
+                carry=b''
+                token=record['log_secret']
                 while True:
                     part=pipe.read1(8192)
-                    if not part:break
+                    if token:
+                        combined=carry+part
+                        split=max(0,len(combined)-len(token)+1) if part else len(combined)
+                        pieces=[]
+                        index=0
+                        while (found:=combined.find(token,index))>=0 and found<split:
+                            pieces.extend((combined[index:found],b'[REDACTED_GIT_TOKEN]'))
+                            index=found+len(token)
+                        end=max(index,split)
+                        pieces.append(combined[index:end])
+                        carry=combined[end:]
+                        safe_part=b''.join(pieces)
+                    else:safe_part=part
+                    if not part and not safe_part:break
                     with self.lock:
                         remaining=max(0,LOG_LIMIT-record['bytes'])
-                        record['bytes']+=min(remaining,len(part));record['truncated']|=len(part)>remaining
-                    if remaining:output.write(part[:remaining]);output.flush()
+                        record['bytes']+=min(remaining,len(safe_part));record['truncated']|=len(safe_part)>remaining
+                    if remaining:output.write(safe_part[:remaining]);output.flush()
         finally:pipe.close()
 
     def _monitor(self,command_id,record,timeout):
@@ -139,6 +161,7 @@ class Processes:
             # End detached descendants before joining their inherited output pipes.
             with self.lock:record['job'].close()
             for thread in record['threads']:thread.join(3)
+            record['log_secret']=b''
             reason=record['reason'];status=reason or ('completed' if process.returncode==0 else 'failed')
             note='일부 로그가 한도를 초과해 잘렸습니다.' if record['truncated'] else ''
             with self.store.connect() as db:db.execute('UPDATE processes SET status=?,exit_code=?,ended_at=?,note=? WHERE id=?',

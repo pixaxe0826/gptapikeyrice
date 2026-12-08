@@ -11,13 +11,15 @@ from provider import APIError
 class Git:
     def __init__(self,processes,files):self.processes=processes;self.files=files;self.lock=threading.RLock()
 
-    def call(self,project_id,run_id,args):
+    def call(self,project_id,run_id,args,credential_url=None):
         config=self.files.projects.get(project_id)['config']
         backend=getattr(self,'backends',None)
         if backend and backend.for_project(project_id).name=='container':
             result=backend.container.exec(project_id,run_id,['git',*args],cwd=config.get('git_directory','.'),timeout_seconds=120)
         else:
-            result=self.processes.start(project_id,run_id,['git',*args],cwd=config.get('git_directory','.'),timeout_seconds=120,enforce_policy=True)
+            github=getattr(self,'github',None)
+            credential_env=github.credential_env(credential_url) if github and credential_url else {}
+            result=self.processes.start(project_id,run_id,['git',*args],cwd=config.get('git_directory','.'),timeout_seconds=120,enforce_policy=True,credential_env=credential_env)
         while not result['finished']:result=self.processes.poll(result['id'],2)
         return result
 
@@ -45,6 +47,14 @@ class Git:
             return True
         return bool(config['git_push'] and config.get('git_push_scope')==scope)
 
+    def credential_url(self,project_id,run_id,remote,push=False):
+        if not getattr(self,'github',None) or not self.github.available():
+            return None
+        argv=['remote','get-url']
+        if push:argv.append('--push')
+        result=self.call(project_id,run_id,[*argv,remote])
+        return result['stdout'].strip() if result['exit_code']==0 else None
+
     def status(self,project_id,run_id):
         status=self.call(project_id,run_id,['status','--short','--branch'])
         head=self.call(project_id,run_id,['rev-parse','HEAD'])
@@ -71,7 +81,7 @@ class Git:
                 if self.files.projects.get(project_id)['config']['backend']=='container':
                     destination='/workspace/'+target.relative_to(project_root).as_posix()
                 else:destination=str(target)
-                result=self.call(project_id,run_id,['clone','--',url,destination])
+                result=self.call(project_id,run_id,['clone','--',url,destination],credential_url=url)
                 if result['exit_code']==0:
                     project=self.files.projects.get(project_id)
                     project['config']['git_directory']=target.relative_to(Path(project['root'])).as_posix()
@@ -84,7 +94,8 @@ class Git:
                 if name=='git_pull':
                     dirty=self.call(project_id,run_id,['status','--porcelain'])
                     if dirty['stdout'].strip():raise APIError('미커밋 변경을 보존하기 위해 pull을 중단했습니다. 먼저 변경을 확인하세요.',409)
-                return self.call(project_id,run_id,['fetch',remote,branch] if name=='git_fetch' else ['pull','--ff-only',remote,branch])
+                url=self.credential_url(project_id,run_id,remote)
+                return self.call(project_id,run_id,['fetch',remote,branch] if name=='git_fetch' else ['pull','--ff-only',remote,branch],credential_url=url)
             if name=='git_commit':
                 message=args['message']
                 if not isinstance(message,str) or not message.strip() or len(message)>4000:raise APIError('커밋 메시지를 확인하세요.')
@@ -109,7 +120,8 @@ class Git:
                 self.require_network(project_id);remote=self.ref(args['remote']);branch=self.ref(args['branch'])
                 head=self.call(project_id,run_id,['rev-parse','HEAD'])['stdout'].strip()
                 if head!=args['expected_head']:raise APIError('승인 기준 HEAD가 변경됐습니다. Git 상태를 다시 확인하세요.',409)
-                return self.call(project_id,run_id,['push','--porcelain',remote,'HEAD:refs/heads/'+branch])
+                url=self.credential_url(project_id,run_id,remote,push=True)
+                return self.call(project_id,run_id,['push','--porcelain',remote,'HEAD:refs/heads/'+branch],credential_url=url)
             if name=='git_worktree':
                 if self.files.projects.get(project_id)['config']['backend']=='container':
                     raise APIError('연결된 Git worktree는 호스트 Git 저장소를 참조합니다. 로컬 실행 프로젝트에서 worktree를 만드세요.',409)
