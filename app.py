@@ -599,6 +599,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    if sys.argv[1:2] == ['run']:
+        from agent.headless import main as run_headless
+        return run_headless(sys.argv[2:], create_server)
     parser = argparse.ArgumentParser(description="Local GPT Local")
     parser.add_argument("--port", type=int, default=None,
                         help="Optional fixed port; default: a free port in 3000-5000")

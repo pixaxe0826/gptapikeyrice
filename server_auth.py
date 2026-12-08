@@ -46,7 +46,9 @@ class ServerAuth:
             if len(self.sessions)>128:self.sessions.pop(next(iter(self.sessions)))
             return token
     def authorized(self,cookie):
-        if not self.required:return True
+        return not self.required or self.authenticated(cookie)
+
+    def authenticated(self,cookie):
         try:
             parsed=SimpleCookie();parsed.load(cookie or '');token=parsed['gpt_local_session'].value
         except (CookieError,KeyError):return False

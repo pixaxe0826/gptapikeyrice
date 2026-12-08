@@ -36,6 +36,8 @@ from .evidence import Evidence
 from .semantic import SemanticHistory,OpenAIEmbeddings
 from .decisions import Decisions,POLICY as DECISION_POLICY
 from . import repository_rules, search
+from .policy import Policy, PermissionDenied, looks_like_push
+from .checks import CompletionCheck
 
 
 def object_schema(properties):
@@ -79,6 +81,7 @@ EVIDENCE_TOOLS.append(function('finish_with_decisions','Finish a grounded answer
     {'sections':EVIDENCE_TOOLS[-1]['parameters']['properties']['sections'],
      'changes':{'type':'array','minItems':1,'maxItems':16,'items':object_schema({'topic':S,'previous':DECISION_REF,'latest':DECISION_REF,'change':S,'status':{'type':'string','enum':['updated','unresolved']}})}}))
 COMMAND_TOOLS=[
+    function('run_project_check','Run the configured completion check in the project root. Use after changes and before finishing.',{}),
     function('runtime_info','Get operating system, available executables, project path and execution permissions.',{}),
     function('run_command','Run an argv array in a project directory. Foreground waits up to 60 seconds, returning sooner when done. background=true returns immediately for dev servers. Keep returned command_id for polling.',
         {'argv':{'type':'array','items':S},'cwd':S,'timeout_seconds':I,'background':{'type':'boolean'}}),
@@ -148,6 +151,8 @@ class ToolRouter:
         self.previews=Previews(self.files,self.processes)
         self.browser=Browser(self.store,self.previews,self.projects)
         self.backend=LocalBackend(self.files,self.processes,self.browser)
+        self.policy=Policy(data_dir)
+        self.checks=CompletionCheck(self)
         self.memory=MemoryService(self.store,manager.server.vault,self.projects)
         self.catalog=ChatCatalog(self.store)
         self.verification=Verification(self)
@@ -170,7 +175,7 @@ class ToolRouter:
 
     def run_config(self,project_id):
         project=self.projects.get(project_id);settings=project['config']
-        return dict({key:settings[key] for key in ('max_steps','auto_continue','max_total_steps','context_chars')},
+        return dict({key:settings[key] for key in ('max_steps','auto_continue','max_total_steps','context_chars','unattended')},
                     evidence_required=True,project_instructions=project['instructions'],project_description=project['description'])
 
     def context(self,run):
@@ -272,6 +277,25 @@ class ToolRouter:
         if not definition:raise APIError('등록되지 않은 도구입니다: '+name)
         validate(definition['parameters'],args)
         project_id=run['project_id']
+        project=self.projects.get(project_id)['config']
+        policy_args=args
+        default='allow'
+        if name=='git_push':
+            def default():
+                return 'allow' if self.git.allow_push(project_id,run['id'],args) else 'ask'
+        if name in ('run_command','shell_script') and looks_like_push(name,args) and not project['git_push']:
+            default='ask'
+        if name=='run_project_check':
+            policy_args={'argv':self.checks.command(run),'cwd':'.'}
+            if looks_like_push('run_command',policy_args) and not project['git_push']:
+                default='ask'
+        self.authorize(name,policy_args,run,cancelled,default)
+        if name=='run_project_check':
+            self.authorize('run_command',policy_args,run,cancelled)
+            return self.checks.execute(run,cancelled)
+        if name in ('finish_answer','finish_with_decisions'):
+            blocked=self.checks.blocked(run)
+            if blocked:return blocked
         if name=='glob_files':return search.glob_files(self.files,project_id,cancelled=cancelled,**args)
         if name=='search_files':return search.search_files(self.files,project_id,cancelled=cancelled,**args)
         if name=='repository_rules':
@@ -338,9 +362,6 @@ class ToolRouter:
         if name.startswith('browser_'):return self.browser.call(name,args,project_id,run['chat_id'])
         if name=='runtime_info':return {'platform':sys.platform,'python':coding_python(),'backend':self.backend.name,'isolation':self.backend.isolation,'executables':{key:shutil.which(key) for key in ('python','node','npm','git','powershell','bash','ssh')},'project':self.projects.get(project_id)}
         if name in ('run_command','shell_script'):
-            command=' '.join(args.get('argv',[])) if name=='run_command' else args['script']
-            if re.search(r'\bgit\s+(?:-[^\s]+\s+)*push\b',command,re.I) and not self.projects.get(project_id)['config']['git_push']:
-                self.approve(name,args,run,cancelled)
             if name=='run_command':return self.backend.exec(project_id,run['id'],**args)
             script_dir=self.store.directory/'scripts';script_dir.mkdir(exist_ok=True)
             language=args['language']
@@ -353,7 +374,6 @@ class ToolRouter:
             if command['project_id']!=project_id:raise APIError('다른 프로젝트의 명령입니다.',403)
             return self.processes.poll(**args) if name=='poll_command' else self.processes.stop(args['command_id'])
         if name.startswith('git_'):
-            if name=='git_push' and not self.git.allow_push(project_id,run['id'],args):self.approve(name,args,run,cancelled)
             return self.git.execute(name,args,run)
         if name=='list_files':return self.files.listing(project_id,**args)
         if name=='read_file':
@@ -382,8 +402,21 @@ class ToolRouter:
         if name in self.handlers:return self.handlers[name](args,run,cancelled)
         raise APIError('도구를 실행할 수 없습니다.')
 
+    def authorize(self,name,args,run,cancelled,fallback='allow'):
+        config=self.projects.get(run['project_id'])['config']
+        decision=self.policy.decision(name,args,config,fallback)
+        unattended=run.get('config',{}).get('unattended',config['unattended'])
+        if decision=='deny' or (decision=='ask' and unattended):
+            reason='unattended' if decision=='ask' else 'rule'
+            self.store.event(run['id'],'approval.denied',{'tool':name,'reason':reason})
+            raise PermissionDenied('도구 권한이 거절되었습니다: '+name+' ('+reason+')')
+        if decision=='ask':
+            self.approve(name,args,run,cancelled)
+
     def approve(self,name,args,run,cancelled):
-        value=encode(args);fingerprint=hashlib.sha256(value.encode('utf-8')).hexdigest()
+        from .evidence import clean
+        safe_args=clean(args)
+        value=encode(safe_args);fingerprint=hashlib.sha256(encode(args).encode('utf-8')).hexdigest()
         with self.store.connect() as db:
             row=db.execute('SELECT * FROM approvals WHERE run_id=? AND tool=? AND args_hash=? ORDER BY created_at DESC LIMIT 1',(run['id'],name,fingerprint)).fetchone()
             if not row:
@@ -391,13 +424,13 @@ class ToolRouter:
                 db.execute('INSERT INTO approvals VALUES(?,?,?,?,?,?,?)',(approval_id,run['id'],name,value,fingerprint,'pending',now()))
             else:approval_id=row['id']
         self.store.transition(run['id'],'waiting_approval',name+' 실행 승인 대기')
-        self.store.event(run['id'],'approval.requested',{'id':approval_id,'tool':name,'arguments':args})
+        self.store.event(run['id'],'approval.requested',{'id':approval_id,'tool':name,'arguments':safe_args})
         deadline=time.monotonic()+3600
         while time.monotonic()<deadline:
             if cancelled():raise Cancelled()
             with self.store.connect() as db:status=db.execute('SELECT status FROM approvals WHERE id=?',(approval_id,)).fetchone()[0]
             if status=='approved':self.store.transition(run['id'],'running');return
-            if status=='denied':self.store.transition(run['id'],'running');raise APIError('사용자가 이 작업을 거절했습니다.',403)
+            if status=='denied':self.store.transition(run['id'],'running');raise PermissionDenied('사용자가 이 작업을 거절했습니다.')
             time.sleep(.2)
         self.store.transition(run['id'],'running');raise APIError('승인 대기 시간이 끝났습니다.')
 
@@ -407,6 +440,8 @@ class ToolRouter:
         self.verification.close();self.browser.close();self.previews.close();self.processes.close()
 
     def http_get(self,handler,path,query):
+        if path=='/api/policy':
+            handler.json({'rules':self.policy.global_rules()});return True
         if path=='/api/history/search-status':
             handler.json(self.manager.server.vault.semantic.status());return True
         if path=='/api/chats/archived':
@@ -503,6 +538,8 @@ class ToolRouter:
         handler.end_headers();handler.wfile.write(data)
 
     def http_post(self,handler,path,body):
+        if path=='/api/policy':
+            handler.json({'rules':self.policy.save(body.get('rules'))});return True
         if path=='/api/chats/preferences':
             chat_id=body.get('chat_id');changes=body.get('changes')
             with self.manager.server.state_lock:

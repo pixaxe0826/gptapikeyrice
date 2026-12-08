@@ -1,0 +1,113 @@
+"""Command-line access to the durable run manager and authenticated server."""
+import argparse
+import getpass
+from http.cookies import SimpleCookie
+import json
+from pathlib import Path
+import sys
+import time
+from urllib import error, request
+from urllib.parse import urlsplit
+
+from provider import APIError
+from runtime_paths import default_data_dir, tls_context
+from .store import TERMINAL
+
+
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def remote(origin, body):
+    url = urlsplit(origin)
+    if (url.scheme != 'https' and not (url.scheme == 'http' and url.hostname == '127.0.0.1')
+            or not url.hostname or url.username or url.password or url.query or url.fragment
+            or url.path not in ('', '/')):
+        raise APIError('Use an HTTPS server origin or an HTTP origin on 127.0.0.1.')
+    origin = origin.rstrip('/')
+    opener = request.build_opener(request.ProxyHandler({}), NoRedirect(),
+                                  request.HTTPSHandler(context=tls_context()))
+    headers = {'Origin': origin, 'X-GPT-Request': '1', 'Content-Type': 'application/json'}
+
+    def call(path, value=None):
+        message = request.Request(origin + path, headers=headers,
+                                  data=json.dumps(value).encode() if value is not None else None)
+        try:
+            with opener.open(message, timeout=20) as response:
+                return json.load(response), response.headers
+        except error.HTTPError as exc:
+            status = exc.code
+            exc.close()
+            raise APIError(f'GPT Local HTTP request failed ({status}).', status) from None
+
+    _, auth = call('/api/auth/login', {'password': getpass.getpass('GPT Local password: ')})
+    cookie = SimpleCookie(auth.get('Set-Cookie', ''))
+    if 'gpt_local_session' not in cookie:
+        raise APIError('The server did not issue a session cookie.')
+    headers['Cookie'] = 'gpt_local_session=' + cookie['gpt_local_session'].value
+    run, _ = call('/api/runs/headless', body)
+    run_id = run['run']['id']
+    return wait(run_id, lambda: call('/api/runs/' + run_id)[0]['run'],
+                lambda: call('/api/runs/' + run_id + '/result')[0])
+
+
+def wait(run_id, status, result):
+    try:
+        while status()['status'] not in TERMINAL:
+            time.sleep(.25)
+        return result()
+    except KeyboardInterrupt:
+        print('Run ID ' + run_id, file=sys.stderr)
+        raise
+
+
+def main(argv, create_server):
+    parser = argparse.ArgumentParser(prog='GPT Local run')
+    parser.add_argument('--project', required=True)
+    parser.add_argument('--prompt', required=True)
+    parser.add_argument('--json', action='store_true')
+    parser.add_argument('--model')
+    parser.add_argument('--server', help='Origin of a running password-protected GPT Local server')
+    parser.add_argument('--data-dir', type=Path, default=default_data_dir())
+    parser.add_argument('--interactive-approvals', action='store_true', help='Approve tools in the running server UI')
+    args = parser.parse_args(argv)
+    if args.interactive_approvals and not args.server:
+        parser.error('--interactive-approvals requires --server')
+    body = {'project': args.project, 'prompt': args.prompt, 'unattended': not args.interactive_approvals}
+    if args.model:
+        body['model'] = args.model
+    try:
+        if args.server:
+            result = remote(args.server, body)
+        else:
+            server = create_server(None, args.data_dir.expanduser().resolve())
+            try:
+                run = server.agent.create_headless(body)
+                run_id = run['id']
+                try:
+                    result = wait(run_id, lambda: server.agent.store.get(run_id), lambda: server.agent.result(run_id))
+                except KeyboardInterrupt:
+                    server.agent.cancel(run_id)
+                    raise
+            finally:
+                server.server_close()
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        if not isinstance(exc, (APIError, OSError)) and not hasattr(exc, 'message'):
+            raise
+        message = getattr(exc, 'message', str(exc))
+        if args.json:
+            print(json.dumps({'error': message, 'exit_status': 1}, ensure_ascii=False))
+        else:
+            print(message, file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        if result['answer']:
+            print(result['answer'])
+        if result['run']['note']:
+            print(result['run']['note'], file=sys.stderr)
+    return result['exit_status']
