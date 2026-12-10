@@ -261,7 +261,9 @@ class ToolRouter:
                 unavailable.add('github')
         if not config['memory'] or not run['config'].get('use_knowledge', True):
             unavailable.add('recall')
-        if not any(self.mcp.allowed(row[0], config) for row in self.mcp.effective(project['id']).values()):
+        if not any(self.mcp.allowed(server, config)
+                   and (run['config'].get('mode') != 'plan' or self.mcp.trusted_for_plan(server))
+                   for server, _ in self.mcp.effective(project['id']).values()):
             unavailable.add('mcp')
         if not self.plugins.catalog(project['id']):
             unavailable.add('skills')

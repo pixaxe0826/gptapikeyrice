@@ -30,6 +30,8 @@
         </div>
         <label>도구 권한 <select id="mcp-permission"><option value="ask">승인 요청</option><option value="auto">허용</option><option value="deny">거절</option></select></label>
         <label><input id="mcp-enabled" type="checkbox" checked>서버 활성화</label>
+        <label><input id="mcp-trusted" type="checkbox" aria-describedby="mcp-trust-help">신뢰한 서버</label>
+        <p class="field-hint" id="mcp-trust-help">계획 모드에서는 신뢰한 서버가 읽기 전용으로 표시한 도구만 사용할 수 있습니다.</p>
       </div>
       <label><input id="mcp-json" type="checkbox">JSON 편집</label>
       <textarea id="mcp-config" aria-label="MCP 설정 JSON" rows="6" spellcheck="false" hidden></textarea>
@@ -113,7 +115,7 @@
     $("mcp-env").append(row);
   }
   function fill(config = {}) {
-    const {command, args, cwd, url, permission, enabled, env_names, env, bearer_token, ...rest} = config;
+    const {command, args, cwd, url, permission, enabled, trusted, env_names, env, bearer_token, ...rest} = config;
     advanced = rest;
     $("mcp-transport").value = url ? "http" : "stdio";
     $("mcp-command").value = command || "";
@@ -123,6 +125,7 @@
     $("mcp-token").value = bearer_token || "";
     $("mcp-permission").value = permission || "ask";
     $("mcp-enabled").checked = enabled !== false;
+    $("mcp-trusted").checked = trusted === true;
     $("mcp-clear-env").checked = false; $("mcp-clear-token").checked = false;
     $("mcp-env").replaceChildren();
     for (const [name, value] of Object.entries(env || {})) addEnv(name, value);
@@ -132,7 +135,7 @@
     transportChanged();
   }
   function formConfig() {
-    const config = {...advanced, enabled:$("mcp-enabled").checked, permission:$("mcp-permission").value};
+    const config = {...advanced, enabled:$("mcp-enabled").checked, trusted:$("mcp-trusted").checked, permission:$("mcp-permission").value};
     if ($("mcp-transport").value === "http") {
       config.url = $("mcp-url").value.trim();
       if ($("mcp-token").value || $("mcp-clear-token").checked) config.bearer_token = $("mcp-token").value;
