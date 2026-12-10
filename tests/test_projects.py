@@ -67,4 +67,21 @@ class ProjectTests(unittest.TestCase):
         with self.assertRaises(APIError):self.projects.create('unsafe',str(self.base/'app'))
         with self.assertRaises(APIError):self.projects.create('secret',instructions='api_key=sk-proj-'+('a'*40))
 
+    def test_global_execution_defaults_preserve_project_overrides(self):
+        inherited = self.projects.create('Defaults')
+        explicit = self.projects.create('Overrides')
+        self.projects.configure(explicit['id'], {'check_command': ['python', 'override.py'], 'commands': True})
+        rule = {'tool': 'git_push', 'decision': 'deny'}
+        self.projects.policy.configure({
+            'rules': [rule], 'execution': {'check_command': ['python', 'check.py'], 'commands': False},
+        })
+        restarted = Workspaces(self.store, self.base / 'data', self.base / 'app')
+        self.assertFalse(restarted.get(inherited['id'])['config']['commands'])
+        self.assertEqual(restarted.get(inherited['id'])['config']['check_command'], ['python', 'check.py'])
+        self.assertTrue(restarted.get(explicit['id'])['config']['commands'])
+        self.assertEqual(restarted.get(explicit['id'])['config']['check_command'], ['python', 'override.py'])
+        with self.assertRaises(APIError):
+            restarted.policy.configure({'rules': [], 'execution': {'commands': 'yes'}})
+        self.assertEqual(restarted.policy.global_rules(), [rule])
+
 if __name__=='__main__':unittest.main()

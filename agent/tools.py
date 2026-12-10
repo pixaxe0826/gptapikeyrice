@@ -36,7 +36,7 @@ from .evidence import Evidence
 from .semantic import SemanticHistory,OpenAIEmbeddings
 from .decisions import Decisions,POLICY as DECISION_POLICY
 from . import repository_rules, search
-from .policy import Policy, PermissionDenied, looks_like_push
+from .policy import PermissionDenied, looks_like_push
 from .checks import CompletionCheck
 from .checkpoints import Checkpoints
 from .workspace_receipts import WorkspaceReceipts
@@ -196,7 +196,7 @@ class ToolRouter:
         self.git.backends=self.backends
         self.github=GitHub(getattr(manager.server,'github_store',None))
         self.git.github=self.github
-        self.policy=Policy(data_dir)
+        self.policy=self.projects.policy
         self.checks=CompletionCheck(self)
         self.checkpoints=Checkpoints(self)
         self.workspace_receipts=WorkspaceReceipts(self)
@@ -606,6 +606,10 @@ class ToolRouter:
         self.organizer.close()
         self.verification.close();self.browser.close();self.previews.close();self.processes.close()
 
+    def policy_status(self):
+        from .workspaces import EXECUTION_DEFAULTS
+        return {'rules': self.policy.global_rules(), 'execution': EXECUTION_DEFAULTS | self.policy.execution()}
+
     def http_get(self,handler,path,query):
         if path=='/api/github':
             try:page=max(1,min(200,int(query.get('page',['1'])[0])))
@@ -622,7 +626,7 @@ class ToolRouter:
         if path=='/api/projects/backend':
             handler.json(self.backends.status(query.get('project_id',[''])[0]));return True
         if path=='/api/policy':
-            handler.json({'rules':self.policy.global_rules()});return True
+            handler.json(self.policy_status());return True
         if path=='/api/history/search-status':
             handler.json(self.manager.server.vault.semantic.status());return True
         if path=='/api/chats/archived':
@@ -748,7 +752,8 @@ class ToolRouter:
             else:raise APIError('MCP 작업을 확인하세요.')
             handler.json({'servers':self.mcp.listing(project,scope)});return True
         if path=='/api/policy':
-            handler.json({'rules':self.policy.save(body.get('rules'))});return True
+            self.policy.configure(body)
+            handler.json(self.policy_status());return True
         if path=='/api/chats/preferences':
             chat_id=body.get('chat_id');changes=body.get('changes')
             with self.manager.server.state_lock:

@@ -2,7 +2,8 @@
 (async()=>{
   try {
     const response=await fetch('/api/runtime');if(!response.ok)return;
-    const runtime=await response.json(),form=document.getElementById('key-form');
+    const runtime=await response.json(),form=document.getElementById('account-actions');
+    document.getElementById('account-status').textContent = runtime.login_required ? '비밀번호로 로그인' : '로컬 접속';
     if(runtime.login_required){
       const change=document.createElement('button');change.id='change-password';change.type='button';change.textContent='비밀번호 변경';
       const dialog=document.getElementById('password-dialog'),passwordForm=document.getElementById('password-change-form'),error=document.getElementById('password-error');
@@ -10,7 +11,10 @@
       const minimum=runtime.min_password_length;
       next.minLength=minimum;repeat.minLength=minimum;
       document.getElementById('new-password-label').textContent=`새 비밀번호 · ${minimum}자 이상`;
-      change.onclick=()=>{passwordForm.reset();error.hidden=true;dialog.showModal();};form.append(change);
+      change.onclick=async()=>{
+        if (!await window.GPTSettings.discard(document.getElementById('settings-dialog'))) return;
+        passwordForm.reset();error.hidden=true;dialog.showModal();
+      };form.append(change);
       document.getElementById('close-password').onclick=()=>dialog.close();
       dialog.addEventListener('close',()=>passwordForm.reset());
       passwordForm.onsubmit=async event=>{
@@ -26,15 +30,21 @@
         }catch(exc){current.value='';error.textContent=exc.message;error.hidden=false;}
         finally{submit.disabled=false;}
       };
-      const button=document.createElement('button');button.type='button';button.textContent='로그아웃';
-      button.onclick=async()=>{await fetch('/api/auth/logout',{method:'POST',headers:{'X-GPT-Request':'1','Content-Type':'application/json'},body:'{}'});location.replace('/login');};form.append(button);
+      const button=document.createElement('button');button.id='logout';button.type='button';button.textContent='로그아웃';
+      button.onclick=async()=>{
+        if (!await window.GPTSettings.discard(document.getElementById('settings-dialog'))) return;
+        try { await window.GPTAgent.api('/api/auth/logout', {}); location.replace('/login'); }
+        catch (error) { document.getElementById('account-error').textContent=error.message; }
+      };form.append(button);
     }
     if(runtime.desktop_launcher&&!runtime.login_required){
-      const button=document.createElement('button');button.type='button';button.textContent='앱 종료';
+      const button=document.createElement('button');button.type='button';button.textContent='앱 종료';button.dataset.variant='danger';
       button.onclick=async()=>{
+        if (!await window.GPTSettings.discard(document.getElementById('settings-dialog'))) return;
         const response=await fetch('/api/runtime/shutdown',{method:'POST',headers:{'X-GPT-Request':'1','Content-Type':'application/json'},body:'{"cancel":false}'});
-        if(!response.ok){const result=await response.json();alert(result.error);return;}
-        document.getElementById('settings-dialog').close();document.getElementById('connection').textContent='종료됨';
+        if(!response.ok){const result=await response.json();document.getElementById('account-error').textContent=result.error;return;}
+        document.getElementById('settings-dialog').close();
+        document.getElementById('connection').textContent='종료됨';
       };form.append(button);
     }
   }catch{}
