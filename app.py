@@ -36,6 +36,7 @@ ROOT = resource_root()
 MAX_BODY = 12_000_000
 MAX_TEXT = 1_000_000
 APP_ID = "openai-local-chat-v1"
+SHELL_PAGES = {"/": "index.html", "/login": "login.html"}
 
 
 class DataBlob(ctypes.Structure):
@@ -258,13 +259,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def guard(self, *, mutation=False):
         if self.headers.get("Host") not in self.server.allowed_hosts:
             raise AppError("허용되지 않은 접속 주소입니다. 127.0.0.1 주소를 사용하세요.", 403)
         if self.headers.get("Sec-Fetch-Site") == "cross-site":
-            raise AppError("외부 사이트의 요청은 허용되지 않습니다.", 403)
+            shell_navigation = (
+                not mutation
+                and self.command in ("GET", "HEAD")
+                and urlsplit(self.path).path in SHELL_PAGES
+                and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                and self.headers.get("Sec-Fetch-Dest") == "document"
+            )
+            if not shell_navigation:
+                raise AppError("외부 사이트의 요청은 허용되지 않습니다.", 403)
         if mutation and (self.headers.get("Origin") not in self.server.allowed_origins or
                          self.headers.get("X-GPT-Request") != "1"):
             raise AppError("페이지를 새로고침한 뒤 다시 시도하세요.", 403)
@@ -305,17 +315,38 @@ class Handler(BaseHTTPRequestHandler):
         if errors:result['provider_errors']=errors
         return result
 
+    def send_file(self, file: Path):
+        if not file.is_file():
+            raise AppError("파일을 찾을 수 없습니다.", 404)
+        data = file.read_bytes()
+        mime = {".js": "text/javascript", ".css": "text/css",
+                ".html": "text/html", ".svg": "image/svg+xml"}.get(file.suffix)
+        self.send_response(200)
+        self.send_header("Content-Type", (mime or mimetypes.guess_type(file.name)[0] or
+                                         "application/octet-stream") + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
     def do_GET(self):
         try:
             self.guard()
             path = urlsplit(self.path).path
+            if path in SHELL_PAGES:
+                if path == "/" and not self.server.auth.authorized(self.headers.get("Cookie")):
+                    self.send_response(303)
+                    self.send_header("Location", "/login")
+                    self.end_headers()
+                else:
+                    self.send_file(ROOT / "static" / SHELL_PAGES[path])
+                return
+            if self.command == "HEAD":
+                self.send_error(501, "Unsupported method ('HEAD')")
+                return
             if path=='/health':
                 self.json({'app':APP_ID,'instance_id':self.server.instance_id,'ready':True});return
-            if path=='/login':
-                data=(ROOT/'static/login.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data);return
             if not path.startswith('/static/') and not self.server.auth.authorized(self.headers.get('Cookie')):
-                if path=='/':
-                    self.send_response(303);self.send_header('Location','/login');self.end_headers();return
                 raise AppError('로그인이 필요합니다.',401)
             if agent_api.get(self, path, parse_qs(urlsplit(self.path).query)):
                 return
@@ -392,25 +423,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.json({"app": APP_ID, **settings,
                            "configured": configured, "anthropic_configured":self.server.claude.available(), "vault_error": vault_error})
                 return
-            if path == "/":
-                file = ROOT / "static" / "index.html"
-            elif path.startswith("/static/"):
-                file = (ROOT / path.lstrip("/")).resolve()
-                if not file.is_relative_to((ROOT / "static").resolve()):
-                    raise AppError("파일을 찾을 수 없습니다.", 404)
-            else:
+            if not path.startswith("/static/"):
                 raise AppError("파일을 찾을 수 없습니다.", 404)
-            if not file.is_file():
+            file = (ROOT / path.lstrip("/")).resolve()
+            if not file.is_relative_to((ROOT / "static").resolve()):
                 raise AppError("파일을 찾을 수 없습니다.", 404)
-            data = file.read_bytes()
-            mime = {".js": "text/javascript", ".css": "text/css",
-                    ".html": "text/html", ".svg": "image/svg+xml"}.get(file.suffix)
-            self.send_response(200)
-            self.send_header("Content-Type", (mime or mimetypes.guess_type(file.name)[0] or
-                                             "application/octet-stream") + "; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            self.send_file(file)
         except (AppError, VaultError) as exc:
             self.json({"error": exc.message}, exc.status)
         except (BrokenPipeError, ConnectionResetError):
@@ -419,6 +437,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": "모델 설정 파일을 읽지 못했습니다. data/settings.json을 확인하세요."}, 422)
         except OSError:
             self.json({"error": "로컬 대화 파일을 읽거나 저장하지 못했습니다. 폴더 접근 권한을 확인하세요."}, 500)
+
+    do_HEAD = do_GET
 
     def do_POST(self):
         try:
