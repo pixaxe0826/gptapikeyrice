@@ -38,6 +38,7 @@ from .decisions import Decisions,POLICY as DECISION_POLICY
 from . import repository_rules, search
 from .policy import Policy, PermissionDenied, looks_like_push
 from .checks import CompletionCheck
+from .checkpoints import Checkpoints
 from .workspace_receipts import WorkspaceReceipts
 from .mcp import MCP
 from .plugins import Plugins
@@ -197,6 +198,7 @@ class ToolRouter:
         self.git.github=self.github
         self.policy=Policy(data_dir)
         self.checks=CompletionCheck(self)
+        self.checkpoints=Checkpoints(self)
         self.workspace_receipts=WorkspaceReceipts(self)
         self.mcp=MCP(self)
         self.plugins=Plugins(self,data_dir)

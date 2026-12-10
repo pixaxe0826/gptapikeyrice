@@ -181,8 +181,10 @@ class RunManager:
         run=self.store.get(run_id)
         public=self.store.public(run_id)
         changed_files,worktree=self.router.workspace_receipts.result(run)
+        checkpoints = self.router.checkpoints.listing(run['chat_id'])
         return {'run':public,'answer':public['content'],'worktree':worktree,
                 'evidence':self.router.evidence.listing(run,limit=100),
+                'checkpoint': next((item for item in checkpoints if item['run_id'] == run_id), None),
                 'changed_files':changed_files,
                 'exit_status':(0 if run['status']=='completed' else 1) if run['status'] in TERMINAL else None}
 

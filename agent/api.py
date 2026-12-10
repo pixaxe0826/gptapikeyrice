@@ -12,6 +12,9 @@ from .store import TERMINAL
 
 def get(handler, path, query):
     manager=handler.server.agent
+    if path == '/api/checkpoints':
+        handler.json({'checkpoints': manager.router.checkpoints.listing(query.get('chat_id', [''])[0])})
+        return True
     if path=='/api/runtime':
         handler.json({'app':'openai-local-chat-v1','agent_version':1,'active_runs':len(manager.store.active()),
                       'platform':sys.platform,'shell_prefix':shell_prefix(),'python':coding_python(),
@@ -37,6 +40,9 @@ def get(handler, path, query):
         parts=path.split('/')
         run_id=parts[3]
         manager.store.get(run_id)
+        if len(parts) == 5 and parts[4] == 'checkpoint':
+            handler.json(manager.router.checkpoints.preview(run_id))
+            return True
         if len(parts)==5 and parts[4]=='result':
             if not handler.server.auth.authenticated(handler.headers.get('Cookie')):
                 raise APIError('로그인이 필요합니다.',401)
@@ -74,6 +80,10 @@ def get(handler, path, query):
 
 def post(handler, path, body):
     manager=handler.server.agent
+    parts = path.split('/')
+    if len(parts) == 5 and parts[1:3] == ['api', 'runs'] and parts[4] == 'checkpoint':
+        handler.json(manager.router.checkpoints.restore(parts[3], body.get('preview_token')))
+        return True
     if path=='/api/runtime/shutdown':
         checking=manager.router.verification.active() if hasattr(manager.router,'verification') else 0
         checking+=manager.router.organizer.active() if hasattr(manager.router,'organizer') else 0

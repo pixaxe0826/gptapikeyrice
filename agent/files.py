@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import threading
 from uuid import uuid4
@@ -18,6 +19,31 @@ SKIP={'.git','node_modules','.runtime','__pycache__','.venv','venv'}
 
 def digest(data): return hashlib.sha256(data).hexdigest()
 
+def version(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise APIError('일반 파일만 변경할 수 있습니다.', 409)
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode]
+
+
+def stage_file(target, data, mode=None):
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+            temp = Path(stream.name)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if mode is not None:
+            temp.chmod(stat.S_IMODE(mode))
+        return temp
+    except BaseException:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+        raise
 
 SECRET_SUFFIXES=('.dpapi','.pem','.key','.p12','.pfx')
 SECRET_FILENAMES=('.env','id_rsa','id_ed25519','credentials.json','auth.json',
@@ -60,6 +86,8 @@ class Files:
             db.execute('''CREATE TABLE IF NOT EXISTS file_changes(
                 id TEXT PRIMARY KEY,run_id TEXT,project_id TEXT,path TEXT,
                 before_hash TEXT,after_hash TEXT,before_text TEXT,after_text TEXT,created_at TEXT)''')
+            db.execute('''CREATE TABLE IF NOT EXISTS checkpoint_changes(
+                change_id TEXT PRIMARY KEY, before_version TEXT, after_version TEXT NOT NULL, before_bytes BLOB)''')
 
     def path(self, project_id, value, directory=False):
         if not isinstance(value,str) or not value or len(value)>4096 or '\0' in value:
@@ -140,6 +168,7 @@ class Files:
         if expected_hash is not None and (not isinstance(expected_hash,str) or not re.fullmatch('[a-f0-9]{64}',expected_hash)):
             raise APIError('기준 파일 해시를 확인하세요.')
         with self.file_lock(target):
+            before_version = version(target)
             if target.is_file() and target.stat().st_size>MAX_FILE:raise APIError('파일 쓰기 한도는 4 MB입니다.',413)
             before=target.read_bytes() if target.exists() and target.is_file() else None
             if target.exists() and not target.is_file():raise APIError('폴더를 덮어쓸 수 없습니다.')
@@ -155,11 +184,11 @@ class Files:
             self.path(project_id,path)  # Re-resolve after creating parents.
             temp=None
             try:
-                with tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as stream:
-                    temp=Path(stream.name);stream.write(data);stream.flush();os.fsync(stream.fileno())
-                if (digest(target.read_bytes()) if target.is_file() else None)!=actual:
+                temp = stage_file(target, data)
+                if version(target) != before_version or (digest(target.read_bytes()) if target.is_file() else None)!=actual:
                     raise APIError('쓰기 전에 파일이 변경됐습니다. 다시 읽으세요.',409)
                 os.replace(temp,target)
+                after_version = version(target)
             finally:
                 if temp and temp.exists():temp.unlink()
             before_text=self._text(before or b'');after_text=self._text(data)
@@ -167,6 +196,9 @@ class Files:
             with self.store.connect() as db:
                 db.execute('INSERT INTO file_changes VALUES(?,?,?,?,?,?,?,?,?)',
                     (change_id,run_id,project_id,rel,actual,digest(data),before_text,after_text,now()))
+                if run_id and not run_id.startswith('manual:'):
+                    db.execute('INSERT INTO checkpoint_changes VALUES(?,?,?,?)',
+                               (change_id,json.dumps(before_version),json.dumps(after_version),before))
             diff=''.join(difflib.unified_diff(before_text.splitlines(True),after_text.splitlines(True),fromfile='a/'+rel,tofile='b/'+rel))
             return {'path':rel,'content_hash':digest(data),'bytes':len(data),'change_id':change_id,'diff':redact(diff[:24000]),'truncated':len(diff)>24000}
 
