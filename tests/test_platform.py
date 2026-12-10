@@ -1,3 +1,4 @@
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
@@ -58,6 +59,12 @@ class PlatformTests(unittest.TestCase):
             self.assertIn('암호',_parse_pdf_portable(Path(temp)/'encrypted.pdf').unverifiable_reason)
 
 class HostingTests(unittest.TestCase):
+    cross_site_navigation = {
+        "Sec-Fetch-Site": "cross-site",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Dest": "document",
+    }
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
         ServerAuth(self.root).set_password('Disposable-test-password-1026')
@@ -101,6 +108,61 @@ class HostingTests(unittest.TestCase):
         self.assertEqual(status,200,body)
         self.cookie=headers['Set-Cookie'].split(';')[0]
         return self.cookie
+
+    def shell_request(self, method, path, headers):
+        connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            connection.request(method, path, headers={
+                "Host": "chat.example.test", "Cookie": self.cookie, **headers,
+            })
+            with connection.getresponse() as response:
+                return response.status, response.read(), response.headers
+        finally:
+            connection.close()
+
+    def test_cross_site_document_navigation_to_shell(self):
+        for method in ("GET", "HEAD"):
+            with self.subTest(method=method):
+                status, body, headers = self.shell_request(method, "/", self.cross_site_navigation)
+                self.assertEqual((status, body, headers["Location"]), (303, b"", "/login"))
+                status, body, headers = self.shell_request(method, "/login", self.cross_site_navigation)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["X-Frame-Options"], "DENY")
+                self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+                if method == "HEAD":
+                    self.assertEqual(body, b"")
+                    self.assertGreater(int(headers["Content-Length"]), 0)
+                else:
+                    self.assertIn(b'id="login"', body)
+
+    def test_cross_site_requests_outside_shell_navigation_are_rejected(self):
+        for path in ("/api/runtime", "/api/files/download", "/api/artifacts/example", "/static/login.js"):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path, **self.cross_site_navigation)[0], 403)
+                self.assertEqual(self.shell_request("HEAD", path, self.cross_site_navigation)[0], 403)
+        for headers in (
+            {"Sec-Fetch-Mode": "cors"},
+            {"Sec-Fetch-Dest": "iframe"},
+            {"Sec-Fetch-Dest": ""},
+            {"Host": "other.example.test"},
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.call("/login", **{**self.cross_site_navigation, **headers})[0], 403)
+        self.login()
+        self.assertEqual(self.call("/api/settings", {}, **self.cross_site_navigation)[0], 403)
+
+    def test_same_origin_shell_and_api_keep_session_checks(self):
+        headers = {**self.cross_site_navigation, "Sec-Fetch-Site": "same-origin"}
+        self.assertEqual(self.shell_request("GET", "/", headers)[0], 303)
+        self.assertEqual(self.call("/login", **headers)[0], 200)
+        self.assertEqual(self.call("/api/runtime", **headers)[0], 401)
+        self.login()
+        self.assertEqual(self.shell_request("GET", "/", headers)[0], 200)
+        self.assertEqual(self.call("/api/runtime", **headers)[0], 200)
+        self.assertEqual(self.call("/static/login.js", **headers)[0], 200)
+        self.assertEqual(self.call("/api/settings", {}, **headers)[0], 200)
+        for invalid_headers in ({"Origin": "https://other.example.test"}, {"X-GPT-Request": ""}):
+            self.assertEqual(self.call("/api/settings", {}, **headers, **invalid_headers)[0], 403)
 
     def test_password_change_revokes_all_sessions_and_preserves_user_data(self):
         first=self.login();second=self.login()

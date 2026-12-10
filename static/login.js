@@ -10,6 +10,13 @@ try {
     document.documentElement.style.setProperty("--font-size", clamped + "px");
   }
 } catch { /* Default theme from stylesheet. */ }
+// The Strict cookie can accompany a same-origin fetch once the login document loads.
+fetch("/api/runtime", { credentials: "same-origin" })
+  .then(response => {
+    if (response.ok) location.replace("/");
+  })
+  .catch(() => { /* Leave the login form available. */ });
+
 if (new URLSearchParams(location.search).get("changed") === "1") {
   const notice = document.createElement("p");
   notice.setAttribute("role", "status");
