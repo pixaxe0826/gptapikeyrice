@@ -147,7 +147,7 @@ class Plugins:
                     (staged/'hooks.json').write_text(encode(metadata['hooks']),encoding='utf-8')
                 try:
                     for server_name, raw in servers.items():
-                        self.router.mcp.put(mcp_scope,server_name,raw)
+                        self.router.mcp.put(mcp_scope,server_name,raw,allow_trust=False)
                     staged.rename(target)
                     with self.store.connect() as db:
                         db.execute('INSERT INTO plugins VALUES(?,?,?,0)',(scope,name,encode(metadata)))

@@ -127,6 +127,8 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
 
     def test_plan_exposes_only_annotated_reads_without_launching_stdio(self):
         self.setup_stdio()
+        config, _ = self.router.mcp.configuration('')['echo']
+        self.router.mcp.put('', 'echo', dict(config, trusted=True))
         self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
         self.run['config']['mode'] = 'plan'
         self.assertFalse(any(tool['name'].startswith('mcp__') for tool in self.router.schemas(self.run)))
@@ -137,6 +139,37 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
         self.assertNotIn('mcp__echo__crash', names)
         self.assertEqual(self.router.execute('mcp__echo__echo', {'text': 'hello'}, self.run, lambda: False)
                          ['mcp_result']['content'][0]['text'], 'hello')
+
+    def test_plan_denies_legacy_untrusted_and_revoked_servers(self):
+        self.setup_stdio()
+        mcp = self.router.mcp
+        config, _ = mcp.configuration('')['echo']
+        config.pop('trusted')
+        with self.store.connect() as db:
+            db.execute('UPDATE mcp_servers SET config=? WHERE name=?', (json.dumps(config), 'echo'))
+        self.assertIs(mcp.configuration('')['echo'][0]['trusted'], False)
+        self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
+        mcp.refresh(self.pid, 'echo')
+        self.router.schemas(self.run)
+        alias = 'mcp__echo__echo'
+        self.assertEqual(mcp.call(alias, {'text': 'Act is allowed'}, self.run, lambda: False)['status'], 'completed')
+        self.run['config']['mode'] = 'plan'
+        self.assertNotIn('mcp', self.router.tool_catalog(self.run))
+        with self.assertRaisesRegex(APIError, '신뢰한 MCP 서버'):
+            mcp.call(alias, {'text': 'blocked'}, self.run, lambda: False)
+        self.assertFalse(any(tool['name'].startswith('mcp__') for tool in self.router.schemas(self.run)))
+        with self.assertRaises(APIError):
+            mcp.put('', 'echo', dict(config, trusted='true'))
+        mcp.put('', 'echo', dict(config, trusted=True))
+        mcp.refresh(self.pid, 'echo')
+        self.assertIn(alias, {tool['name'] for tool in self.router.schemas(self.run)})
+        mcp.put('', 'echo', dict(config, trusted=False))
+        with self.assertRaisesRegex(APIError, '신뢰한 MCP 서버'):
+            mcp.call(alias, {'text': 'blocked after revocation'}, self.run, lambda: False)
+
+    def test_import_cannot_set_its_own_trust(self):
+        self.router.mcp.import_config('', '[mcp_servers.echo]\ncommand = "echo"\ntrusted = true')
+        self.assertIs(self.router.mcp.configuration('')['echo'][0]['trusted'], False)
 
     def test_global_connection_uses_its_own_working_directory(self):
         self.setup_stdio()

@@ -75,6 +75,9 @@ def checked_config(raw):
     config['enabled'] = raw.get('enabled', True)
     if type(config['enabled']) is not bool:
         raise APIError('MCP enabled 값을 확인하세요.')
+    config['trusted'] = raw.get('trusted', False)
+    if type(config['trusted']) is not bool:
+        raise APIError('MCP 서버 신뢰 설정을 확인하세요.')
     config['permission'] = raw.get('permission', 'ask')
     config['tool_permissions'] = raw.get('tool_permissions', {})
     if (config['permission'] not in PERMISSIONS or not isinstance(config['tool_permissions'], dict)
@@ -267,7 +270,7 @@ class MCP:
 
     def configuration(self, scope):
         with self.store.connect() as db:
-            return {row['name']: (json.loads(row['config']), row['credentials']) for row in
+            return {row['name']: ({'trusted': False, **json.loads(row['config'])}, row['credentials']) for row in
                     db.execute('SELECT * FROM mcp_servers WHERE scope=?', (scope,))}
 
     def effective(self, project):
@@ -278,10 +281,12 @@ class MCP:
     def credentials(self, ref):
         return self.router.manager.server.secret_backend(ref)
 
-    def put(self, scope, name, raw):
+    def put(self, scope, name, raw, *, allow_trust=True):
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise APIError('MCP 서버 이름을 확인하세요.')
         config = checked_config(raw)
+        if not allow_trust:
+            config['trusted'] = False
         with self.lock:
             previous, old = self.configuration(scope).get(name, ({}, None))
             ref = old
@@ -333,11 +338,14 @@ class MCP:
     def set_enabled(self, scope, name, enabled):
         with self.lock:
             row = self.configuration(scope).get(name)
+            inherited = row is None
             if row is None and scope:
                 row = self.effective(scope).get(name)
             if row is None or type(enabled) is not bool:
                 raise APIError('MCP 서버와 상태를 확인하세요.')
             config, ref = row
+            if inherited:
+                config['trusted'] = False
             config['enabled'] = enabled
             with self.store.connect() as db:
                 db.execute('INSERT OR REPLACE INTO mcp_servers VALUES(?,?,?,?)', (scope, name, encode(config), ref))
@@ -363,12 +371,16 @@ class MCP:
         if not isinstance(servers, dict) or not servers or len(servers) > 40:
             raise APIError('mcp_servers 설정을 확인하세요.')
         for name, config in servers.items():
-            self.put(scope, name, config)
+            self.put(scope, name, config, allow_trust=False)
 
     @staticmethod
     def allowed(config, flags):
         return (config['enabled'] and ('url' not in config or flags['internet'])
                 and ('command' not in config or flags['commands'] and flags['backend'] != 'container'))
+
+    @staticmethod
+    def trusted_for_plan(config):
+        return config.get('trusted') is True
 
     def connection(self, project, name, row):
         config, ref = row
@@ -430,7 +442,11 @@ class MCP:
 
     def run_connection(self, run, name, row):
         project = run['project_id']
-        if run['config'].get('mode') == 'plan' and 'command' in row[0]:
+        if run['config'].get('mode') != 'plan':
+            return self.connection(project, name, row)
+        if not self.trusted_for_plan(row[0]):
+            return None
+        if 'command' in row[0]:
             # A new stdio connection would launch a command during a read-only run.
             with self.lock:
                 existing = self.connections.get((project, name))
@@ -445,16 +461,21 @@ class MCP:
         row = self.effective(run['project_id']).get(server)
         if row is None or not included(row[0], tool):
             raise APIError('MCP 도구가 이 실행에 등록되지 않았습니다.')
+        plan = run['config'].get('mode') == 'plan'
+        if plan and not self.trusted_for_plan(row[0]):
+            raise APIError('계획 모드에서는 신뢰한 MCP 서버만 사용할 수 있습니다.', 403)
         connection = self.run_connection(run, server, row)
         if not connection:
             raise APIError('MCP 서버가 이 프로젝트에서 비활성화되어 있습니다.', 403)
         permission = row[0]['tool_permissions'].get(tool, row[0]['permission'])
         if permission == 'deny':
             raise APIError('MCP 도구 실행이 거절되었습니다.', 403)
-        if run['config'].get('mode') == 'plan' and not any(
+        if plan and not any(
                 item.name == tool and self.read_only(item) for item in connection.discover(start='command' not in row[0])):
             raise APIError('계획 모드에서는 읽기 전용으로 표시된 MCP 도구만 사용할 수 있습니다.', 403)
         self.router.authorize(name, args, run, cancelled, 'ask' if permission == 'ask' else 'allow')
+        if plan and self.effective(run['project_id']).get(server) != row:
+            raise APIError('MCP 서버 설정이 변경됐습니다. 다시 선택하세요.', 409)
         return self.router.with_hooks(name,args,run,cancelled,lambda:self.invoke(connection,server,tool,args,cancelled))
 
     def invoke(self,connection,server,tool,args,cancelled):
