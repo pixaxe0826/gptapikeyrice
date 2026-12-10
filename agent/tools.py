@@ -224,8 +224,11 @@ class ToolRouter:
     def schemas(self,run):
         catalog = self.tool_catalog(run)
         loaded = set(run['config'].get('tool_groups', ())) & catalog.keys()
-        definitions = [tool for tool in self.definitions
-                       if tool['name'] not in TOOL_GROUP or TOOL_GROUP[tool['name']] in loaded]
+        definitions = [
+            tool for tool in self.definitions
+            if (tool['name'] not in TOOL_GROUP or TOOL_GROUP[tool['name']] in loaded)
+            and (run['config'].get('mode') != 'plan' or self.policy.plan_allows(tool['name']))
+        ]
         remaining = {name: description for name, description in catalog.items() if name not in loaded}
         if remaining:
             definitions.append(function(
@@ -245,6 +248,8 @@ class ToolRouter:
         project = self.projects.get(run['project_id'])
         config = project['config']
         unavailable = set()
+        if run['config'].get('mode') == 'plan':
+            unavailable.update(('execution', 'git', 'browser'))
         if not config['internet']:
             unavailable.update(('web', 'github'))
         elif not self.github.available():
@@ -359,6 +364,8 @@ class ToolRouter:
         except Exception:self.store.event(run['id'],'memory.warning',{'note':'자동 기억 추출을 완료하지 못했습니다. 대화와 실행 결과는 보존됐습니다.'})
 
     def execute(self,name,args,run,cancelled):
+        if run.get('config', {}).get('mode') == 'plan' and not self.policy.plan_allows(name):
+            raise PermissionDenied('계획 모드에서는 파일 또는 외부 상태를 변경할 수 없습니다.')
         if name == 'load_tools':
             return self.load_tools(args, run, cancelled)
         if 'offered_tools' in run and name not in run['offered_tools']:
@@ -405,6 +412,8 @@ class ToolRouter:
         return self.with_hooks(name,args,run,cancelled,lambda:self.dispatch(name,args,run,cancelled,policy_args))
 
     def with_hooks(self,name,args,run,cancelled,operation):
+        if run.get('config', {}).get('mode') == 'plan':
+            return operation()
         receipts, failure=self.hooks.run('pre_tool',name,args,run,cancelled)
         finishing=name in ('finish_answer','finish_with_decisions')
         if not failure and finishing:
@@ -429,7 +438,7 @@ class ToolRouter:
         if name=='run_project_check':
             self.authorize('run_command',policy_args,run,cancelled)
             return self.checks.execute(run,cancelled)
-        if name in ('finish_answer','finish_with_decisions'):
+        if name in ('finish_answer','finish_with_decisions') and run['config'].get('mode') != 'plan':
             blocked=self.checks.blocked(run)
             if blocked:return blocked
         if name.startswith('github_'):return self.github.execute(name,args)

@@ -14,6 +14,15 @@ class PermissionDenied(APIError):
     def __init__(self, message):
         super().__init__(message, 403)
 
+PLAN_TOOLS = frozenset({
+    'load_tools', 'list_files', 'read_file', 'read_document', 'glob_files', 'search_files',
+    'repository_rules', 'update_plan', 'list_evidence', 'get_evidence', 'finish_answer',
+    'finish_with_decisions', 'verify_local_citations', 'fetch_url', 'web_search',
+    'memory_search', 'read_chat', 'search_chats', 'load_skill',
+    'github_list_repos', 'github_search_repos', 'github_read_file', 'github_read_tree',
+    'github_list_prs', 'github_read_pr', 'github_comments', 'github_reviews', 'github_checks',
+})
+
 
 def rules(value):
     if not isinstance(value, list) or len(value) > 100:
@@ -43,6 +52,10 @@ class Policy:
         value = rules(value)
         private_write(self.path, encode(value).encode())
         return value
+
+    @staticmethod
+    def plan_allows(name):
+        return name in PLAN_TOOLS or name.startswith('mcp__')
 
     def decision(self, name, args, project, fallback):
         script, argv = args.get('script'), args.get('argv')

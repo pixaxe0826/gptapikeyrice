@@ -22,6 +22,7 @@ from config import DEFAULT_MODEL, Settings, validate_model, validate_effort, rea
 from account import AccountService, UsageLedger
 from provider import API_URL, APIError as AppError, openai_request, response_events
 from agent.runner import RunManager
+from agent.notifications import Notifications
 from agent.anthropic import ClaudeModels, profile as claude_profile
 from agent import api as agent_api
 from agent.tools import ToolRouter
@@ -202,6 +203,8 @@ class ChatServer(LocalHTTPServer):
         try:
             self.agent = RunManager(self, directory)
             self.agent.router = ToolRouter(self.agent, directory, ROOT)
+            self.notifications = Notifications(self, directory)
+            self.agent.store.on_transition = self.notifications.enqueue
         except Exception:
             if hasattr(self,'agent'):self.agent.close()
             super().server_close()
@@ -210,6 +213,8 @@ class ChatServer(LocalHTTPServer):
     def server_close(self):
         if hasattr(self, 'agent'):
             self.agent.close()
+        if hasattr(self, 'notifications'):
+            self.notifications.close()
         super().server_close()
 
     def handle_error(self, *_):
@@ -353,6 +358,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 self.json(self.server.settings.load())
                 return
+            if path == "/api/notifications":
+                self.json(self.server.notifications.settings())
+                return
             if path == "/api/reasoning":
                 model = parse_qs(urlsplit(self.path).query).get("model", [DEFAULT_MODEL])[0]
                 try:
@@ -466,7 +474,12 @@ class Handler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             if agent_api.post(self, path, body):
                 return
-            if path == "/api/settings":
+            if path == "/api/notifications":
+                self.json(self.server.notifications.save(body))
+            elif path == "/api/notifications/test":
+                self.server.notifications.send("GPT Local", "test")
+                self.json({"ok": True})
+            elif path == "/api/settings":
                 try:
                     model=body.get("model",DEFAULT_MODEL)
                     effort=body.get("reasoning_effort","default")

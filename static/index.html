@@ -18,6 +18,7 @@
   <script src="/static/vendor/highlight.min.js" defer></script>
   <script src="/static/agent.js" defer></script>
   <script src="/static/checkpoints.js" defer></script>
+  <script src="/static/notifications.js" defer></script>
   <script src="/static/agent-panel.js" defer></script>
   <script src="/static/file-links.js" defer></script>
   <script src="/static/agent-execution.js" defer></script>
@@ -77,7 +78,7 @@
           <textarea id="prompt" rows="1" maxlength="900000" placeholder="메시지 또는 코드" title="Enter 전송 · Shift+Enter 줄바꿈" spellcheck="false"></textarea>
           <div class="composer-toolbar">
             <div class="composer-tools"><button id="attach" class="icon-button" type="button" title="파일 첨부" aria-label="파일 첨부"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg></button><span id="char-count" class="char-count"></span></div>
-            <div class="send-tools"><button id="send" class="send-button" type="submit" title="전송" aria-label="메시지 보내기" disabled>↑</button><button id="stop" class="stop-button" type="button" title="응답 중단" aria-label="응답 중단" hidden>■</button></div>
+            <div class="send-tools"><select id="run-mode" aria-label="작업 모드"><option value="act">Act · 실행</option><option value="plan">Plan · 계획</option></select><button id="send" class="send-button" type="submit" title="전송" aria-label="메시지 보내기" disabled>↑</button><button id="stop" class="stop-button" type="button" title="응답 중단" aria-label="응답 중단" hidden>■</button></div>
           </div>
         </form>
         <div id="starter-actions" class="suggestions">
@@ -89,6 +90,13 @@
       </div>
     </main>
   </div>
+  <dialog id="plan-dialog" class="settings-dialog" aria-labelledby="plan-title">
+    <form id="plan-form">
+      <div class="dialog-heading"><h2 id="plan-title">계획 편집</h2><button type="button" id="plan-close" class="icon-button" aria-label="닫기">×</button></div>
+      <label class="field-label" for="plan-text">실행할 계획</label><textarea id="plan-text" rows="9" required></textarea>
+      <button type="submit" class="primary-button">실행</button>
+    </form>
+  </dialog>
   <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
     <form id="key-form" autocomplete="off">
       <div class="dialog-heading"><h2 id="settings-title">설정</h2><button id="close-settings" class="icon-button" type="button" aria-label="설정 닫기">×</button></div>

@@ -176,8 +176,10 @@ class Connection:
         self.client = self.context.__enter__()
         self.failure = ''
 
-    def discover(self, refresh=False):
+    def discover(self, refresh=False, start=True):
         with self.lock:
+            if not self.client and not start:
+                return []
             if self.client and not refresh:
                 return self.tools
             if time.monotonic() < self.retry_after and not refresh:
@@ -390,10 +392,13 @@ class MCP:
         for name, row in sorted(self.effective(project).items()):
             if len(available)>=limit:break
             try:
-                connection = self.connection(project, name, row)
+                connection = self.run_connection(run, name, row)
                 if not connection:
                     continue
-                for tool in sorted(connection.discover(), key=lambda tool: tool.name):
+                start = run['config'].get('mode') != 'plan' or 'command' not in row[0]
+                for tool in sorted(connection.discover(start=start), key=lambda tool: tool.name):
+                    if run['config'].get('mode') == 'plan' and not self.read_only(tool):
+                        continue
                     permission = row[0]['tool_permissions'].get(tool.name, row[0]['permission'])
                     if permission == 'deny':
                         continue
@@ -409,17 +414,36 @@ class MCP:
         run['mcp_tools'] = available
         return [item[2] for item in available.values()]
 
+    @staticmethod
+    def read_only(tool):
+        return getattr(getattr(tool, 'annotations', None), 'read_only_hint', None) is True
+
+    def run_connection(self, run, name, row):
+        project = run['project_id']
+        if run['config'].get('mode') == 'plan' and 'command' in row[0]:
+            # A new stdio connection would launch a command during a read-only run.
+            with self.lock:
+                existing = self.connections.get((project, name))
+                if (self.allowed(row[0], self.router.projects.get(project)['config'])
+                        and existing and existing.client and existing.config == row[0] and existing.ref == row[1]):
+                    return existing
+            return None
+        return self.connection(project, name, row)
+
     def call(self, name, args, run, cancelled):
         server, tool, _ = run.get('mcp_tools', {}).get(name, (None, None, None))
         row = self.effective(run['project_id']).get(server)
         if row is None or not included(row[0], tool):
             raise APIError('MCP 도구가 이 실행에 등록되지 않았습니다.')
-        connection = self.connection(run['project_id'], server, row)
+        connection = self.run_connection(run, server, row)
         if not connection:
             raise APIError('MCP 서버가 이 프로젝트에서 비활성화되어 있습니다.', 403)
         permission = row[0]['tool_permissions'].get(tool, row[0]['permission'])
         if permission == 'deny':
             raise APIError('MCP 도구 실행이 거절되었습니다.', 403)
+        if run['config'].get('mode') == 'plan' and not any(
+                item.name == tool and self.read_only(item) for item in connection.discover(start='command' not in row[0])):
+            raise APIError('계획 모드에서는 읽기 전용으로 표시된 MCP 도구만 사용할 수 있습니다.', 403)
         self.router.authorize(name, args, run, cancelled, 'ask' if permission == 'ask' else 'allow')
         return self.router.with_hooks(name,args,run,cancelled,lambda:self.invoke(connection,server,tool,args,cancelled))
 

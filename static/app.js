@@ -687,6 +687,13 @@
     copyButton.title = message.role === "assistant" ? "Markdown 복사" : "메시지 복사";
     actions.append(copyButton);
     if (message.role === "assistant") actions.append(window.GPTCheckpoints.button(chat.id, message.id));
+    if (message.run_mode === "plan" && message.status === "complete" && !chat.archived) {
+      actions.append(actionButton("계획 편집·실행", () => {
+        if (isBusy(chat) || activeId !== chat.id) return;
+        $("plan-text").value = message.content;
+        $("plan-dialog").showModal();
+      }));
+    }
     if(message.role==="assistant"&&window.GPTVerifier) {
       const verify=actionButton("검증",()=>window.GPTVerifier.open({chatId:chat.id,messageId:message.id}));
       verify.className="message-verify";verify.hidden=!message.content||message.status==="pending";actions.append(verify);
@@ -804,6 +811,7 @@
     $("char-count").textContent = input.value.length > 1000 ? input.value.length.toLocaleString() + "자" : "";
     updateControls();
   }
+  let draftRunMode = "act";
   function updateControls() {
     const busy = isBusy();
     const archived=!!current()?.archived;
@@ -812,6 +820,8 @@
     $("send").hidden = busy;
     $("stop").hidden = !busy;
     $("stop").disabled = !runs.has(activeId) && !(window.GPTAgent?.enabled && remoteActive.has(activeId));
+    $("run-mode").value = current()?.run_mode || draftRunMode;
+    $("run-mode").disabled = busy || archived;
     $("new-chat").disabled = false;
     $("settings").disabled = busy;
     $("open-model-settings").disabled = busy;
@@ -822,7 +832,7 @@
     $("save-chat-memory").disabled = busy || archived || !vaultReady;
     $("knowledge").disabled = !vaultReady;
   }
-  async function sendMessage() {
+  async function sendMessage(modeOverride) {
     const question = $("prompt").value.trim();
     if (isBusy() || current()?.archived || !vaultReady || !question) return;
     if (!readyFor(current()?.model||defaultModel)) { openSettings(); return; }
@@ -830,7 +840,7 @@
     if(isBusy()||!vaultReady)return;
     let chat = current();
     if (!chat) {
-      chat = { id: crypto.randomUUID(), title: question.replace(/\s+/g, " ").slice(0, 38), messages: [], revision:0, shared:true, concepts:[], model:defaultModel, reasoning_effort:reasoningByModel[defaultModel] || "default" };
+      chat = { id: crypto.randomUUID(), title: question.replace(/\s+/g, " ").slice(0, 38), messages: [], revision:0, shared:true, concepts:[], model:defaultModel, reasoning_effort:reasoningByModel[defaultModel] || "default", run_mode:draftRunMode };
       window.GPTProjects?.adoptChat(chat.id);
       chats.unshift(chat); activeId = chat.id; drafts.delete("new");
     }
@@ -838,6 +848,7 @@
     try { if (chat) await syncChat(chat); }
     catch (error) { chatError(chat, error.message); return; }
     finally { preparations.delete(chat.id); updateControls(); renderSidebar(); }
+    if (modeOverride === "act") chat.run_mode = modeOverride;
     chat.messages.push({ id: crypto.randomUUID(), role: "user", content: question, status: "complete", note: "" });
     drafts.set(chat.id, "");
     if (activeId === chat.id) { $("prompt").value = ""; resizeInput(); }
@@ -870,6 +881,7 @@
       const payload = {chat_id:chat.id, answer_id:answer.id, revision:chat.revision,
           stream: job.stream, use_knowledge:job.useKnowledge};
       const useAgent = window.GPTAgent && await window.GPTAgent.ready;
+      if (!useAgent && chat.run_mode === "plan") throw new Error("계획 모드를 사용하려면 에이전트 연결을 확인하세요.");
       const response = useAgent ? await window.GPTAgent.submit(payload, job) : await fetch("/api/chat", {
         method: "POST", signal: job.controller.signal,
         headers: { "Content-Type": "application/json", "X-GPT-Request": "1" },
@@ -1196,6 +1208,28 @@
     }
     if (run.chat_id === activeId && ["text.delta","round.start","settled"].includes(item.type)) renderConversation();
   });
+  $("run-mode").onchange = async event => {
+    const mode = event.target.value, chat = current();
+    if (!chat) { draftRunMode = mode; return; }
+    preparations.add(chat.id); updateControls();
+    try {
+      await syncChat(chat);
+      await saveChat({...chat, run_mode:mode}).then(saved => {
+        if (saved) Object.assign(chat, saved);
+      });
+      chat.run_mode = mode;
+    } catch (error) { chatError(chat, error.message); }
+    finally { preparations.delete(chat.id); updateControls(); }
+  };
+  $("plan-close").onclick = () => $("plan-dialog").close();
+  $("plan-form").onsubmit = event => {
+    event.preventDefault();
+    const text = $("plan-text").value.trim();
+    if (!text || isBusy()) return;
+    $("plan-dialog").close();
+    $("prompt").value = "검토한 다음 계획을 실행해 주세요.\n\n" + text;
+    sendMessage("act");
+  };
   $("settings").addEventListener("click", openSettings);
   $("open-model-settings").addEventListener("click", openSettings);
   $("connection").addEventListener("click", openSettings);
