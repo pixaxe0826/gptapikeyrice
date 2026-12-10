@@ -54,10 +54,6 @@ html[data-loading] .app-shell { visibility: hidden; }
 html[data-loading] #startup-state {
   display: grid; position: fixed; inset: 0; place-items: center; margin: 0; color: #303037;
 }
-#settings-dialog { width: min(590px, calc(100% - 24px)); }
-#settings-dialog h3 { margin: 0 0 .5rem; font-size: 1rem; }
-#settings-dialog .settings-section { min-width: 0; overflow-wrap: anywhere; }
-#settings-dialog fieldset { min-width: 0; border: 1px solid var(--line); margin: .6rem 0; }
 #settings-danger { border-color: var(--danger-border); }
 #clear-history { color: var(--danger); }
 #run-mode { font: inherit; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
@@ -133,13 +129,9 @@ html[data-loading] #startup-state {
 #effort-badge { color: var(--text); background: var(--surface-2); border: 1px solid var(--line); padding: 2px 7px; border-radius: 5px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
 .reasoning-label { margin-top: 14px; }
 .settings-section select { width: 100%; min-width: 0; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 13.5px; margin-top: 8px; padding: 8px 10px; }
-#model-list { display: block; font-family: ui-monospace, "SFMono-Regular", Consolas, "Malgun Gothic", monospace; font-size: 13px; padding: 6px; height: 112px; max-height: 112px; }
 #reasoning-effort { padding: 9px 11px; }
 .settings-section select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .settings-section select:disabled { opacity: 1; background: var(--surface-2); color: var(--muted); }
-#model-list optgroup { color: var(--muted); font-size: 12px; font-weight: 600; }
-#model-list option { padding: 7px 8px; color: var(--text); font-size: 13px; background: var(--bg); }
-#model-list option:disabled { color: var(--text); background: var(--surface-2); }
 .manual-model { font-size: 12.5px; color: var(--muted); margin-top: 12px; }
 .manual-model summary { cursor: pointer; color: var(--text); font-weight: 500; }
 .manual-model input { width: 100%; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 13.5px; }

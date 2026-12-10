@@ -6,16 +6,55 @@ from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 
 from provider import APIError
 from .store import encode, now
+from .policy import Policy, rules
 
 
-def execution_config(raw):
-    # Legacy projects gain continuation without rewriting their stored settings.
-    return {'auto_continue':True,'max_total_steps':200,'permission_rules':[],'unattended':False,'check_command':[],'backend':'local','container_image':'python:3.12-bookworm','hooks':{},**json.loads(raw)}
+EXECUTION_DEFAULTS = {
+    'commands': True, 'internet': True, 'git_push': False, 'memory': True,
+    'max_steps': 40, 'auto_continue': True, 'max_total_steps': 200, 'context_chars': 180000,
+    'unattended': False, 'check_command': [], 'backend': 'local',
+    'container_image': 'python:3.12-bookworm', 'hooks': {},
+}
+
+
+def execution_changes(body):
+    if not isinstance(body, dict):
+        raise APIError('실행 설정을 확인하세요.')
+    config = {}
+    for key in ('commands', 'internet', 'git_push', 'memory', 'auto_continue', 'unattended'):
+        if key in body:
+            if type(body[key]) is not bool:
+                raise APIError('실행 권한 값을 확인하세요.')
+            config[key] = body[key]
+    for key, low, high in [('max_steps', 1, 100), ('max_total_steps', 1, 1000), ('context_chars', 10000, 800000)]:
+        if key in body:
+            if type(body[key]) is not int or not low <= body[key] <= high:
+                raise APIError('작업 한도를 확인하세요.')
+            config[key] = body[key]
+    if 'backend' in body:
+        if body['backend'] not in ('local', 'container'):
+            raise APIError('실행 환경을 확인하세요.')
+        config['backend'] = body['backend']
+    if 'container_image' in body:
+        from .backend import validate_image
+        config['container_image'] = validate_image(body['container_image'])
+    if 'hooks' in body:
+        from .hooks import validate_hooks
+        config['hooks'] = validate_hooks(body['hooks'])
+    if 'check_command' in body:
+        from .checks import validate_command
+        config['check_command'] = validate_command(body['check_command'])
+    return config
+
+
+def execution_config(raw, defaults=None):
+    return EXECUTION_DEFAULTS | (defaults or {}) | {'permission_rules': []} | json.loads(raw)
 
 
 class Workspaces:
     def __init__(self, store, data_dir, app_root):
         self.store=store
+        self.policy = Policy(data_dir)
         self.home=Path(data_dir).resolve()/'workspaces'
         self.home.mkdir(parents=True,exist_ok=True)
         self.private=Path(data_dir).resolve()
@@ -24,8 +63,9 @@ class Workspaces:
         with self.store.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS project_details(project_id TEXT PRIMARY KEY,description TEXT,instructions TEXT,version INTEGER,listed INTEGER,updated_at TEXT)')
 
-    def unpack(self,row,db):
-        value=dict(row);value['config']=execution_config(value['config'])
+    def unpack(self, row, db, defaults):
+        value = dict(row)
+        value['config'] = execution_config(value['config'], defaults)
         value['description']=value.get('description') or '';value['instructions']=value.get('instructions') or ''
         value['details_version']=value.get('details_version') or 0
         if value.get('listed') is None:
@@ -40,12 +80,13 @@ class Workspaces:
         with self.store.connect() as db:
             row=db.execute('SELECT p.*,d.description,d.instructions,d.version AS details_version,d.listed FROM projects p LEFT JOIN project_details d ON d.project_id=p.id WHERE p.id=?',(project_id,)).fetchone()
             if not row: raise APIError('프로젝트를 찾을 수 없습니다.',404)
-            return self.unpack(row,db)
+            return self.unpack(row, db, self.policy.execution())
 
     def all(self):
         with self.store.connect() as db:
             rows=db.execute('SELECT p.*,d.description,d.instructions,d.version AS details_version,d.listed FROM projects p LEFT JOIN project_details d ON d.project_id=p.id ORDER BY p.created_at DESC').fetchall()
-            return [self.unpack(row,db) for row in rows]
+            defaults = self.policy.execution()
+            return [self.unpack(row, db, defaults) for row in rows]
 
     def create(self, name='새 프로젝트', root=None, project_id=None,description='',instructions='',listed=True):
         if not isinstance(name,str) or not name.strip() or len(name)>120: raise APIError('프로젝트 이름을 확인하세요.')
@@ -65,8 +106,7 @@ class Workspaces:
         path.mkdir(parents=True,exist_ok=True)
         path=path.resolve()
         if not path.is_dir(): raise APIError('작업 폴더가 디렉터리가 아닙니다.')
-        config={'commands':True,'internet':True,'git_push':False,'max_steps':40,'auto_continue':True,'max_total_steps':200,
-                'context_chars':180000,'memory':True,'managed':managed,'backend':'local'}
+        config = {'managed': managed}
         with self.store.connect() as db:
             inserted=db.execute('INSERT OR IGNORE INTO projects VALUES(?,?,?,?,?)',(project_id,name.strip(),str(path),encode(config),now())).rowcount
             if inserted:db.execute('INSERT INTO project_details VALUES(?,?,?,?,?,?)',(project_id,description.strip(),instructions.strip(),1,int(listed),now()))
@@ -132,29 +172,14 @@ class Workspaces:
         return self.get(project_id)
 
     def configure(self, project_id, body):
-        project=self.get(project_id); config=project['config']
-        for key in ('commands','internet','git_push','memory','auto_continue','unattended'):
-            if key in body:
-                if type(body[key]) is not bool: raise APIError('프로젝트 권한 값을 확인하세요.')
-                config[key]=body[key]
-        for key,low,high in [('max_steps',1,100),('max_total_steps',1,1000),('context_chars',10000,800000)]:
-            if key in body:
-                if type(body[key]) is not int or not low<=body[key]<=high: raise APIError('작업 한도를 확인하세요.')
-                config[key]=body[key]
-        if 'backend' in body:
-            if body['backend'] not in ('local','container'):raise APIError('실행 환경을 확인하세요.')
-            config['backend']=body['backend']
-        if 'container_image' in body:
-            from .backend import validate_image
-            config['container_image']=validate_image(body['container_image'])
-        if 'hooks' in body:
-            from .hooks import validate_hooks
-            config['hooks']=validate_hooks(body['hooks'])
+        project_id = self.get(project_id)['id']
+        changes = execution_changes(body)
         if 'permission_rules' in body:
-            from .policy import rules
-            config['permission_rules']=rules(body['permission_rules'])
-        if 'check_command' in body:
-            from .checks import validate_command
-            config['check_command']=validate_command(body['check_command'])
-        with self.store.connect() as db: db.execute('UPDATE projects SET config=? WHERE id=?',(encode(config),project_id))
+            changes['permission_rules'] = rules(body['permission_rules'])
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT config FROM projects WHERE id=?', (project_id,)).fetchone()
+            stored = json.loads(row['config'])
+            stored.update(changes)
+            db.execute('UPDATE projects SET config=? WHERE id=?', (encode(stored), project_id))
         return self.get(project_id)

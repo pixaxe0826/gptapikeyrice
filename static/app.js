@@ -3,6 +3,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const MODEL = "gpt-6.1-sol";
+  const settingsUI = window.GPTSettings;
   let defaultModel = MODEL, outputLimit = 16384, reasoningByModel = {};
   const HISTORY_KEY = "gpt-local.history.v1";
   const PREFS_KEY = "gpt-local.preferences.v1";
@@ -17,7 +18,7 @@
   let modelData = null, modelError = "", modelTicket = 0, usageBusy = false;
   const FONT_MIN = 12, FONT_MAX = 22, FONT_DEFAULT = 15;
   const FONT_PRESETS = [[13, "작게"], [15, "보통"], [17, "크게"], [19, "아주 크게"], [21, "최대"]];
-  let prefs = { theme: "dark", fontSize: FONT_DEFAULT, stream: true, activeId: null, useKnowledge: true, vaultMigrated: false };
+  let prefs = { theme: "dark", fontSize: FONT_DEFAULT, stream: true, activeId: null, useKnowledge: true, vaultMigrated: false, recentModels: [] };
 
   function toast(text) {
     $("toast").textContent = text;
@@ -123,6 +124,7 @@
         prefs.activeId = typeof saved.activeId === "string" ? saved.activeId : null;
         prefs.useKnowledge = saved.useKnowledge !== false;
         prefs.vaultMigrated = saved.vaultMigrated === true;
+        prefs.recentModels = Array.isArray(saved.recentModels) ? saved.recentModels.filter(model => typeof model === "string").slice(0, 5) : [];
       }
       const history = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
       if (Array.isArray(history)) {
@@ -153,69 +155,17 @@
     return FONT_PRESETS.find(([v]) => v === size)?.[1] || "";
   }
   function initFontSizeControls() {
-    if ($("font-size-control")) return;
-    const row = document.createElement("div");
-    row.id = "font-size-control";
-    row.className = "sidebar-font-row";
-    row.setAttribute("role", "group");
-    row.setAttribute("aria-label", "글자 크기 조절");
-    row.innerHTML = '<span class="sidebar-font-icon" aria-hidden="true">Aa</span><span class="sidebar-font-label">글자 크기</span><div class="font-stepper"><button id="font-decrease" type="button" title="글자 작게" aria-label="글자 작게">−</button><button id="font-reset" type="button" title="기본 크기(15px)로 초기화">15px</button><button id="font-increase" type="button" title="글자 크게" aria-label="글자 크게">＋</button></div>';
-    $("theme").before(row);
-
-    const targetSection = $("display-settings");
-    if (targetSection) {
-      const box = document.createElement("div");
-      box.className = "font-size-setting";
-      box.innerHTML = '<div class="field-label"><span>글자 크기</span><span id="settings-font-value" class="badge"></span></div><div id="font-size-presets" class="font-presets" role="group" aria-label="글자 크기 선택"></div>';
-      const presets = box.querySelector("#font-size-presets");
-      for (const [size, label] of FONT_PRESETS) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.dataset.fontSize = String(size);
-        btn.textContent = label;
-        btn.title = `${label} (${size}px)`;
-        btn.addEventListener("click", () => setFontSize(size));
-        presets.append(btn);
-      }
-      targetSection.append(box);
+    for (let size = FONT_MIN; size <= FONT_MAX; size++) {
+      const name = fontSizeName(size);
+      $("settings-font").add(new Option(size + "픽셀" + (name ? " · " + name : ""), size));
     }
-
-    $("font-decrease").addEventListener("click", () => setFontSize(prefs.fontSize - 1));
-    $("font-increase").addEventListener("click", () => setFontSize(prefs.fontSize + 1));
-    $("font-reset").addEventListener("click", () => setFontSize(FONT_DEFAULT));
-  }
-  function setFontSize(size) {
-    prefs.fontSize = clampFontSize(size);
-    applyFontSize();
-    storePrefs();
-    resizeInput();
-  }
-  function applyFontSize() {
-    const size = clampFontSize(prefs.fontSize);
-    prefs.fontSize = size;
-    document.documentElement.style.setProperty("--font-size", size + "px");
-    document.documentElement.dataset.fontSize = String(size);
-    const label = fontSizeName(size);
-    const reset = $("font-reset");
-    if (reset) {
-      reset.textContent = size + "px";
-      reset.setAttribute("aria-label", `현재 글자 크기 ${size}px${label ? " (" + label + ")" : ""}, 클릭하여 기본 크기로 초기화`);
-      reset.classList.toggle("is-custom", size !== FONT_DEFAULT);
-    }
-    if ($("font-decrease")) $("font-decrease").disabled = size <= FONT_MIN;
-    if ($("font-increase")) $("font-increase").disabled = size >= FONT_MAX;
-    const badge = $("settings-font-value");
-    if (badge) badge.textContent = label ? `${size}px · ${label}` : `${size}px`;
-    document.querySelectorAll("#font-size-presets button").forEach(btn => {
-      const active = Number(btn.dataset.fontSize) === size;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-pressed", String(active));
-    });
   }
   function applyTheme() {
     document.documentElement.dataset.theme = prefs.theme;
-    $("theme-label").textContent = prefs.theme === "dark" ? "라이트 모드" : "다크 모드";
-    applyFontSize();
+    document.documentElement.dataset.fontSize = String(prefs.fontSize);
+    document.documentElement.style.setProperty("--font-size", prefs.fontSize + "px");
+    $("settings-theme").value = prefs.theme;
+    $("settings-font").value = prefs.fontSize;
   }
   const current = () => chats.find(c => c.id === activeId);
   const isBusy = (chat = current()) => !!chat && (runs.has(chat.id) || preparations.has(chat.id) || remoteActive.has(chat.id));
@@ -338,7 +288,7 @@
     if (!value) $("connection").append(document.createTextNode("키 연결"));
     $("connection").title = value ? "API 키 저장됨" : "API 키 설정";
     $("key-dot").classList.toggle("ready", value);
-    $("saved-label").textContent = value ? "저장됨" : "미등록";
+    settingsUI.checked($("openai-key-status"), $("saved-label"), value);
     $("delete-key").hidden = !value;
     $("api-key").placeholder = value ? "새 키" : "sk-…";
     updateControls();
@@ -352,42 +302,49 @@
       updateModelLabels();
       claudeConfigured=data.anthropic_configured===true;
       setKeyState(data.configured);
-      $("admin-key-status").textContent = data.admin_configured ? "저장됨" : "선택";
-      $("delete-admin-key").hidden = !data.admin_configured;
+      setAdminState(!!data.admin_configured);
       if (data.storage) {
-        $("key-storage-fact").textContent = "키 저장 방식 · " + data.storage.key_backend;
-        $("data-storage-fact").textContent = (data.storage.server_hosted ? "서버" : "이 인스턴스") +
-          " · " + data.storage.chat_format + " · " + data.storage.data_directory;
+        const backends = {"AES-GCM encrypted files":"AES-GCM 암호화 파일","macOS Keychain":"macOS 키체인","Windows DPAPI":"Windows 데이터 보호","Unavailable":"사용할 수 없음"};
+        $("key-storage-fact").textContent = backends[data.storage.key_backend] || data.storage.key_backend;
+        $("data-storage-fact").textContent = data.storage.data_directory;
+        $("data-format-fact").textContent = data.storage.chat_format;
       }
       if (data.vault_error) showError(data.vault_error);
       if (configured || claudeConfigured) await loadModels();
       return true;
     } catch (err) { showError(err.message); return false; }
   }
-  function openSettings() {
+  function resetModelDraft() {
+    $("model-manual").value = "";
+    $("output-limit").value = outputLimit;
+  }
+  const modelDraft = settingsUI.track($("key-form"), {
+    snapshot: () => [$("model-manual").value, $("output-limit").value],
+    reset: resetModelDraft,
+  });
+  function openSettings(page = "model", integration) {
     if (isBusy()) return;
     closeSidebar();
-    settingsChatId = current()?.archived?null:activeId;
-    settingsEfforts = new Map(Object.entries(reasoningByModel));
-    if (current()) settingsEfforts.set(current().model, currentEffort());
-    $("settings-error").hidden = true;
-    $("api-key").value = "";
-    $("api-key").type = "password";
-    $("reveal-key").textContent = "보기";
-    $("model-id").value = current()?.model || defaultModel;
-    $("model-manual").value = $("model-id").value;
-    $("model-search").value = "";
-    drawModels();
-    loadEfforts($("model-id").value);
-    $("output-limit").value = String(outputLimit);
-    if (!$("settings-dialog").open) $("settings-dialog").showModal();
-    if (configured||claudeConfigured) loadModels();
+    if (!$("settings-dialog").open) {
+      settingsChatId = current()?.archived ? null : activeId;
+      settingsEfforts = new Map(Object.entries(reasoningByModel));
+      if (current()) settingsEfforts.set(current().model, currentEffort());
+      $("settings-error").hidden = true;
+      $("model-saved").textContent = "";
+      $("model-id").value = current()?.model || defaultModel;
+      $("model-search").value = "";
+      modelDraft.reset();
+      drawModels();
+      loadEfforts($("model-id").value);
+      $("settings-dialog").showModal();
+    }
+    settingsUI.show(page, integration);
   }
 
   async function loadEfforts(model) {
-    $("model-provider-fact").textContent = model ? providerLabel(model) + "에 요청을 전송합니다." : "";
+    $("model-provider-fact").textContent = model ? providerLabel(model) : "—";
     const ticket = ++effortTicket;
-    effortReady = false; $("reasoning-effort").disabled = true; $("save-key").disabled = true;
+    effortReady = false; $("reasoning-effort").disabled = true;
     $("reasoning-hint").textContent = "불러오는 중…";
     try {
       if (!effortProfiles.has(model)) effortProfiles.set(model, await readJSON("/api/reasoning?model=" + encodeURIComponent(model)));
@@ -405,46 +362,52 @@
         option.selected = value === chosen; select.append(option);
       }
       select.disabled = profile.known && !profile.levels.length && chosen === "default";
-      $("reasoning-hint").textContent = profile.known ? profile.levels.length ? "모델별로 기억 · 다음 요청부터 적용" : "추론 설정 미지원" : "지원 범위 미확인 · API가 거절하면 수준을 변경하세요";
+      $("reasoning-hint").textContent = profile.known
+        ? profile.levels.length ? "다음 응답부터 적용됩니다." : "이 모델은 추론 수준을 선택할 수 없습니다."
+        : "이 모델의 지원 수준을 확인할 수 없습니다.";
       effortReady = true;
     } catch (error) { $("reasoning-hint").textContent = error.message; }
-    finally { if (ticket === effortTicket) $("save-key").disabled = !effortReady; }
   }
-  $("reasoning-effort").addEventListener("change", () => settingsEfforts.set($("model-id").value, $("reasoning-effort").value));
 
   function drawModels() {
     const selected = $("model-id").value;
     const query = $("model-search").value.trim().toLowerCase();
-    const list = $("model-list"); list.replaceChildren();
+    const list = $("model-list");
+    const focused = list.contains(document.activeElement) ? document.activeElement.value : null;
     const all = modelData?.models || [];
-    const filtered = all.filter(m => m.id.toLowerCase().includes(query));
-    if (!filtered.some(m => m.id === selected)) {
-      const option = document.createElement("option");
-      option.value = selected; option.selected = true; option.disabled = true;
-      const note = !modelData ? "미조회" : all.some(m => m.id === selected) ? "현재 선택" : "목록에 없음";
-      option.textContent = selected + " · " + note;
-      list.append(option);
-    }
-    const textModels = [], others = [];
-    for (const model of filtered) {
-      const likelyText = /^(gpt-|chatgpt-|claude-|o[1-9]|ft:)/i.test(model.id) && !/(image|audio|realtime|transcribe|tts|live|search-preview)/i.test(model.id);
-      (likelyText ? textModels : others).push(model);
-    }
-    for (const [label, models] of [["텍스트 후보",textModels],["기타 모델",others]]) {
+    const names = [...new Set([selected, ...all.map(model => model.id)])].filter(model => model.toLowerCase().includes(query));
+    const recent = [...new Set([selected, ...prefs.recentModels])].filter(model => names.includes(model));
+    list.replaceChildren();
+    const groups = [
+      ["최근 사용", recent],
+      ["OpenAI", names.filter(model => providerFor(model) === "openai" && !recent.includes(model))],
+      ["Anthropic", names.filter(model => providerFor(model) === "anthropic" && !recent.includes(model))],
+    ];
+    for (const [title, models] of groups) {
       if (!models.length) continue;
-      const group = document.createElement("optgroup"); group.label = label;
+      const group = document.createElement("div"), heading = document.createElement("span");
+      group.className = "settings-model-group";
+      group.setAttribute("role", "group"); group.setAttribute("aria-label", title);
+      heading.textContent = title;
+      group.append(heading);
       for (const model of models) {
-        const option = document.createElement("option"); option.value = model.id;
-        option.textContent = model.id + " · " + providerLabel(model.id); option.selected = model.id === selected; group.append(option);
+        const label = document.createElement("label"), radio = document.createElement("input");
+        label.className = "settings-model-option";
+        radio.type = "radio"; radio.name = "account-model"; radio.value = model; radio.checked = model === selected;
+        radio.disabled = modelSaving;
+        label.append(radio, document.createTextNode(model));
+        group.append(label);
       }
       list.append(group);
     }
-    list.disabled = !filtered.length;
+    if (!names.length) list.textContent = "검색 결과가 없습니다.";
+    if (focused) [...list.querySelectorAll("input")].find(input => input.value === focused)?.focus({preventScroll:true});
     const note = $("models-status");
     note.classList.toggle("is-error", !!modelError);
-    note.textContent = modelError || (modelData
-      ? `${all.length}개 · API 조회 ${new Date(modelData.fetched_at).toLocaleTimeString("ko-KR", {hour:"2-digit",minute:"2-digit"})}` + (all.some(m => m.id === selected) ? " · 대화 지원은 모델별 상이" : " · 모델을 선택하세요")
-      : configured||claudeConfigured ? "모델 목록 조회 중…" : "키 입력 후 ↻로 조회");
+    note.textContent = modelError || (modelData ? all.length + "개 모델을 확인했습니다."
+      : configured || claudeConfigured ? "모델 목록을 불러오는 중입니다." : "공급자 키를 연결하면 모델 목록을 가져옵니다.");
+    $("refresh-models").disabled = !configured && !claudeConfigured;
+    $("refresh-models").title = $("refresh-models").disabled ? "공급자 키를 먼저 연결하세요." : "";
   }
   async function loadModels(refresh = false) {
     if (!configured&&!claudeConfigured) { drawModels(); return; }
@@ -469,10 +432,6 @@
     claudeConfigured=event.detail.configured;
     effortProfiles.clear();
     await loadModels(true);
-    if(claudeConfigured&&!configured&&!String($("model-id").value).startsWith("claude-")){
-      const first=modelData?.models.find(model=>model.provider==="anthropic");
-      if(first){$("model-id").value=first.id;$("model-manual").value=first.id;drawModels();}
-    }
     loadEfforts($("model-id").value);
     updateControls();
   });
@@ -485,14 +444,52 @@
     return true;
   }
   $("model-search").addEventListener("input", drawModels);
-  $("model-list").addEventListener("change", () => {
-    $("model-id").value = $("model-list").value;
-    $("model-manual").value = $("model-id").value;
-    loadEfforts($("model-id").value);
+  let modelSaving = false;
+  async function storeModel(model, effort, limit) {
+    if (modelSaving) return false;
+    modelSaving = true;
+    const panel = $("key-form");
+    $("settings-error").hidden = true;
+    $("model-saved").textContent = "저장 중…";
+    for (const input of panel.querySelectorAll('input[type="radio"], select, [type="submit"]')) input.disabled = true;
+    try {
+      const settings = await api("/api/settings", {model, reasoning_effort:effort, max_output_tokens:limit});
+      defaultModel = settings.model;
+      outputLimit = settings.max_output_tokens;
+      reasoningByModel = settings.reasoning_by_model;
+      const chat = chats.find(item => item.id === settingsChatId);
+      if (chat) {
+        await syncChat(chat);
+        const proposed = {...chat, model:defaultModel, provider:providerFor(defaultModel), reasoning_effort:effort};
+        await saveChat(proposed);
+        Object.assign(chat, proposed);
+      }
+      settingsEfforts.set(model, effort);
+      $("model-id").value = defaultModel;
+      prefs.recentModels = [model, ...prefs.recentModels.filter(item => item !== model)].slice(0, 5);
+      storePrefs();
+      updateModelLabels();
+      $("model-saved").textContent = "저장됨";
+      return true;
+    } catch (error) {
+      $("model-saved").textContent = "";
+      $("settings-error").textContent = error.message;
+      $("settings-error").hidden = false;
+      return false;
+    } finally {
+      modelSaving = false;
+      $("save-key").disabled = false;
+      drawModels();
+      loadEfforts($("model-id").value);
+    }
+  }
+  $("model-list").addEventListener("change", event => {
+    if (event.target.name !== "account-model") return;
+    const model = event.target.value;
+    storeModel(model, settingsEfforts.get(model) || "default", outputLimit);
   });
-  $("model-manual").addEventListener("input", () => {
-    $("model-id").value = $("model-manual").value.trim(); drawModels();
-    loadEfforts($("model-id").value);
+  $("reasoning-effort").addEventListener("change", event => {
+    if (effortReady) storeModel($("model-id").value, event.target.value, outputLimit);
   });
   $("refresh-models").addEventListener("click", async () => {
     $("refresh-models").disabled = true;
@@ -519,8 +516,7 @@
   function drawOrganization(data) {
     const saved = data.status !== "admin_required";
     $("organization-status").textContent = !saved ? "관리자 키 필요" : data.status === "ok" ? data.period + " · UTC" : "조회 오류";
-    $("admin-key-status").textContent = saved ? "저장됨" : "선택";
-    $("delete-admin-key").hidden = !saved;
+    setAdminState(saved, "사용량 확인");
     const cost = data.costs;
     $("org-cost").textContent = cost === null ? "—" : !Object.keys(cost).length ? "$0.00" : Object.entries(cost).map(([currency,value]) => {
       return new Intl.NumberFormat("ko-KR", {style:"currency", currency:currency.toUpperCase(), minimumFractionDigits:2, maximumFractionDigits:4}).format(Number(value));
@@ -554,35 +550,31 @@
   $("usage").addEventListener("click", () => { closeSidebar(); $("usage-dialog").showModal(); refreshUsage(); });
   $("close-usage").addEventListener("click", () => $("usage-dialog").close());
   $("refresh-usage").addEventListener("click", () => refreshUsage(true));
-  $("settings-dialog").addEventListener("close", () => { $("admin-key").value = ""; });
-  $("admin-key-form").addEventListener("submit", async event => {
-    event.preventDefault(); if (usageBusy) return;
-    $("save-admin-key").disabled = true; $("admin-key-error").hidden = true;
+  const adminKeyDraft = settingsUI.track($("admin-key-form"));
+  function setAdminState(saved, message) {
+    settingsUI.checked($("admin-key-checked"), $("admin-key-status"), saved, message);
+    $("delete-admin-key").hidden = !saved;
+  }
+  $("admin-key-form").onsubmit = async event => {
+    event.preventDefault();
+    $("save-admin-key").disabled = true;
+    $("admin-key-error").hidden = true;
     try {
-      await api("/api/admin-key", {key:$("admin-key").value.trim()}); $("admin-key").value = "";
-      $("admin-key-status").textContent = "저장됨"; $("delete-admin-key").hidden = false;
+      await api("/api/admin-key", {key:$("admin-key").value.trim()});
+      adminKeyDraft.reset();
+      setAdminState(true, "저장됨");
     } catch (error) { $("admin-key-error").textContent = error.message; $("admin-key-error").hidden = false; }
     finally { $("save-admin-key").disabled = false; }
-  });
-  $("delete-admin-key").addEventListener("click", async () => {
-    if (usageBusy || !await confirmAction("OpenAI 관리자 키 삭제", "이 인스턴스에 저장한 관리자 키를 삭제할까요?")) return;
+  };
+  $("delete-admin-key").onclick = async () => {
+    if (!await confirmAction("관리자 키 삭제", "이 서버에 저장한 관리자 키를 삭제할까요?")) return;
     try {
       await api("/api/admin-key/delete", {});
-      $("admin-key-status").textContent = "선택"; $("delete-admin-key").hidden = true;
+      adminKeyDraft.reset();
+      setAdminState(false, "삭제됨");
     } catch (error) { $("admin-key-error").textContent = error.message; $("admin-key-error").hidden = false; }
-  });
-  function confirmAction(title, text) {
-    return new Promise(resolve => {
-      $("confirm-title").textContent = title;
-      $("confirm-text").textContent = text;
-      const dialog = $("confirm-dialog");
-      let answer = false;
-      $("confirm-ok").onclick = () => { answer = true; dialog.close(); };
-      $("confirm-cancel").onclick = () => dialog.close();
-      dialog.addEventListener("close", () => resolve(answer), { once: true });
-      dialog.showModal();
-    });
-  }
+  };
+  const confirmAction = settingsUI.confirm;
   async function copy(text, button, label = "복사됨 ✓") {
     try {
       await navigator.clipboard.writeText(text);
@@ -844,6 +836,7 @@
     $("connection").disabled = busy;
     $("attach").disabled = busy || archived;
     $("clear-history").disabled = anyBusy();
+    $("clear-history-help").hidden = !$("clear-history").disabled;
     $("export").disabled = !current()?.messages.length;
     $("save-chat-memory").disabled = busy || archived || !vaultReady;
     $("knowledge").disabled = !vaultReady;
@@ -851,7 +844,7 @@
   async function sendMessage(modeOverride) {
     const question = $("prompt").value.trim();
     if (isBusy() || current()?.archived || !startupReady || !question) return;
-    if (!readyFor(current()?.model||defaultModel)) { openSettings(); return; }
+    if (!readyFor(current()?.model||defaultModel)) { openSettings("keys"); return; }
     await window.GPTProjects?.ready;
     if(isBusy()||!vaultReady)return;
     let chat = current();
@@ -1164,7 +1157,6 @@
       toast("저장됨");
     } catch (error) { showError(error.message); }
   });
-  $("use-knowledge").addEventListener("change", () => { prefs.useKnowledge = $("use-knowledge").checked; storePrefs(); });
 
   $("new-chat").addEventListener("click", newChat);
   window.addEventListener('gpt-project-navigate',newChat);
@@ -1246,70 +1238,77 @@
     $("prompt").value = "검토한 다음 계획을 실행해 주세요.\n\n" + text;
     sendMessage("act");
   };
-  $("settings").addEventListener("click", openSettings);
-  $("open-model-settings").addEventListener("click", openSettings);
-  $("connection").addEventListener("click", openSettings);
-  $("close-settings").addEventListener("click", () => $("settings-dialog").close());
-  $("settings-dialog").addEventListener("close", () => { $("api-key").value = ""; $("api-key").type = "password"; });
-  $("reveal-key").addEventListener("click", () => {
-    const input = $("api-key"); input.type = input.type === "password" ? "text" : "password";
-    $("reveal-key").textContent = input.type === "password" ? "보기" : "숨김";
+  $("settings").onclick = () => openSettings();
+  $("open-model-settings").onclick = () => openSettings();
+  $("connection").onclick = () => openSettings("keys");
+  window.addEventListener("gpt-settings-open", ({detail}) => openSettings(detail.section, detail.integration));
+  const openAIForm = $("openai-key-form");
+  const openAIKeyDraft = settingsUI.track(openAIForm);
+  $("settings-dialog").addEventListener("close", () => {
+    $("api-key").type = "password";
+    $("reveal-key").textContent = "보기";
+    $("reveal-key").setAttribute("aria-pressed", "false");
   });
-  $("openai-key-form").onsubmit = async event => {
+  $("reveal-key").onclick = () => {
+    const visible = $("api-key").type === "password";
+    $("api-key").type = visible ? "text" : "password";
+    $("reveal-key").textContent = visible ? "숨김" : "보기";
+    $("reveal-key").setAttribute("aria-pressed", String(visible));
+  };
+  openAIForm.onsubmit = async event => {
     event.preventDefault();
-    $("save-openai-key").disabled = true; $("settings-error").hidden = true;
-    try { if (await saveEnteredKey()) { await loadModels(true); toast("OpenAI 키를 저장했습니다."); } }
-    catch (error) { $("settings-error").textContent = error.message; $("settings-error").hidden = false; }
+    $("save-openai-key").disabled = true;
+    const status = $("openai-key-status");
+    status.dataset.error = "false";
+    try {
+      if (await saveEnteredKey()) {
+        openAIKeyDraft.saved();
+        await loadModels(true);
+        settingsUI.checked(status, $("saved-label"), true, "저장됨");
+      }
+    } catch (error) { status.textContent = error.message; status.dataset.error = "true"; }
     finally { $("save-openai-key").disabled = false; }
   };
-  $("key-form").addEventListener("submit", async event => {
+  $("key-form").onsubmit = async event => {
     event.preventDefault();
-    if (!effortReady) return;
-    $("save-key").disabled = true; $("settings-error").hidden = true;
+    const model = $("model-manual").value.trim() || $("model-id").value;
+    const limit = Number($("output-limit").value);
+    if (await storeModel(model, settingsEfforts.get(model) || "default", limit)) modelDraft.reset();
+  };
+  $("delete-key").onclick = async () => {
+    if (!await confirmAction("OpenAI 키 삭제", "이 서버에 저장한 OpenAI API 키를 삭제할까요?")) return;
     try {
-      const model = $("model-id").value.trim();
-      const effort = $("reasoning-effort").value;
-      const settings = await api("/api/settings", {model, reasoning_effort:effort, max_output_tokens:Number($("output-limit").value)});
-      defaultModel = settings.model; outputLimit = settings.max_output_tokens;
-      reasoningByModel = settings.reasoning_by_model;
-      const chat = chats.find(item => item.id === settingsChatId);
-      if (chat) {
-        await syncChat(chat);
-        const proposed = {...chat, model:defaultModel, provider:providerFor(defaultModel), reasoning_effort:effort};
-        await saveChat(proposed); Object.assign(chat, proposed);
-      }
-      updateModelLabels();
-      $("settings-dialog").close(); $("prompt").focus();
-      toast("저장됨");
-    } catch (err) {
-      $("settings-error").textContent = err.message; $("settings-error").hidden = false;
-    } finally { $("save-key").disabled = !effortReady; }
-  });
-  $("delete-key").addEventListener("click", async () => {
-    if (!await confirmAction("OpenAI 키 삭제", "이 인스턴스에 저장한 OpenAI API 키를 삭제할까요?")) return;
-    try {
-      await api("/api/key/delete", {}); setKeyState(false); $("api-key").value = ""; toast("키 삭제됨");
-      modelData = null; modelError = ""; ++modelTicket; $("refresh-models").disabled = false; drawModels();
-    } catch (err) { $("settings-error").textContent = err.message; $("settings-error").hidden = false; }
-  });
+      await api("/api/key/delete", {});
+      openAIKeyDraft.reset();
+      setKeyState(false);
+      modelData = null; modelError = ""; ++modelTicket; drawModels();
+    } catch (error) { $("openai-key-status").textContent = error.message; }
+  };
   $("clear-history").addEventListener("click", async () => {
     if (anyBusy() || !vaultReady || !await confirmAction("모든 대화 삭제", "현재 목록의 모든 대화를 공유 검색에서 제외할까요? Markdown 원본은 data/trash에 보관합니다. 다른 브라우저에서도 목록에서 사라집니다.")) return;
     try {
       await api("/api/chats/archive", {chats:chats.map(chat => ({id:chat.id, revision:chat.revision}))});
-      chats = []; activeId = null; persist(); renderConversation(); toast("휴지통으로 이동됨");
-    } catch (error) { $("settings-error").textContent = error.message; $("settings-error").hidden = false; }
+      chats = []; activeId = null; persist(); renderConversation(); $("data-action-status").textContent = "휴지통으로 이동했습니다.";
+    } catch (error) { $("data-action-status").textContent = error.message; }
   });
-  $("streaming").addEventListener("change", () => { prefs.stream = $("streaming").checked; storePrefs(); });
-  $("theme").addEventListener("click", () => { prefs.theme = prefs.theme === "dark" ? "light" : "dark"; applyTheme(); storePrefs(); });
-  $("settings-theme").onclick = () => $("theme").click();
-  for (const tab of ["mcp", "plugins"]) {
-    $("settings-" + tab).onclick = () => {
-      $("settings-dialog").close(); window.GPTWorkspace.open(true, false); window.GPTWorkspace.selectTab(tab);
-    };
+  function saveResponsePrefs() {
+    prefs.stream = $("streaming").checked;
+    prefs.useKnowledge = $("use-knowledge").checked;
+    storePrefs();
+    $("response-saved").textContent = "저장됨";
   }
-  $("settings-policy").onclick = () => {
-    $("settings-dialog").close(); $("agent-project-settings").click();
-  };
+  $("streaming").onchange = saveResponsePrefs;
+  $("use-knowledge").onchange = saveResponsePrefs;
+  function saveDisplay() {
+    prefs.theme = $("settings-theme").value;
+    prefs.fontSize = clampFontSize($("settings-font").value);
+    applyTheme();
+    storePrefs();
+    resizeInput();
+    $("display-saved").textContent = "저장됨";
+  }
+  $("settings-theme").onchange = saveDisplay;
+  $("settings-font").onchange = saveDisplay;
   $("attach").addEventListener("click", () => $("file-input").click());
   $("file-input").addEventListener("change", () => attachFiles($("file-input").files));
   $("prompt").addEventListener("dragover", event => { event.preventDefault(); });
@@ -1336,7 +1335,7 @@
     document.documentElement.removeAttribute("data-loading");
     updateControls();
     document.querySelector(".source-focus")?.focus({preventScroll:true});
-    if (startupReady && !configured && !claudeConfigured) openSettings();
+    if (startupReady && !configured && !claudeConfigured) openSettings("keys");
   });
   loadLocalUsage().catch(() => { $("usage-badge").textContent = "확인 필요"; });
   setInterval(pollRemote, 1500);

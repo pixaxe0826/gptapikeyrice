@@ -91,6 +91,7 @@ class PasswordUITests(unittest.TestCase):
                         context=browser.new_context();page=context.new_page();page.goto(server.origin)
                         page.locator('#password').fill(old);page.get_by_role('button',name='로그인',exact=True).click()
                         page.wait_for_url(server.origin+'/')
+                        page.locator('[data-settings-page=account]').click()
                         page.locator('#change-password').click()
                         self.assertEqual(page.request.get(server.origin+'/api/runtime').json()['min_password_length'],8)
                         self.assertEqual(page.locator('#new-password-label').inner_text(),'새 비밀번호 · 8자 이상')

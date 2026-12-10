@@ -13,11 +13,13 @@
   <link rel="stylesheet" href="/static/personal-memory.css">
   <link rel="stylesheet" href="/static/projects.css">
   <link rel="stylesheet" href="/static/chat-actions.css">
+  <link rel="stylesheet" href="/static/settings.css">
   <script src="/static/vendor/marked.js" defer></script>
   <script src="/static/vendor/purify.min.js" defer></script>
   <script src="/static/vendor/highlight.min.js" defer></script>
   <script src="/static/agent.js" defer></script>
   <script src="/static/checkpoints.js" defer></script>
+  <script src="/static/settings-surface.js" defer></script>
   <script src="/static/notifications.js" defer></script>
   <script src="/static/agent-panel.js" defer></script>
   <script src="/static/file-links.js" defer></script>
@@ -51,7 +53,6 @@
         <button id="usage" class="sidebar-action"><span aria-hidden="true">▥</span> 사용량 <small id="usage-badge">—</small></button>
         <button id="knowledge" class="sidebar-action"><span aria-hidden="true">⌘</span> 기억</button>
         <button id="settings" class="sidebar-action"><span aria-hidden="true">⚙</span> 설정 <span id="key-dot" class="key-dot" aria-hidden="true"></span></button>
-        <button id="theme" class="sidebar-action"><span>◐</span> <span id="theme-label">라이트 모드</span></button>
       </div>
     </aside>
     <main class="main is-empty">
@@ -100,48 +101,104 @@
       <button type="submit" class="primary-button">실행</button>
     </form>
   </dialog>
-  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
-    <div class="dialog-heading"><h2 id="settings-title">설정</h2><button id="close-settings" class="icon-button" type="button" aria-label="설정 닫기">×</button></div>
-    <form id="key-form" autocomplete="off">
-      <section class="settings-section">
-        <h3>모델 및 추론</h3>
-        <div class="field-label"><label for="model-list">계정 모델</label><button id="refresh-models" class="icon-button" type="button" title="키 저장 후 모델 새로고침" aria-label="키 저장 후 모델 새로고침">↻</button></div>
-        <input id="model-search" type="search" placeholder="모델 검색" aria-label="모델 검색" autocomplete="off">
-        <select id="model-list" size="5" aria-label="계정 모델 목록"></select>
-        <p id="models-status" class="field-hint" role="status">키 저장 후 조회</p>
-        <p id="model-provider-fact" class="field-hint"></p>
-        <input id="model-id" type="hidden" value="gpt-6.1-sol">
-        <details class="manual-model"><summary>모델 ID 직접 입력</summary><label class="sr-only" for="model-manual">모델 ID</label><input id="model-manual" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]{0,127}" maxlength="128" autocomplete="off" spellcheck="false"></details>
-        <label class="field-label reasoning-label" for="reasoning-effort">추론 수준</label><select id="reasoning-effort" aria-describedby="reasoning-hint"><option value="default">모델 기본</option></select><p id="reasoning-hint" class="field-hint">모델별로 기억 · 다음 요청부터 적용</p>
-        <label class="field-label" for="output-limit">출력 토큰 <span>추론 포함</span></label><input id="output-limit" type="number" min="1024" max="128000" step="1" value="16384" required>
-        <button id="save-key" class="primary-button settings-save" type="submit">모델 설정 저장</button>
-      </section>
-    </form>
-    <section id="provider-keys" class="settings-section">
-      <h3>Provider 키</h3><p id="key-storage-fact" class="field-hint"></p>
-      <form id="openai-key-form" autocomplete="off">
-        <label class="field-label" for="api-key">OpenAI API 키 <span id="saved-label" class="badge"></span></label>
-        <div class="key-input-wrap"><input id="api-key" type="password" name="openai-api-key" placeholder="sk-…" autocomplete="new-password" spellcheck="false" maxlength="512" required><button id="reveal-key" type="button" aria-label="입력 중인 키 표시">보기</button></div>
-        <div class="agent-actions"><button id="save-openai-key" type="submit">OpenAI 키 저장</button><button id="delete-key" type="button" hidden>OpenAI 키 삭제</button></div>
-      </form>
-      <details id="admin-settings" class="admin-settings"><summary>OpenAI 관리자 키 <span id="admin-key-status" class="badge">선택</span></summary>
-        <form id="admin-key-form" autocomplete="off"><label class="field-label" for="admin-key">사용량·비용 읽기 권한</label><div class="admin-key-row"><input id="admin-key" type="password" placeholder="Admin API key" autocomplete="new-password" spellcheck="false" maxlength="512" required><button id="save-admin-key" type="submit">관리자 키 저장</button></div></form>
-        <div class="usage-links"><a href="https://platform.openai.com/settings/organization/admin-keys" target="_blank" rel="noopener noreferrer">관리자 키 관리 ↗</a><button id="delete-admin-key" class="text-button" type="button" hidden>OpenAI 관리자 키 삭제</button></div>
-        <p id="admin-key-error" class="settings-error" role="alert" hidden></p>
-      </details>
-    </section>
-    <section id="integration-settings" class="settings-section">
-      <h3>연결</h3><div class="agent-actions"><button id="settings-mcp" type="button">MCP 서버</button><button id="settings-plugins" type="button">플러그인</button></div>
-    </section>
-    <section id="display-settings" class="settings-section"><h3>화면</h3><button id="settings-theme" type="button">테마 전환</button></section>
-    <details id="advanced-settings" class="settings-section"><summary>고급 설정</summary>
-      <label class="toggle-row"><div><strong>대화 간 지식 공유</strong><small>관련 발췌를 함께 전송</small></div><input id="use-knowledge" type="checkbox" checked></label>
-      <label class="toggle-row"><strong>스트리밍</strong><input id="streaming" type="checkbox" checked></label>
-      <p id="data-storage-fact" class="field-hint"></p>
-      <button id="settings-policy" type="button">권한·실행 설정</button>
-    </details>
-    <section id="settings-danger" class="settings-section"><h3>데이터 관리</h3><button id="clear-history" type="button">전체 대화 삭제</button></section>
-    <p id="settings-error" class="settings-error" role="alert" hidden></p>
+  <dialog id="settings-dialog" class="settings-view settings-surface" aria-labelledby="settings-title">
+    <div class="settings-shell">
+      <header class="settings-header"><h2 id="settings-title">설정</h2><button id="close-settings" class="settings-close" type="button" aria-label="설정 닫기" autofocus>×</button></header>
+      <nav class="settings-nav" aria-label="설정 섹션">
+        <button type="button" data-settings-page="model">모델</button>
+        <button type="button" data-settings-page="keys">공급자 키</button>
+        <button type="button" data-settings-page="integrations">연동</button>
+        <button type="button" data-settings-page="policy">권한·실행</button>
+        <button type="button" data-settings-page="notifications">알림</button>
+        <button type="button" data-settings-page="display">화면</button>
+        <button type="button" data-settings-page="account">계정</button>
+        <button type="button" data-settings-page="data">데이터</button>
+      </nav>
+      <div class="settings-scroll">
+        <section id="settings-page-model" class="settings-page" data-settings-panel="model" aria-labelledby="heading-model">
+          <h3 id="heading-model">모델</h3>
+          <form id="key-form" autocomplete="off" class="setting-card">
+            <div class="setting-heading"><h4>응답 모델</h4><button id="refresh-models" type="button">목록 새로고침</button></div>
+            <label class="setting-field" for="model-search"><span>모델 검색</span><input id="model-search" type="search" placeholder="모델 이름으로 검색" autocomplete="off"></label>
+            <div id="model-list" class="settings-model-list" role="group" aria-label="계정 모델 목록"></div>
+            <p id="models-status" class="setting-help" role="status">연결된 키가 있으면 모델 목록을 가져옵니다.</p>
+            <div class="setting-fact"><span>요청 공급자</span><strong id="model-provider-fact">—</strong></div>
+            <input id="model-id" type="hidden" value="gpt-6.1-sol">
+            <div class="settings-grid">
+              <label class="setting-field" for="reasoning-effort"><span>추론 수준</span><select id="reasoning-effort" aria-describedby="reasoning-hint"><option value="default">모델 기본</option></select><small id="reasoning-hint" class="setting-help"></small></label>
+              <label class="setting-field" for="output-limit"><span>최대 출력 토큰</span><input id="output-limit" type="number" aria-describedby="output-help" min="1024" max="128000" step="1" value="16384" required><small id="output-help" class="setting-help">응답과 추론에 쓸 토큰의 상한입니다.</small></label>
+            </div>
+            <label class="setting-field" for="model-manual"><span>모델 이름 직접 입력</span><input id="model-manual" placeholder="예: gpt-6.2-sol" maxlength="128" autocomplete="off" spellcheck="false"><small class="setting-help">목록에 없는 모델을 사용하려면 이름을 입력하세요.</small></label>
+            <div class="setting-save" data-save-bar hidden><span>저장하지 않은 변경</span><button id="save-key" data-variant="primary" type="submit">변경 저장</button></div>
+            <p id="model-saved" class="setting-status" role="status"></p>
+            <p id="settings-error" class="settings-error" role="alert" hidden></p>
+          </form>
+          <div class="setting-card">
+            <h4>응답 방식</h4>
+            <label class="setting-switch-row"><span>스트리밍<small>답변이 생성되는 동안 화면에 표시합니다.</small></span><input id="streaming" type="checkbox" role="switch" checked></label>
+            <label class="setting-switch-row"><span>대화 간 지식 공유<small>관련 대화 발췌를 모델에 함께 보냅니다.</small></span><input id="use-knowledge" type="checkbox" role="switch" checked></label>
+            <p id="response-saved" class="setting-status" role="status"></p>
+          </div>
+        </section>
+        <section id="settings-page-keys" class="settings-page" data-settings-panel="keys" aria-labelledby="heading-keys" hidden>
+          <h3 id="heading-keys">공급자 키</h3>
+          <div class="setting-card setting-fact"><span>키 저장 방식</span><strong id="key-storage-fact">—</strong></div>
+          <div id="provider-keys">
+            <form id="openai-key-form" autocomplete="off" class="setting-card">
+              <div class="setting-heading"><h4>OpenAI API 키</h4><span id="saved-label" class="setting-badge">확인 중</span></div>
+              <label class="setting-field" for="api-key"><span>새 키</span><span class="setting-input-row"><input id="api-key" type="password" name="openai-api-key" placeholder="sk-…" autocomplete="new-password" spellcheck="false" maxlength="512" required><button id="reveal-key" type="button" aria-label="입력 중인 키 표시" aria-pressed="false">보기</button></span></label>
+              <div class="setting-save" data-save-bar hidden><span>저장하지 않은 키</span><button id="save-openai-key" data-variant="primary" type="submit">OpenAI 키 저장</button></div>
+              <div class="setting-actions"><button id="delete-key" data-variant="danger" type="button" hidden>OpenAI 키 삭제</button></div>
+              <p id="openai-key-status" class="setting-status" role="status"></p>
+            </form>
+            <form id="admin-key-form" class="setting-card" autocomplete="off">
+              <div class="setting-heading"><h4>OpenAI 관리자 키</h4><span id="admin-key-status" class="setting-badge">확인 중</span></div>
+              <label class="setting-field" for="admin-key"><span>새 관리자 키</span><input id="admin-key" type="password" placeholder="관리자 API 키" autocomplete="new-password" spellcheck="false" maxlength="512" required><small class="setting-help">OpenAI 조직의 사용량과 비용을 조회할 때 사용합니다.</small></label>
+              <div class="setting-save" data-save-bar hidden><span>저장하지 않은 키</span><button id="save-admin-key" data-variant="primary" type="submit">관리자 키 저장</button></div>
+              <div class="setting-actions"><button id="delete-admin-key" data-variant="danger" type="button" hidden>관리자 키 삭제</button></div>
+              <p id="admin-key-checked" class="setting-status" role="status"></p><p id="admin-key-error" class="settings-error" role="alert" hidden></p>
+            </form>
+          </div>
+        </section>
+        <section id="settings-page-integrations" class="settings-page" data-settings-panel="integrations" aria-labelledby="heading-integrations" hidden>
+          <h3 id="heading-integrations">연동</h3>
+          <nav class="settings-subnav" aria-label="연동 종류"><button data-integration-page="github" type="button">GitHub</button><button id="settings-mcp" data-integration-page="mcp" type="button">MCP 서버</button><button id="settings-plugins" data-integration-page="plugins" type="button">플러그인</button></nav>
+          <div id="github-settings" data-integration-panel="github"></div>
+          <div id="mcp-settings" data-integration-panel="mcp" hidden></div>
+          <div id="plugin-settings" data-integration-panel="plugins" hidden></div>
+        </section>
+        <section id="settings-page-policy" class="settings-page" data-settings-panel="policy" aria-labelledby="heading-policy" hidden>
+          <h3 id="heading-policy">권한·실행</h3><div id="policy-settings"></div>
+        </section>
+        <section id="settings-page-notifications" class="settings-page" data-settings-panel="notifications" aria-labelledby="heading-notifications" hidden>
+          <h3 id="heading-notifications">알림</h3><div id="notification-settings"></div>
+        </section>
+        <section id="settings-page-display" class="settings-page" data-settings-panel="display" aria-labelledby="heading-display" hidden>
+          <h3 id="heading-display">화면</h3>
+          <div class="setting-card">
+            <label class="setting-field" for="settings-theme"><span>테마</span><select id="settings-theme"><option value="light">라이트</option><option value="dark">다크</option></select></label>
+            <label class="setting-field" for="settings-font"><span>글자 크기</span><select id="settings-font"></select><small class="setting-help">이 브라우저의 화면에 적용됩니다.</small></label>
+            <p id="display-saved" class="setting-status" role="status"></p>
+          </div>
+        </section>
+        <section id="settings-page-account" class="settings-page" data-settings-panel="account" aria-labelledby="heading-account" hidden>
+          <h3 id="heading-account">계정</h3>
+          <div class="setting-card"><div class="setting-fact"><span>접속 방식</span><strong id="account-status">확인 중</strong></div><div id="account-actions" class="setting-actions"></div><p id="account-error" class="settings-error" role="alert"></p></div>
+        </section>
+        <section id="settings-page-data" class="settings-page" data-settings-panel="data" aria-labelledby="heading-data" hidden>
+          <h3 id="heading-data">데이터</h3>
+          <div class="setting-card"><h4>대화 저장</h4>
+            <div class="setting-fact"><span>저장 위치</span><code id="data-storage-fact">—</code></div>
+            <div class="setting-fact"><span>저장 형식</span><strong id="data-format-fact">—</strong></div>
+          </div>
+          <div class="setting-card setting-danger"><h4>전체 대화 삭제</h4><p class="setting-help">목록의 대화를 휴지통으로 옮깁니다. 이 서버를 사용하는 다른 브라우저에도 적용됩니다.</p>
+            <button id="clear-history" type="button" data-variant="danger" aria-describedby="clear-history-help">전체 대화 삭제</button>
+            <p id="clear-history-help" class="setting-help" hidden>작업을 마친 뒤 전체 대화를 삭제할 수 있습니다.</p>
+            <p id="data-action-status" class="setting-status" role="status"></p>
+          </div>
+        </section>
+      </div>
+    </div>
   </dialog>
   <dialog id="usage-dialog" class="usage-dialog" aria-labelledby="usage-title">
     <div class="dialog-heading"><h2 id="usage-title">사용량</h2><div class="dialog-tools"><button id="refresh-usage" class="icon-button" title="사용량 새로고침" aria-label="사용량 새로고침">↻</button><button id="close-usage" class="icon-button" aria-label="사용량 닫기">×</button></div></div>
@@ -175,14 +232,14 @@
     <p id="knowledge-error" class="settings-error" role="alert" hidden></p>
   </dialog>
   <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">확인</h2><p id="confirm-text"></p><div><button id="confirm-cancel" class="secondary-button">취소</button><button id="confirm-ok" class="primary-button">삭제</button></div></dialog>
-  <dialog id="password-dialog" class="settings-dialog" aria-labelledby="password-title">
+  <dialog id="password-dialog" class="settings-dialog settings-surface" aria-labelledby="password-title">
     <form id="password-change-form">
       <div class="dialog-heading"><h2 id="password-title">비밀번호 변경</h2><button id="close-password" class="icon-button" type="button" aria-label="닫기">×</button></div>
       <label class="field-label" for="current-password">현재 비밀번호</label><div class="key-input-wrap"><input id="current-password" type="password" autocomplete="current-password" maxlength="1024" required></div>
       <label id="new-password-label" class="field-label" for="new-password">새 비밀번호</label><div class="key-input-wrap"><input id="new-password" type="password" autocomplete="new-password" maxlength="1024" required></div>
       <label class="field-label" for="confirm-password">새 비밀번호 확인</label><div class="key-input-wrap"><input id="confirm-password" type="password" autocomplete="new-password" maxlength="1024" required></div>
       <p id="password-error" class="settings-error" role="alert" hidden></p>
-      <button id="save-password" class="primary-button settings-save" type="submit">변경 후 다시 로그인</button>
+      <button id="save-password" data-variant="primary" type="submit">변경 후 다시 로그인</button>
     </form>
   </dialog>
   <div id="toast" class="toast" role="status" hidden></div>

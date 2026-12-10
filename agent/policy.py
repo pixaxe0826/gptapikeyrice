@@ -2,6 +2,7 @@
 from fnmatch import fnmatchcase
 from pathlib import Path
 import re
+import threading
 
 from provider import APIError
 from secure_backends import private_write
@@ -39,6 +40,8 @@ def rules(value):
 class Policy:
     def __init__(self, directory):
         self.path = Path(directory) / 'permission-rules.json'
+        self.execution_path = Path(directory) / 'execution-defaults.json'
+        self.lock = threading.RLock()
 
     def global_rules(self):
         try:
@@ -48,10 +51,38 @@ class Policy:
         except (OSError, ValueError) as exc:
             raise APIError('전역 권한 규칙을 읽지 못했습니다.', 503) from exc
 
+    def execution(self):
+        try:
+            data = json.loads(self.execution_path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            raise APIError('전역 실행 설정을 읽지 못했습니다.', 503) from exc
+        if not isinstance(data, dict):
+            raise APIError('전역 실행 설정을 확인하세요.')
+        return data
+
     def save(self, value):
-        value = rules(value)
-        private_write(self.path, encode(value).encode())
+        self.configure({'rules': value})
         return value
+
+    def configure(self, value):
+        from .workspaces import execution_changes
+        if not {'rules', 'execution'} & value.keys():
+            raise APIError('권한 규칙 또는 실행 설정을 확인하세요.')
+        updated_rules = rules(value['rules']) if 'rules' in value else None
+        changes = execution_changes(value['execution']) if 'execution' in value else {}
+        with self.lock:
+            previous = self.execution() if changes else None
+            if changes:
+                private_write(self.execution_path, encode(previous | changes).encode())
+            try:
+                if updated_rules is not None:
+                    private_write(self.path, encode(updated_rules).encode())
+            except OSError:
+                if previous is not None:
+                    private_write(self.execution_path, encode(previous).encode())
+                raise
 
     @staticmethod
     def plan_allows(name):
