@@ -363,12 +363,14 @@ class MCP:
         for name, config in servers.items():
             self.put(scope, name, config)
 
+    @staticmethod
+    def allowed(config, flags):
+        return (config['enabled'] and ('url' not in config or flags['internet'])
+                and ('command' not in config or flags['commands'] and flags['backend'] != 'container'))
+
     def connection(self, project, name, row):
         config, ref = row
-        project_data = self.router.projects.get(project)
-        flags = project_data['config']
-        if (not config['enabled'] or ('url' in config and not flags['internet'])
-                or ('command' in config and (not flags['commands'] or flags['backend']=='container'))):
+        if not self.allowed(config, self.router.projects.get(project)['config']):
             return None
         with self.lock:
             key = (project, name)
@@ -385,13 +387,13 @@ class MCP:
     def schemas(self, run, limit=96):
         available = {}
         project = run['project_id']
-        for name, row in self.effective(project).items():
+        for name, row in sorted(self.effective(project).items()):
             if len(available)>=limit:break
             try:
                 connection = self.connection(project, name, row)
                 if not connection:
                     continue
-                for tool in connection.discover():
+                for tool in sorted(connection.discover(), key=lambda tool: tool.name):
                     permission = row[0]['tool_permissions'].get(tool.name, row[0]['permission'])
                     if permission == 'deny':
                         continue

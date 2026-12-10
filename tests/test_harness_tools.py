@@ -4,6 +4,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from provider import APIError
+
 from agent.files import Files
 from agent.repository_rules import load
 from agent.search import glob_files, search_files
@@ -81,3 +83,31 @@ class HarnessToolsTests(unittest.TestCase):
         public = self.store.public(run['id'])
         self.assertEqual(public['plan'], steps)
         self.assertEqual([r['path'] for r in public['repository_rules']], ['CLAUDE.md', 'AGENTS.md', 'src/AGENTS.md'])
+
+    def test_small_core_and_stable_persisted_tool_groups(self):
+        data = self.root.parents[1]
+        router = ToolRouter(SimpleNamespace(store=self.store, server=SimpleNamespace(vault=KnowledgeVault(data))),
+                            data, data.parent / 'app')
+        self.addCleanup(router.close)
+        run, _ = self.store.create('chat', 'answer', 'request', {'model': 'model'}, [], self.project)
+        core = router.schemas(run)
+        names = [tool['name'] for tool in core]
+        self.assertIn('finish_answer', names)
+        self.assertIn('write_file', names)
+        self.assertNotIn('git_status', names)
+        self.assertNotIn('github_read_pr', names)
+        catalog = next(tool for tool in core if tool['name'] == 'load_tools')
+        self.assertNotIn('github', catalog['parameters']['properties']['groups']['items']['enum'])
+        with self.assertRaises(APIError):
+            router.execute('load_tools', {'groups': ['github']}, run, self.cancelled)
+        router.execute('load_tools', {'groups': ['web', 'git']}, run, self.cancelled)
+        with self.assertRaises(APIError):
+            router.execute('git_status', {}, run, self.cancelled)
+        reloaded = self.store.get(run['id'])
+        self.assertEqual(reloaded['config']['tool_groups'], ['git', 'web'])
+        self.assertIn('git_status', [tool['name'] for tool in router.schemas(reloaded)])
+        self.assertEqual(router.schemas(run), router.schemas(reloaded))
+        with patch.object(router.github, 'available', return_value=True):
+            router.execute('load_tools', {'groups': ['github']}, run, self.cancelled)
+            self.assertIn('github_read_pr', [tool['name'] for tool in router.schemas(run)])
+        self.assertNotIn('github_read_pr', [tool['name'] for tool in router.schemas(run)])
