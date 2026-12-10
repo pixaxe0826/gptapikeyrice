@@ -428,8 +428,14 @@ class Handler(BaseHTTPRequestHandler):
                     except AppError as exc:
                         vault_error = exc.message
                 settings = self.server.settings.load()
+                key_backend = {'MacKeychain': 'macOS Keychain', 'LinuxEncryptedStore': 'AES-GCM encrypted files'}.get(
+                    type(self.server.store.backend).__name__, 'Windows DPAPI' if os.name == 'nt' else 'Unavailable',
+                )
                 self.json({"app": APP_ID, **settings,
-                           "configured": configured, "anthropic_configured":self.server.claude.available(), "vault_error": vault_error})
+                           "configured": configured, "anthropic_configured":self.server.claude.available(), "vault_error": vault_error,
+                           "admin_configured": self.server.admin_store.path.exists(),
+                           "storage": {"key_backend": key_backend, "data_directory": str(self.server.vault.root),
+                                       "chat_format": "Markdown", "server_hosted": self.server.public_origin != self.server.origin}})
                 return
             if not path.startswith("/static/"):
                 raise AppError("파일을 찾을 수 없습니다.", 404)

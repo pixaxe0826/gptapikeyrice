@@ -5,10 +5,10 @@
   section.innerHTML=`<summary>Anthropic API 키</summary>
     <form autocomplete="off"><label for="anthropic-key">Claude API 키</label>
     <div class="admin-key-row"><input id="anthropic-key" type="password" required autocomplete="new-password" maxlength="512">
-    <button type="submit">연결</button></div></form>
-    <button id="anthropic-delete" type="button" class="text-button" hidden>키 삭제</button>
+    <button type="submit">Claude 키 저장</button></div></form>
+    <button id="anthropic-delete" type="button" class="text-button" hidden>Claude 키 삭제</button>
     <p id="anthropic-status" role="status"></p>`;
-  settings.append(section);
+  document.getElementById("provider-keys").insertBefore(section, document.getElementById("admin-settings"));
   const input=document.getElementById("anthropic-key"), status=document.getElementById("anthropic-status");
   const remove=document.getElementById("anthropic-delete");
   async function update(operation,changed=false){

@@ -129,7 +129,7 @@
     update(rows,current,busyIds){chats=rows;activeId=current;busy=new Set(busyIds);render();},
     chatTitle(id){return chats.find(c=>c.id===id)?.title||'';}
   };
-  const ready=a.ready.then(enabled=>enabled?refresh():null).catch(error=>w.notice(error.message));
+  const ready=a.ready.then(enabled=>enabled?refresh():false).catch(error=>{w.notice(error.message);return false;});
   window.addEventListener('gpt-agent-run-started',()=>refresh().catch(()=>{}));
   window.addEventListener('gpt-agent-event',event=>{if(event.detail.event.type==='settled')refresh().catch(()=>{});});
   window.addEventListener('focus',()=>refresh().catch(()=>{}));

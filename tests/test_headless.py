@@ -1,4 +1,6 @@
 from http.client import HTTPConnection
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import sys
@@ -6,7 +8,9 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
+from agent.headless import main as headless
 from agent.store import TERMINAL
 from app import ChatServer
 from provider import APIError
@@ -153,6 +157,13 @@ class HeadlessTests(unittest.TestCase):
         preview = checkpoints.preview(run['id'])
         self.assertTrue(preview['can_restore'])
         self.assertIn('+before', preview['files'][1]['diff'])
+        with patch('agent.headless.authenticated_request', return_value=lambda path, body: (preview, {})) as connect:
+            output = StringIO()
+            with redirect_stdout(output):
+                code = headless(['--server', self.server.origin, '--checkpoint', run['id'], '--json'], None)
+            connect.assert_called_once_with(self.server.origin)
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(output.getvalue()), preview)
         with self.assertRaises(APIError):
             checkpoints.restore(run['id'], 'unreviewed')
         self.assertEqual(checkpoints.restore(run['id'], preview['preview_token'])['restored'],

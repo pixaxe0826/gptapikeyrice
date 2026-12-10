@@ -5,12 +5,12 @@
   section.innerHTML=`<summary>GitHub</summary>
     <form autocomplete="off"><label for="github-token">Fine-grained 개인 액세스 토큰</label>
     <div class="admin-key-row"><input id="github-token" type="password" required autocomplete="new-password" maxlength="512">
-    <button type="submit">연결</button></div></form>
+    <button type="submit">GitHub 토큰 저장</button></div></form>
     <div class="agent-actions"><button id="github-reload" type="button">연결 확인</button>
-    <button id="github-delete" type="button" hidden>토큰 삭제</button></div>
+    <button id="github-delete" type="button" hidden>GitHub 토큰 삭제</button></div>
     <p id="github-status" role="status"></p><ul id="github-repos"></ul>
     <button id="github-more" type="button" hidden>다음 페이지</button>`;
-  settings.append(section);
+  document.getElementById("integration-settings").append(section);
   const $=id=>document.getElementById(id);
   let page=1;
   function render(info){

@@ -4,18 +4,23 @@
   const $=id=>document.getElementById(id);
   const tab=document.createElement("button");tab.dataset.tab="plugins";tab.textContent="플러그인";$("agent-tabs").append(tab);
   const panel=document.createElement("section");panel.id="agent-plugins";panel.className="agent-section";panel.hidden=true;
-  panel.innerHTML=`<label>범위 <select id="plugins-scope"><option value="project">현재 프로젝트</option><option value="global">전역</option></select></label>
+  panel.innerHTML=`<label>범위 <select id="plugins-scope"><option value="global">전역</option><option value="project">현재 프로젝트</option></select></label>
   <form id="plugins-install"><label>설치 원본 <select id="plugins-source-type"><option value="folder">서버 로컬 폴더</option><option value="git">Git URL</option></select></label>
   <label>위치 <input id="plugins-source" required autocomplete="off"></label><button type="submit">설치</button></form><div id="plugins-list"></div>`;
   workspace.panel.append(panel);
+  function pickScope() {
+    if (!workspace.projectId) $("plugins-scope").value = "global";
+    $("plugins-scope").querySelector('[value="project"]').disabled = !workspace.projectId;
+  }
   const current=()=>({scope:$("plugins-scope").value,project_id:workspace.projectId});
   async function refresh(){
+    pickScope();
     const selection=current(), list=$("plugins-list");
-    if(selection.scope==="project"&&!selection.project_id){list.textContent="프로젝트를 먼저 선택하세요.";return;}
     const query=new URLSearchParams({...selection,project_id:selection.project_id||""});
     const {plugins}=await agent.api("/api/plugins?"+query);
     if(JSON.stringify(selection)!==JSON.stringify(current()))return;
     list.replaceChildren();
+    if (!plugins.length) list.textContent = "설치된 플러그인이 없습니다.";
     for(const plugin of plugins){
       const card=document.createElement("details"), summary=document.createElement("summary");
       summary.textContent=plugin.name+" "+plugin.version+" · "+(plugin.enabled?"활성":"비활성");
@@ -45,5 +50,6 @@
     });
   };
   $("plugins-scope").onchange=()=>workspace.action(refresh);
+  window.addEventListener("gpt-project-selected",pickScope);
   window.addEventListener("gpt-agent-panel-refresh",event=>{if(event.detail.tab==="plugins")workspace.action(refresh);});
 })();

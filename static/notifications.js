@@ -14,7 +14,7 @@
     <label class="toggle-row"><span>저장된 주소 삭제</span><input id="remove-webhook" type="checkbox"></label>
     <div class="agent-actions"><button id="save-notifications" type="button">알림 설정 저장</button><button id="test-webhook" type="button">웹훅 연결 시험</button></div>
     <p id="notifications-status" class="field-hint" role="status"></p>`;
-  document.getElementById("settings-dialog").append(section);
+  document.getElementById("settings-danger").before(section);
   const $ = id => document.getElementById(id);
   let prefs = {browser_events:[], webhook_events:[], webhook_configured:false};
   const report = text => { $("notifications-status").textContent = text; };

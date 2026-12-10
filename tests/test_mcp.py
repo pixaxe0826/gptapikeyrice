@@ -138,6 +138,19 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
         self.assertEqual(self.router.execute('mcp__echo__echo', {'text': 'hello'}, self.run, lambda: False)
                          ['mcp_result']['content'][0]['text'], 'hello')
 
+    def test_global_connection_uses_its_own_working_directory(self):
+        self.setup_stdio()
+        config, credentials = self.router.mcp.configuration('')['echo']
+        del config['env_names']
+        config['args'] = [str(Path(self.project['root']) / 'echo.py')]
+        config['env'] = json.loads(self.secrets[credentials])['env']
+        self.router.mcp.put('', 'echo', config)
+        self.router.mcp.refresh(None, 'echo')
+        listing = self.router.mcp.listing(None, '')[0]
+        self.assertEqual(listing['protocol'], '2026-07-28')
+        self.assertIn('echo', [tool['name'] for tool in listing['tools']])
+        self.assertEqual(self.router.mcp.connections[(None, 'echo')].cwd, (self.store.directory / 'mcp-global').resolve())
+
     def test_streamable_http_uses_version_and_auth(self):
         namespace = {'LEGACY': False}
         exec(ECHO, namespace)
