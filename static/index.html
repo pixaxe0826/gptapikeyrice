@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko" data-theme="dark">
+<html lang="ko" data-loading>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -22,6 +22,7 @@
   <script src="/static/agent-panel.js" defer></script>
   <script src="/static/file-links.js" defer></script>
   <script src="/static/agent-execution.js" defer></script>
+  <script src="/static/agent-policy.js" defer></script>
   <script src="/static/agent-mcp.js" defer></script>
   <script src="/static/agent-plugins.js" defer></script>
   <script src="/static/github-settings.js" defer></script>
@@ -31,12 +32,14 @@
   <script src="/static/personal-memory.js" defer></script>
   <script src="/static/verification.js" defer></script>
   <script src="/static/evidence.js" defer></script>
+  <script src="/static/evidence-display.js" defer></script>
   <script src="/static/agent-progress.js" defer></script>
-  <script src="/static/app.js" defer></script>
   <script src="/static/projects.js" defer></script>
+  <script src="/static/app.js" defer></script>
   <script src="/static/chat-actions.js" defer></script>
 </head>
 <body>
+  <p id="startup-state" role="status">GPT Local을 불러오는 중…</p>
   <div class="app-shell">
     <button id="sidebar-overlay" class="sidebar-overlay" aria-label="메뉴 닫기" hidden></button>
     <aside id="sidebar" class="sidebar" aria-label="대화 메뉴">
@@ -98,37 +101,51 @@
     </form>
   </dialog>
   <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+    <div class="dialog-heading"><h2 id="settings-title">설정</h2><button id="close-settings" class="icon-button" type="button" aria-label="설정 닫기">×</button></div>
     <form id="key-form" autocomplete="off">
-      <div class="dialog-heading"><h2 id="settings-title">설정</h2><button id="close-settings" class="icon-button" type="button" aria-label="설정 닫기">×</button></div>
       <section class="settings-section">
-      <label class="field-label" for="api-key">OpenAI API 키 <span id="saved-label" class="badge"></span></label>
-      <div class="key-input-wrap"><input id="api-key" type="password" name="openai-api-key" placeholder="sk-…" autocomplete="off" spellcheck="false" maxlength="512"><button id="reveal-key" type="button" aria-label="입력 중인 키 표시">보기</button></div>
-      <p class="field-hint">운영체제 보안 저장소에 보관</p>
-      </section><section class="settings-section">
+        <h3>모델 및 추론</h3>
         <div class="field-label"><label for="model-list">계정 모델</label><button id="refresh-models" class="icon-button" type="button" title="키 저장 후 모델 새로고침" aria-label="키 저장 후 모델 새로고침">↻</button></div>
         <input id="model-search" type="search" placeholder="모델 검색" aria-label="모델 검색" autocomplete="off">
         <select id="model-list" size="5" aria-label="계정 모델 목록"></select>
         <p id="models-status" class="field-hint" role="status">키 저장 후 조회</p>
-        <p class="field-hint">현재·새 대화에 적용 · 질문·코드는 OpenAI로 전송</p>
+        <p id="model-provider-fact" class="field-hint"></p>
         <input id="model-id" type="hidden" value="gpt-6.1-sol">
         <details class="manual-model"><summary>모델 ID 직접 입력</summary><label class="sr-only" for="model-manual">모델 ID</label><input id="model-manual" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]{0,127}" maxlength="128" autocomplete="off" spellcheck="false"></details>
         <label class="field-label reasoning-label" for="reasoning-effort">추론 수준</label><select id="reasoning-effort" aria-describedby="reasoning-hint"><option value="default">모델 기본</option></select><p id="reasoning-hint" class="field-hint">모델별로 기억 · 다음 요청부터 적용</p>
-      </section><section class="settings-section">
-      <label class="toggle-row"><div><strong>대화 간 지식 공유</strong><small>관련 발췌를 함께 전송</small></div><input id="use-knowledge" type="checkbox" checked></label>
-      <div class="setting-value"><span>대화 저장</span><span class="badge">이 PC · Markdown</span></div>
-      </section>
-      <details class="advanced-settings"><summary>고급 설정</summary>
         <label class="field-label" for="output-limit">출력 토큰 <span>추론 포함</span></label><input id="output-limit" type="number" min="1024" max="128000" step="1" value="16384" required>
-        <label class="toggle-row"><strong>스트리밍</strong><input id="streaming" type="checkbox" checked></label>
-        <div class="settings-secondary"><button id="delete-key" type="button" hidden>키 삭제</button><button id="clear-history" type="button">전체 대화 삭제</button></div>
-      </details>
-      <p id="settings-error" class="settings-error" role="alert" hidden></p>
-      <button id="save-key" class="primary-button settings-save" type="submit">저장</button>
+        <button id="save-key" class="primary-button settings-save" type="submit">모델 설정 저장</button>
+      </section>
     </form>
+    <section id="provider-keys" class="settings-section">
+      <h3>Provider 키</h3><p id="key-storage-fact" class="field-hint"></p>
+      <form id="openai-key-form" autocomplete="off">
+        <label class="field-label" for="api-key">OpenAI API 키 <span id="saved-label" class="badge"></span></label>
+        <div class="key-input-wrap"><input id="api-key" type="password" name="openai-api-key" placeholder="sk-…" autocomplete="new-password" spellcheck="false" maxlength="512" required><button id="reveal-key" type="button" aria-label="입력 중인 키 표시">보기</button></div>
+        <div class="agent-actions"><button id="save-openai-key" type="submit">OpenAI 키 저장</button><button id="delete-key" type="button" hidden>OpenAI 키 삭제</button></div>
+      </form>
+      <details id="admin-settings" class="admin-settings"><summary>OpenAI 관리자 키 <span id="admin-key-status" class="badge">선택</span></summary>
+        <form id="admin-key-form" autocomplete="off"><label class="field-label" for="admin-key">사용량·비용 읽기 권한</label><div class="admin-key-row"><input id="admin-key" type="password" placeholder="Admin API key" autocomplete="new-password" spellcheck="false" maxlength="512" required><button id="save-admin-key" type="submit">관리자 키 저장</button></div></form>
+        <div class="usage-links"><a href="https://platform.openai.com/settings/organization/admin-keys" target="_blank" rel="noopener noreferrer">관리자 키 관리 ↗</a><button id="delete-admin-key" class="text-button" type="button" hidden>OpenAI 관리자 키 삭제</button></div>
+        <p id="admin-key-error" class="settings-error" role="alert" hidden></p>
+      </details>
+    </section>
+    <section id="integration-settings" class="settings-section">
+      <h3>연결</h3><div class="agent-actions"><button id="settings-mcp" type="button">MCP 서버</button><button id="settings-plugins" type="button">플러그인</button></div>
+    </section>
+    <section id="display-settings" class="settings-section"><h3>화면</h3><button id="settings-theme" type="button">테마 전환</button></section>
+    <details id="advanced-settings" class="settings-section"><summary>고급 설정</summary>
+      <label class="toggle-row"><div><strong>대화 간 지식 공유</strong><small>관련 발췌를 함께 전송</small></div><input id="use-knowledge" type="checkbox" checked></label>
+      <label class="toggle-row"><strong>스트리밍</strong><input id="streaming" type="checkbox" checked></label>
+      <p id="data-storage-fact" class="field-hint"></p>
+      <button id="settings-policy" type="button">권한·실행 설정</button>
+    </details>
+    <section id="settings-danger" class="settings-section"><h3>데이터 관리</h3><button id="clear-history" type="button">전체 대화 삭제</button></section>
+    <p id="settings-error" class="settings-error" role="alert" hidden></p>
   </dialog>
   <dialog id="usage-dialog" class="usage-dialog" aria-labelledby="usage-title">
     <div class="dialog-heading"><h2 id="usage-title">사용량</h2><div class="dialog-tools"><button id="refresh-usage" class="icon-button" title="사용량 새로고침" aria-label="사용량 새로고침">↻</button><button id="close-usage" class="icon-button" aria-label="사용량 닫기">×</button></div></div>
-    <div class="usage-heading"><h3>이 PC</h3><span id="usage-period" class="badge"></span></div>
+    <div class="usage-heading"><h3>이 GPT Local 인스턴스</h3><span id="usage-period" class="badge"></span></div>
     <div class="usage-grid">
       <div class="usage-metric"><span>입력 토큰</span><strong id="local-input">—</strong></div><div class="usage-metric"><span>출력 토큰</span><strong id="local-output">—</strong></div><div class="usage-metric"><span>합계 토큰</span><strong id="local-total">—</strong></div><div class="usage-metric"><span>응답</span><strong id="local-requests">—</strong></div>
     </div>
@@ -144,11 +161,6 @@
       </div>
       <div class="usage-links"><a href="https://platform.openai.com/usage" target="_blank" rel="noopener noreferrer">공식 사용량 ↗</a><span id="usage-updated"></span></div>
     </section>
-    <details id="admin-settings" class="admin-settings"><summary>관리자 키 <span id="admin-key-status" class="badge">선택</span></summary>
-      <form id="admin-key-form" autocomplete="off"><label class="field-label" for="admin-key">사용량·비용 읽기 권한</label><div class="admin-key-row"><input id="admin-key" type="password" placeholder="Admin API key" autocomplete="off" spellcheck="false" maxlength="512" required><button id="save-admin-key" class="primary-button" type="submit">연결</button></div></form>
-      <div class="usage-links"><a href="https://platform.openai.com/settings/organization/admin-keys" target="_blank" rel="noopener noreferrer">관리자 키 관리 ↗</a><button id="delete-admin-key" class="text-button" hidden>키 삭제</button></div>
-      <p class="field-hint">운영체제 보안 저장소에 보관 · 채팅 키와 별도</p>
-    </details>
     <p id="usage-error" class="settings-error" role="alert" hidden></p>
   </dialog>
   <dialog id="knowledge-dialog" class="knowledge-dialog" aria-labelledby="knowledge-title">

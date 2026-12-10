@@ -372,7 +372,10 @@ class MCP:
 
     def connection(self, project, name, row):
         config, ref = row
-        if not self.allowed(config, self.router.projects.get(project)['config']):
+        flags = self.router.projects.get(project)['config'] if project else {
+            'internet': True, 'commands': True, 'backend': 'local',
+        }
+        if not self.allowed(config, flags):
             return None
         with self.lock:
             key = (project, name)
@@ -380,7 +383,14 @@ class MCP:
             if existing and (existing.config != config or existing.ref != ref):
                 self.connections.pop(key).close()
             if key not in self.connections:
-                cwd = self.router.files.path(project, config.get('cwd', '.'), directory=True)
+                if project:
+                    cwd = self.router.files.path(project, config.get('cwd', '.'), directory=True)
+                else:
+                    root = (self.store.directory / 'mcp-global').resolve()
+                    root.mkdir(mode=0o700, exist_ok=True)
+                    cwd = (root / config.get('cwd', '.')).resolve()
+                    if not cwd.is_relative_to(root) or not cwd.is_dir():
+                        raise APIError('전역 연결 시험의 작업 폴더는 MCP 시험 폴더 내부여야 합니다.')
                 secrets = json.loads(self.credentials(ref).load()) if ref else {}
                 self.connections[key] = Connection(config, secrets, cwd)
                 self.connections[key].ref = ref
@@ -462,14 +472,15 @@ class MCP:
         values = []
         for name, (config, credentials) in rows.items():
             with self.lock:
-                connection = self.connections.get((project, name))
+                connection = self.connections.get((project if scope else None, name))
             status = connection.status() if connection else {'status': 'idle' if config['enabled'] else 'disabled', 'tools': [], 'logs': ''}
             values.append({'name': name, 'config': config, 'inherits': name not in scoped,
                            'credentials_stored': bool(credentials), **status})
         return values
 
     def refresh(self, project, name):
-        row = self.effective(project).get(name)
+        rows = self.effective(project) if project else self.configuration('')
+        row = rows.get(name)
         if row:
             connection = self.connection(project, name, row)
             if connection:

@@ -252,8 +252,13 @@ class ToolRouter:
             unavailable.update(('execution', 'git', 'browser'))
         if not config['internet']:
             unavailable.update(('web', 'github'))
-        elif not self.github.available():
-            unavailable.add('github')
+        else:
+            try:
+                github_token_available = bool(self.github.token(optional=True))
+            except (APIError, OSError):
+                github_token_available = False
+            if not github_token_available:
+                unavailable.add('github')
         if not config['memory'] or not run['config'].get('use_knowledge', True):
             unavailable.add('recall')
         if not any(self.mcp.allowed(row[0], config) for row in self.mcp.effective(project['id']).values()):
@@ -737,7 +742,7 @@ class ToolRouter:
             elif action=='toggle':self.mcp.set_enabled(scope,name,body.get('enabled'))
             elif action=='remove':self.mcp.remove(scope,name)
             elif action=='import':self.mcp.import_config(scope,body.get('toml'))
-            elif action=='refresh' and project:self.mcp.refresh(project,name)
+            elif action=='refresh':self.mcp.refresh(project if scope else None,name)
             else:raise APIError('MCP 작업을 확인하세요.')
             handler.json({'servers':self.mcp.listing(project,scope)});return True
         if path=='/api/policy':

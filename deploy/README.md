@@ -22,13 +22,17 @@ Docker Engine과 Compose 플러그인이 설치된 x86_64/arm64 서버에서 실
 
 ## MCP 서버
 
-Compose 애플리케이션 안의 MCP 실행 파일과 프로젝트 디렉터리를 기준으로 **MCP** 설정을 저장합니다. stdio 서버는 앱 서비스 계정으로 시작됩니다. 프로젝트의 명령 허용이 필요합니다. Streamable HTTP는 프로젝트 인터넷 허용과 HTTPS 또는 루프백 주소가 필요합니다. HTTP의 루프백은 앱이 실행 중인 네트워크 환경을 가리킵니다. 인증 값은 암호화된 앱 데이터 저장소에 저장됩니다. UI의 연결 확인으로 버전·도구·로그를 확인하고 `permission` 또는 `tool_permissions`로 실행 승인 방식을 선택합니다.
+앱이 실행 중인 환경의 MCP 실행 파일과 프로젝트 디렉터리를 기준으로 **MCP** 설정을 저장합니다. stdio 서버는 앱 서비스 계정으로 시작됩니다. 프로젝트의 명령 허용이 필요합니다. Streamable HTTP는 프로젝트 인터넷 허용과 HTTPS 또는 루프백 주소가 필요합니다. HTTP의 루프백은 앱이 실행 중인 네트워크 환경을 가리킵니다. 인증 값은 암호화된 앱 데이터 저장소에 저장됩니다. **연결 시험**으로 버전·도구·로그를 확인합니다. 프로젝트가 없어도 전역 서버를 설정하고 시험할 수 있습니다. `permission` 또는 `tool_permissions`로 실행 승인 방식을 선택합니다.
 
 ## 헤드리스 실행 API
 
-`POST /api/auth/login`의 세션 쿠키로 `POST /api/runs/headless`를 인증합니다. 다른 변경 API와 동일하게 서버의 `Origin`과 `X-GPT-Request: 1` 헤더를 보냅니다. JSON은 `project`(서버의 프로젝트 ID 또는 폴더), `prompt`, 선택적인 `unattended`(기본 true), `model`을 받습니다. `GET /api/runs/<id>` 또는 `/events`에서 진행을 보고 `GET /api/runs/<id>/result`에서 답변, 근거, 변경 파일, 종료 상태를 읽습니다. 결과는 일반 프로젝트 채팅에도 표시됩니다. 파일 변경에는 셸 작업 등 실행 전후 프로젝트에서 관찰한 변경이 포함됩니다.
+`POST /api/auth/login`의 세션 쿠키로 `POST /api/runs/headless`를 인증합니다. 다른 변경 API와 동일하게 서버의 `Origin`과 `X-GPT-Request: 1` 헤더를 보냅니다. JSON은 `project`(서버의 프로젝트 ID 또는 폴더), `prompt`, 선택적인 `unattended`(기본 true), `model`, `plan`(기본 false)을 받습니다. `GET /api/runs/<id>` 또는 `/events`에서 진행을 보고 `GET /api/runs/<id>/result`에서 답변, 근거, 변경 파일, 체크포인트, 종료 상태를 읽습니다. 결과는 일반 프로젝트 채팅에도 표시됩니다. 관찰된 변경 파일 목록에는 셸 작업으로 변경된 파일도 포함될 수 있습니다.
 
-프로젝트 설정에서 `check_command`의 argv 배열과 프로젝트 및 전역 권한 규칙을 관리합니다. 무인 실행에서 승인 필요 규칙은 즉시 거절됩니다. `python app.py run --server <origin> --project <id> --prompt "..." --json`은 비밀번호를 대화형으로 입력받습니다.
+권한·실행 설정에서 완료 검사 명령과 프로젝트 및 전역 권한 규칙을 관리합니다. 무인 실행에서 승인 필요 규칙은 즉시 거절됩니다. `python app.py run --server <origin> --project <id> --prompt "..." --json`은 비밀번호를 대화형으로 입력받습니다. 명령에 `--plan`을 추가하면 읽기 전용 계획을 작성합니다.
+
+`python app.py run --server <origin> --checkpoint <run-id>`로 복원 diff를 확인합니다. 검토한 토큰을 `--restore-checkpoint <preview-token>`에 제공하면 기록된 파일 쓰기와 패치를 되돌립니다. API는 `GET /api/runs/<id>/checkpoint`로 미리보기를 반환하고, 같은 경로의 POST에서 `preview_token`을 받습니다. 이후 변경된 파일이 있으면 복원이 거절됩니다. 셸로 변경한 파일과 설치, 네트워크 요청, push는 복원 범위에서 제외됩니다.
+
+알림 설정에서 브라우저 알림과 웹훅 이벤트를 선택할 수 있습니다. 웹훅은 공개 HTTPS 주소에 대화 제목, 상태, 링크를 보냅니다. 저장한 주소는 키와 같은 암호화 백엔드에서 관리됩니다.
 
 ## 저장소 검색과 작업 계획
 

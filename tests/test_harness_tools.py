@@ -107,7 +107,9 @@ class HarnessToolsTests(unittest.TestCase):
         self.assertEqual(reloaded['config']['tool_groups'], ['git', 'web'])
         self.assertIn('git_status', [tool['name'] for tool in router.schemas(reloaded)])
         self.assertEqual(router.schemas(run), router.schemas(reloaded))
-        with patch.object(router.github, 'available', return_value=True):
+        with patch.object(router.github, 'token', return_value='disposable-fixture'):
             router.execute('load_tools', {'groups': ['github']}, run, self.cancelled)
             self.assertIn('github_read_pr', [tool['name'] for tool in router.schemas(run)])
         self.assertNotIn('github_read_pr', [tool['name'] for tool in router.schemas(run)])
+        with patch.object(router.github, 'token', side_effect=APIError('Credential unavailable')):
+            self.assertNotIn('github_read_pr', [tool['name'] for tool in router.schemas(run)])
