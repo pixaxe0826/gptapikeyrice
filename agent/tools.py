@@ -148,6 +148,20 @@ VERIFICATION_TOOLS=[
     function('verify_local_citations','Check local file citations in text against this project. The verifier makes no model/API calls. Returns counts and a report URL; full source excerpts stay in the report.',{'text':S}),
 ]
 
+OPTIONAL_GROUPS = {
+    'execution': ('Runtime details and shell scripts', ('runtime_info', 'shell_script')),
+    'git': ('Local repository status, history and operations', tuple(
+        tool['name'] for tool in COMMAND_TOOLS if tool['name'].startswith('git_'))),
+    'github': ('GitHub repositories, pull requests and checks', tuple(tool['name'] for tool in GITHUB_TOOLS)),
+    'browser': ('Project previews and browser inspection', tuple(tool['name'] for tool in WEB_TOOLS[2:])),
+    'web': ('Public web search and source retrieval', ('fetch_url', 'web_search')),
+    'recall': ('Search chats and manage saved user memories', tuple(tool['name'] for tool in MEMORY_TOOLS)),
+    'verification': ('Verify local citations', ('verify_local_citations',)),
+    'mcp': ('Discover tools from enabled MCP servers', ()),
+    'skills': ('Read an enabled plugin skill', ('load_skill',)),
+}
+TOOL_GROUP = {name: group for group, (_, names) in OPTIONAL_GROUPS.items() for name in names}
+
 
 def validate(schema, value, location='arguments'):
     kind=schema.get('type')
@@ -206,8 +220,56 @@ class ToolRouter:
         return self.projects.for_chat(project_id,chat_id,title)
 
     def schemas(self,run):
-        official=self.definitions if self.github.available() else [d for d in self.definitions if not d['name'].startswith('github_')]
-        return official+self.mcp.schemas(run,max(0,128-len(official)))
+        catalog = self.tool_catalog(run)
+        loaded = set(run['config'].get('tool_groups', ())) & catalog.keys()
+        definitions = [tool for tool in self.definitions
+                       if tool['name'] not in TOOL_GROUP or TOOL_GROUP[tool['name']] in loaded]
+        remaining = {name: description for name, description in catalog.items() if name not in loaded}
+        if remaining:
+            definitions.append(function(
+                'load_tools',
+                'Load groups for the following round. ' + '; '.join(
+                    name + ': ' + description for name, description in remaining.items()),
+                {'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(remaining)}}},
+            ))
+        if 'mcp' in loaded:
+            definitions += self.mcp.schemas(run, 128 - len(definitions))
+        else:
+            run.pop('mcp_tools', None)
+        run['offered_tools'] = {tool['name'] for tool in definitions}
+        return definitions
+
+    def tool_catalog(self, run):
+        project = self.projects.get(run['project_id'])
+        config = project['config']
+        unavailable = set()
+        if not config['internet']:
+            unavailable.update(('web', 'github'))
+        elif not self.github.available():
+            unavailable.add('github')
+        if not config['memory'] or not run['config'].get('use_knowledge', True):
+            unavailable.add('recall')
+        if not any(self.mcp.allowed(row[0], config) for row in self.mcp.effective(project['id']).values()):
+            unavailable.add('mcp')
+        if not self.plugins.catalog(project['id']):
+            unavailable.add('skills')
+        return {name: description for name, (description, _) in OPTIONAL_GROUPS.items() if name not in unavailable}
+
+    def load_tools(self, args, run, cancelled):
+        catalog = self.tool_catalog(run)
+        groups = args.get('groups') if isinstance(args, dict) else None
+        if (not isinstance(groups, list) or not groups or len(groups) > len(OPTIONAL_GROUPS)
+                or any(not isinstance(group, str) or group not in catalog for group in groups)):
+            raise APIError('사용할 수 있는 도구 그룹을 선택하세요.')
+        self.authorize('load_tools', args, run, cancelled)
+        loaded = set(run['config'].get('tool_groups', ())) | set(groups)
+        config = dict(run['config'], tool_groups=[name for name in OPTIONAL_GROUPS if name in loaded])
+        self.store.update(run['id'], config=config)
+        run['config'].update(config)
+        result = {'loaded': [name for name in catalog if name in loaded]}
+        if 'skills' in groups:
+            result['skills'] = self.plugins.catalog(run['project_id'])
+        return result
 
     def run_config(self,project_id):
         project=self.projects.get(project_id);settings=project['config']
@@ -218,13 +280,11 @@ class ToolRouter:
         project=self.projects.get(run['project_id'])
         rules=repository_rules.load(self.files,run['project_id'])
         repository_rules.observe(self.store,run,rules)
-        skills=self.plugins.catalog(run['project_id'])
-        skill_context='\nAvailable plugin skills (use load_skill for instructions): '+encode(skills)[:5000] if skills else ''
         repository_context=''.join('\nRepository instructions from '+r['path']+' (root scope):\n'+r['text'] for r in rules)
         return ('Current project: '+project['name']+'\nCurrent chat id: '+run['chat_id']+'\nProject root: '+project['root']+'\nOS: '+sys.platform+'; Python interpreter: '+str(coding_python() or 'not installed; install Python for Python project commands')+
                 '\nUse project-relative paths and actual available executables. Write runnable files, run checks, inspect failure logs, then fix them.'+
                 '\nThis directory is shared by project chats. Other chats may edit files concurrently. Read current content/hash before edits; on a conflict read again and merge. Never force-overwrite another chat or assume its work is complete.'+
-                '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+repository_context+skill_context+
+                '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+repository_context+
                 '\nUse repository_rules for the target path before editing or running a command in a nested directory. The nearest file of each name takes precedence within its directory.'+
                 '\nWhen asked to remember/update/forget, use memory tools and report success only after saving. Stable user preferences and confirmed decisions may be stored with exact user evidence.'+
                 '\nRelevant original messages from this chat and other chats in the SAME project are retrieved automatically, including compressed history. Use their evidence IDs when relying on them so the answer links to the exact source conversation/message. A summary is incomplete; search_chats/read_chat can retrieve more. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.\n'+DECISION_POLICY+'\n'+self.memory.context(run))
@@ -297,6 +357,10 @@ class ToolRouter:
         except Exception:self.store.event(run['id'],'memory.warning',{'note':'자동 기억 추출을 완료하지 못했습니다. 대화와 실행 결과는 보존됐습니다.'})
 
     def execute(self,name,args,run,cancelled):
+        if name == 'load_tools':
+            return self.load_tools(args, run, cancelled)
+        if 'offered_tools' in run and name not in run['offered_tools']:
+            raise APIError('이 라운드의 도구 목록을 확인하세요. 다른 도구 그룹은 load_tools로 불러오세요.')
         if name.startswith('mcp__'):
             if not isinstance(args,dict) or len(encode(args))>200000:
                 raise APIError('MCP 도구 인자를 확인하세요.')

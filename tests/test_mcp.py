@@ -82,6 +82,10 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
 
     def test_stdio_current_and_full_redacted_journal_payload(self):
         self.setup_stdio()
+        names = [definition['name'] for definition in self.router.schemas(self.run)]
+        self.assertFalse(any(name.startswith('mcp__') for name in names))
+        self.assertEqual(self.router.mcp.connections, {})
+        self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
         schema = {definition['name']: definition for definition in self.router.schemas(self.run)}['mcp__echo__echo']
         self.assertFalse(schema['strict'])
         self.assertIn('anyOf', schema['parameters']['properties']['text'])
@@ -102,6 +106,7 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
 
     def test_legacy_crash_and_project_override(self):
         self.setup_stdio(legacy=True)
+        self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
         self.router.schemas(self.run)
         self.assertEqual(self.router.mcp.listing(self.pid, self.pid)[0]['protocol'], '2025-11-25')
         with self.assertRaises(APIError):
@@ -113,6 +118,8 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
                          ['mcp_result']['content'][0]['text'], 'restarted')
         self.router.mcp.set_enabled(self.pid, 'echo', False)
         self.assertNotIn('mcp__echo__echo', [item['name'] for item in self.router.schemas(self.run)])
+        with self.assertRaises(APIError):
+            self.router.execute('mcp__echo__echo', {'text': 'blocked'}, self.run, lambda: False)
         self.router.mcp.remove(self.pid, 'echo')
         self.assertTrue(self.secrets)
         self.assertEqual(len(function_name('echo', 'x.y' * 80)), 64)
@@ -144,6 +151,7 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
         self.addCleanup(endpoint.shutdown)
         self.router.mcp.put(self.pid, 'http', {'url': f'http://127.0.0.1:{endpoint.server_port}/mcp',
                                                'permission':'auto', 'bearer_token':'disposable-mcp-test-auth'})
+        self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
         self.router.schemas(self.run)
         response = self.router.execute('mcp__http__echo', {'text': 'hello'}, self.run, lambda: False)
         self.assertEqual(response['mcp_result']['content'][0]['text'], 'hello')
