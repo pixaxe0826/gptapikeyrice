@@ -68,6 +68,7 @@ def main(argv, create_server):
     parser.add_argument('--prompt', required=True)
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--model')
+    parser.add_argument('--plan', action='store_true', help='Generate a read-only plan')
     parser.add_argument('--worktree',action='store_true')
     parser.add_argument('--branch',help='Optional branch name for --worktree')
     parser.add_argument('--server', help='Origin of a running password-protected GPT Local server')
@@ -76,7 +77,8 @@ def main(argv, create_server):
     args = parser.parse_args(argv)
     if args.interactive_approvals and not args.server:
         parser.error('--interactive-approvals requires --server')
-    body = {'project': args.project, 'prompt': args.prompt, 'unattended': not args.interactive_approvals}
+    body = {'project': args.project, 'prompt': args.prompt, 'unattended': not args.interactive_approvals,
+            'plan': args.plan}
     if args.worktree or args.branch:
         body.update(worktree=True,branch=args.branch)
     if args.model:

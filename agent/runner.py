@@ -97,6 +97,9 @@ class RunManager:
             visible=[m for m in chat['messages'][:-1] if m['role']=='user' or m['status']=='complete']
             if not visible or visible[-1]['role']!='user': raise APIError('저장된 질문을 확인하세요.')
             if type(body.get('use_knowledge',True)) is not bool:raise APIError('기억 사용 설정을 확인하세요.')
+            mode = body.get('mode', chat.get('run_mode', 'act'))
+            if mode not in ('plan', 'act'):
+                raise APIError('계획 또는 실행 모드를 선택하세요.')
             history=[{'role':m['role'],'content':m['content']} for m in visible]
             settings=self.server.settings.load()
             config={'model':chat['model'],'provider':provider_for(chat['model']),'reasoning_effort':chat['reasoning_effort'],
@@ -104,7 +107,7 @@ class RunManager:
                     'message_ids':[m['id'] for m in chat['messages']],
                     'visible_hashes':[hashlib.sha256((m['role']+'\n'+m['content']).encode()).hexdigest() for m in chat['messages'][:-1]],
                     'source_message_id':visible[-1]['id'],'prompt':visible[-1]['content'],
-                    'use_knowledge':bool(body.get('use_knowledge',True))}
+                    'use_knowledge':bool(body.get('use_knowledge',True)), 'mode':mode}
             config['message_offset']=chat.get('message_offset',0)
             project_id=body.get('project_id')
             if hasattr(self.router,'prepare_project'):
@@ -138,6 +141,9 @@ class RunManager:
         prompt, ref = body.get('prompt'), body.get('project')
         unattended = body.get('unattended', True)
         worktree, branch = body.get('worktree',False), body.get('branch')
+        plan = body.get('plan', False)
+        if type(plan) is not bool or plan and (worktree or branch is not None):
+            raise APIError('계획 모드에서는 worktree를 만들 수 없습니다.')
         if type(worktree) is not bool or (branch is not None and (not worktree or not isinstance(branch,str))):
             raise APIError('작업 worktree 설정을 확인하세요.')
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt)>200000:
@@ -170,6 +176,7 @@ class RunManager:
             chat,_=self.server.vault.save({
                 'id':chat_id,'title':prompt.strip().splitlines()[0][:120],
                 'model':selected_model,
+                'run_mode':'plan' if plan else 'act',
                 'reasoning_effort':body.get('reasoning_effort',selected_effort),
                 'messages':[{'id':user_id,'role':'user','content':prompt,'status':'complete'},
                             {'id':answer_id,'role':'assistant','content':'','status':'pending'}],
@@ -251,6 +258,9 @@ class RunManager:
             if config.get('headless'):self.router.workspace_receipts.start(run)
             extra=self.router.context(run)
             instructions=INSTRUCTIONS+('\n'+extra if extra else '')
+            if config.get('mode') == 'plan':
+                instructions += ('\nPlan mode is read-only. Inspect available files and sources, then finish with '
+                                 'an editable plan with actions, verification, and open decisions. Do not execute it.')
             checkpoint=config.get('max_steps',40)
             automatic=config.get('auto_continue',False) is True
             limit=config.get('max_total_steps',200) if automatic else checkpoint
@@ -330,7 +340,7 @@ class RunManager:
                     '설정한 전체 '+str(limit)+'회 라운드 한도에서 일시 정지했습니다. 파일과 실행 기록은 보존됐습니다. 프로젝트 설정에서 한도를 조정하거나 이어서를 누르세요.')
                 return
             self.store.update(run_id,content=final_text,history=history)
-            if hasattr(self.router,'after_run'):self.router.after_run(run)
+            if config.get('mode') != 'plan' and hasattr(self.router,'after_run'):self.router.after_run(run)
             if self.cancelled(run_id):raise Cancelled()
             if config.get('headless'):self.router.workspace_receipts.finish(run)
             self._publish_final(run_id,status_override='completed');published=True
@@ -390,6 +400,7 @@ class RunManager:
         try:
             run=self.store.get(run_id)
             payload={k:run[k] for k in ('id','chat_id','answer_id','content','note','status')}
+            payload['run_mode'] = run['config'].get('mode', 'act')
             if status_override:payload['status']=status_override
             payload.update(model=run['config']['model'],provider=provider_for(run['config']['model']),reasoning_effort=run['config']['reasoning_effort'],usage=self.store.public(run_id)['usage'])
             self.store.put_outbox('publish:'+run_id,'publish',payload)
@@ -415,6 +426,7 @@ class RunManager:
                                 answer.update(content=payload['content'],note=payload['note'],
                                     status='complete' if payload['status']=='completed' else 'interrupted' if payload['status'] in ('cancelled','recovery_required','budget_exhausted') else 'failed',
                                     model=payload['model'],provider=payload.get('provider',provider_for(payload['model'])),reasoning_effort=payload['reasoning_effort'],usage=payload['usage'])
+                                answer['run_mode'] = payload.get('run_mode', 'act')
                                 self.server.vault.save(chat)
                     with self.store.connect() as db: db.execute('DELETE FROM outbox WHERE id=?',(row['id'],))
                 except Exception:

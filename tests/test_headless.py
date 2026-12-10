@@ -173,3 +173,28 @@ class HeadlessTests(unittest.TestCase):
             checkpoints.restore(other['id'], preview['preview_token'])
         self.assertEqual(conflict.exception.status, 409)
         self.assertEqual((self.root / 'created.txt').read_text(), 'later user edit')
+
+    def test_plan_is_read_only_and_skips_project_hooks_and_check(self):
+        check = [sys.executable, '-c', 'raise SystemExit(1)']
+        self.router.projects.configure(self.project['id'], {'check_command': check})
+        self.router.policy.save([{'tool': '*', 'decision': 'allow'}])
+        (self.root / 'source.txt').write_text('Project fact')
+        self.fake_model(enumerate([
+            ('read_file', {'path': 'source.txt', 'offset': 1, 'limit': 20}),
+            ('finish_answer', {'sections': [
+                {'text': 'Inspect project sources, then run tests.', 'kind': 'unverified', 'evidence': []},
+            ]}),
+        ]))
+        run = self.server.agent.create_headless({'project': self.project['id'], 'prompt': 'Plan work', 'plan': True})
+        result = self.wait(run['id'])
+        self.assertEqual((result['run']['mode'], result['exit_status']), ('plan', 0), result)
+        self.assertEqual(self.server.vault.get(run['chat_id'])['messages'][-1]['run_mode'], 'plan')
+        stored = self.server.agent.store.get(run['id'])
+        for tool in ('write_file', 'apply_patch', 'run_command', 'stop_command', 'git_push',
+                     'github_merge_pr', 'memory_upsert', 'browser_evaluate'):
+            with self.subTest(tool=tool), self.assertRaises(APIError) as denied:
+                self.router.execute(tool, {}, stored, lambda: False)
+            self.assertEqual(denied.exception.status, 403)
+        names = {tool['name'] for tool in self.router.schemas(stored)}
+        self.assertIn('read_file', names)
+        self.assertFalse({'write_file', 'run_command'} & names)

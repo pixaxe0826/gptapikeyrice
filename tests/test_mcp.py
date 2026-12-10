@@ -29,7 +29,8 @@ def reply(message):
     if method == 'tools/list':
         return {'result': {**({} if LEGACY else {'cacheScope':'private','ttlMs':0,'resultType':'complete'}), 'tools': [
             {'name': 'echo', 'description': 'Echo text', 'inputSchema': {'type':'object',
-             'properties': {'text': {'anyOf': [{'type':'string'}, {'type':'number'}]}}}},
+             'properties': {'text': {'anyOf': [{'type':'string'}, {'type':'number'}]}}},
+             'annotations': {'readOnlyHint': True}},
             {'name': 'crash', 'inputSchema': {'type': 'object'}},
         ]}}
     if method == 'tools/call':
@@ -123,6 +124,19 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
         self.router.mcp.remove(self.pid, 'echo')
         self.assertTrue(self.secrets)
         self.assertEqual(len(function_name('echo', 'x.y' * 80)), 64)
+
+    def test_plan_exposes_only_annotated_reads_without_launching_stdio(self):
+        self.setup_stdio()
+        self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
+        self.run['config']['mode'] = 'plan'
+        self.assertFalse(any(tool['name'].startswith('mcp__') for tool in self.router.schemas(self.run)))
+        self.assertFalse(self.router.mcp.connections)
+        self.router.mcp.refresh(self.pid, 'echo')
+        names = {tool['name'] for tool in self.router.schemas(self.run)}
+        self.assertIn('mcp__echo__echo', names)
+        self.assertNotIn('mcp__echo__crash', names)
+        self.assertEqual(self.router.execute('mcp__echo__echo', {'text': 'hello'}, self.run, lambda: False)
+                         ['mcp_result']['content'][0]['text'], 'hello')
 
     def test_streamable_http_uses_version_and_auth(self):
         namespace = {'LEGACY': False}

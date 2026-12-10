@@ -49,6 +49,7 @@ def encode(value):
 
 class RunStore:
     def __init__(self, data_dir):
+        self.on_transition = None
         self.directory = Path(data_dir) / 'agent'
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / 'agent.sqlite3'
@@ -179,6 +180,8 @@ class RunStore:
             self._event(db, run_id, 'run.'+status, dict(status=status, note=note, **values))
             if status=='waiting_approval':
                 self._event(db,run_id,'progress.report',{'phase':'approval','text':'승인 대기 중','kind':'activity'})
+        if self.on_transition:
+            self.on_transition(run_id, status)
 
     def save_response(self, run_id, step, items, history):
         with self.connect() as db:
@@ -219,6 +222,7 @@ class RunStore:
     def public(self, run_id):
         value = self.get(run_id)
         result = {k:value[k] for k in ('id','chat_id','answer_id','project_id','status','content','note','step','created_at','updated_at','cancel_requested')}
+        result['mode'] = value['config'].get('mode', 'act')
         if value['config'].get('worktree'):result['worktree']=value['config']['worktree']
         from config import provider_for
         result.update(model=value['config']['model'],provider=provider_for(value['config']['model']), reasoning_effort=value['config']['reasoning_effort'])

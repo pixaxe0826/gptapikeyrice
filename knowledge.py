@@ -101,6 +101,10 @@ def checked_chat(value, *, incoming=False):
         raise VaultError("제목·개념·공유 설정을 확인하세요.")
     chat.update(title=title, revision=revision, shared=value.get("shared", True),
                 concepts=list(dict.fromkeys(c.strip() for c in concepts)))
+    mode = value.get('run_mode', 'act')
+    if mode not in ('plan', 'act'):
+        raise VaultError('대화의 작업 모드를 확인하세요.')
+    chat['run_mode'] = mode
     messages = value.get("messages")
     if not isinstance(messages, list) or len(messages) > (10000 if incoming else 4000):
         raise VaultError("저장할 메시지 목록을 확인하세요.")
@@ -145,6 +149,8 @@ def checked_chat(value, *, incoming=False):
         chat["messages"].append({"id": mid, "role": role, "content": content,
                                  "status": status, "note": note, "sources": clean_sources,
                                  "model": model, "provider": provider_for(model), "usage": usage, "reasoning_effort": effort})
+        if role == 'assistant' and item.get('run_mode') == 'plan':
+            chat['messages'][-1]['run_mode'] = 'plan'
     chat["updated_at"] = str(value.get("updated_at", ""))[:40]
     if value.get('history'):
         from history_store import checked_history
