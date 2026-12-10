@@ -17,6 +17,7 @@
   <script src="/static/vendor/purify.min.js" defer></script>
   <script src="/static/vendor/highlight.min.js" defer></script>
   <script src="/static/agent.js" defer></script>
+  <script src="/static/checkpoints.js" defer></script>
   <script src="/static/agent-panel.js" defer></script>
   <script src="/static/file-links.js" defer></script>
   <script src="/static/agent-execution.js" defer></script>
@@ -59,6 +60,7 @@
             <div class="chat-options-panel"><label class="field-label" for="chat-concepts">개념</label><input id="chat-concepts" placeholder="Nova, FastAPI" maxlength="2400"><label class="toggle-row"><strong>다른 대화와 공유</strong><input id="chat-shared" type="checkbox" checked></label><button id="save-chat-memory" class="primary-button" type="button">저장</button></div>
           </details>
           <button id="export" class="icon-button" title="Markdown 내보내기" aria-label="Markdown 내보내기">↧</button>
+          <button id="chat-checkpoints" class="icon-button" title="대화 체크포인트" aria-label="대화 체크포인트" hidden>↶</button>
         </div>
       </header>
       <div id="scroll-area" class="scroll-area">

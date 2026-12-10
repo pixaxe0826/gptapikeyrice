@@ -686,6 +686,7 @@
     const copyButton = actionButton("복사", button => copy(message.content, button));
     copyButton.title = message.role === "assistant" ? "Markdown 복사" : "메시지 복사";
     actions.append(copyButton);
+    if (message.role === "assistant") actions.append(window.GPTCheckpoints.button(chat.id, message.id));
     if(message.role==="assistant"&&window.GPTVerifier) {
       const verify=actionButton("검증",()=>window.GPTVerifier.open({chatId:chat.id,messageId:message.id}));
       verify.className="message-verify";verify.hidden=!message.content||message.status==="pending";actions.append(verify);

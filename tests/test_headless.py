@@ -9,6 +9,7 @@ import unittest
 
 from agent.store import TERMINAL
 from app import ChatServer
+from provider import APIError
 from server_auth import ServerAuth
 
 
@@ -133,3 +134,42 @@ class HeadlessTests(unittest.TestCase):
         self.assertIn({'path':'shell.txt','status':'created','source':'workspace'},result['changed_files'])
         (self.root/'after.txt').write_text('outside the run')
         self.assertEqual(self.server.agent.result(run['id'])['changed_files'],result['changed_files'])
+
+    def test_checkpoint_preview_restores_exact_bytes_and_refuses_later_edits(self):
+        original = self.root / 'original.txt'
+        original.write_bytes(b'\xef\xbb\xbfbefore\r\n')
+        baseline = self.router.files.read(self.project['id'], original.name)['content_hash']
+        self.fake_model(enumerate([
+            ('apply_patch', {'path': original.name, 'expected_hash': baseline,
+                             'edits': [{'old_text': 'before', 'new_text': 'after'}]}),
+            ('write_file', {'path': 'created.txt', 'expected_hash': None, 'content': 'new'}),
+            ('finish_answer', {'sections': [{'text': 'Done', 'kind': 'unverified', 'evidence': []}]}),
+        ]))
+        run = self.server.agent.create_headless({'project': self.project['id'], 'prompt': 'Edit files'})
+        result = self.wait(run['id'])
+        self.assertEqual(result['exit_status'], 0, result)
+        self.assertEqual(result['checkpoint']['file_count'], 2)
+        checkpoints = self.router.checkpoints
+        preview = checkpoints.preview(run['id'])
+        self.assertTrue(preview['can_restore'])
+        self.assertIn('+before', preview['files'][1]['diff'])
+        with self.assertRaises(APIError):
+            checkpoints.restore(run['id'], 'unreviewed')
+        self.assertEqual(checkpoints.restore(run['id'], preview['preview_token'])['restored'],
+                         ['created.txt', 'original.txt'])
+        self.assertEqual(original.read_bytes(), b'\xef\xbb\xbfbefore\r\n')
+        self.assertFalse((self.root / 'created.txt').exists())
+
+        self.fake_model(enumerate([
+            ('write_file', {'path': 'created.txt', 'expected_hash': None, 'content': 'another run'}),
+            ('finish_answer', {'sections': [{'text': 'Done', 'kind': 'unverified', 'evidence': []}]}),
+        ]))
+        other = self.server.agent.create_headless({'project': self.project['id'], 'prompt': 'Create file'})
+        self.wait(other['id'])
+        preview = checkpoints.preview(other['id'])
+        (self.root / 'created.txt').write_text('later user edit')
+        self.assertFalse(checkpoints.preview(other['id'])['can_restore'])
+        with self.assertRaises(APIError) as conflict:
+            checkpoints.restore(other['id'], preview['preview_token'])
+        self.assertEqual(conflict.exception.status, 409)
+        self.assertEqual((self.root / 'created.txt').read_text(), 'later user edit')
