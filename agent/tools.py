@@ -44,6 +44,7 @@ from .mcp import MCP
 from .plugins import Plugins
 from .hooks import Hooks
 from .github import GitHub
+from .pull_requests import PullRequests
 from config import provider_for, supports_tool_search
 
 
@@ -136,6 +137,7 @@ GITHUB_TOOLS=[
     function('github_create_branch','Create a new branch from a ref or full commit SHA.',REPO|{'ref':S,'branch':S}),
     function('github_list_prs','List pull requests in the repository.',REPO|{'page':I,'state':{'type':'string','enum':['open','closed','all']}}),
     function('github_read_pr','Read a pull request, including its head SHA.',PULL),
+    function('github_pr_files','Read changed paths and available patches for a pull request.',PULL|{'page':I}),
     function('github_create_pr','Create a pull request with these exact fields.',REPO|{'head':S,'base':S,'title':S,'body':S,'draft':{'type':'boolean'}}),
     function('github_update_pr','Update supplied PR fields. Null leaves the field unchanged.',PULL|{'title':H,'body':H,'state':H,'base':H}),
     function('github_comments','List discussion comments on a pull request.',PULL|{'page':I}),
@@ -206,6 +208,7 @@ class ToolRouter:
         self.git.backends=self.backends
         self.github=GitHub(getattr(manager.server,'github_store',None))
         self.git.github=self.github
+        self.pull_requests=PullRequests(self)
         self.policy=self.projects.policy
         self.checks=CompletionCheck(self)
         self.checkpoints=Checkpoints(self)
@@ -651,6 +654,8 @@ class ToolRouter:
         return {'rules': self.policy.global_rules(), 'execution': execution, 'backend_status': self.backends.describe(execution)}
 
     def http_get(self,handler,path,query):
+        if path=='/api/github/pr':
+            handler.json(self.pull_requests.get({key:values[0] for key,values in query.items()}));return True
         if path=='/api/github':
             try:page=max(1,min(200,int(query.get('page',['1'])[0])))
             except ValueError:raise APIError('저장소 페이지를 확인하세요.') from None
@@ -763,6 +768,8 @@ class ToolRouter:
         handler.end_headers();handler.wfile.write(data)
 
     def http_post(self,handler,path,body):
+        if path=='/api/github/pr':
+            handler.json(self.pull_requests.post(body));return True
         if path=='/api/github':
             handler.json(self.github.save(body.get('token')));return True
         if path=='/api/github/delete':

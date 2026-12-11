@@ -52,7 +52,7 @@ def strip_secrets(value):
 
 
 def repo_parts(repo):
-    parts=repo.split('/')
+    parts=repo.split('/') if isinstance(repo,str) else []
     if len(parts)!=2 or any(not SEGMENT.fullmatch(part) or part in ('.','..') for part in parts):
         raise APIError('GitHub 저장소는 owner/repository 형식으로 입력하세요.')
     return '/'.join(parts)
@@ -143,7 +143,7 @@ class GitHub:
         if number is not None and not 1<=number<=10_000_000:
             raise APIError('PR 번호를 확인하세요.')
         ref=quote(args.get('ref',''),safe='')
-        page={'per_page':30,'page':max(1,args.get('page',1))}
+        page={'per_page':args.get('page_size',30),'page':max(1,args.get('page',1))}
         if name=='github_read_file':
             path=args['path']
             if not allowed_path(path):raise APIError('GitHub 파일 경로 또는 인증 파일 제한을 확인하세요.',403)
@@ -188,6 +188,13 @@ class GitHub:
                 route='/repos/'+repo+'/issues/'+str(number)+'/comments';params=page
             elif name=='github_add_comment':
                 method='POST';route='/repos/'+repo+'/issues/'+str(number)+'/comments';body={'body':args['body']}
+            elif name=='github_pr_files':
+                result = github_request(token, 'GET', route+'/files', params=page)
+                fields = ('filename','previous_filename','status','additions','deletions','patch')
+                files = [{key:item[key] for key in fields if key in item}
+                         for item in result if allowed_path(item.get('filename',''))
+                         and (not item.get('previous_filename') or allowed_path(item['previous_filename']))]
+                return {'url':url+'/files', 'data':files, 'next_page':page['page']+1 if len(result)==page['per_page'] else None}
             elif name=='github_reviews':
                 route+='/reviews';params=page
             elif name=='github_add_review':

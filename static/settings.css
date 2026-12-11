@@ -145,3 +145,8 @@
 .settings-other-models[aria-expanded="true"]::after { content: "−"; }
 .settings-surface .policy-rule-scroll table { width: 100%; border-collapse: separate; border-spacing: 8px 5px; }
 .settings-surface .policy-rule-scroll th { text-align: start; padding-inline: 4px; font-size: var(--font-ui); white-space: nowrap; }
+
+#agent-git .setting-card { overflow-wrap: anywhere; }
+#pr-detail p { margin: 0; white-space: pre-wrap; }
+#pr-detail .agent-log { width: 100%; box-sizing: border-box; }
+#pr-list button { text-align: start; }
