@@ -1,14 +1,16 @@
 "use strict";
 (() => {
   const workspace=window.GPTWorkspace,agent=window.GPTAgent;
-  const section=document.createElement("details");section.id="verification-evidence";
-  const summary=document.createElement("summary");summary.textContent="근거 기록";
+  const content=document.createElement("div");content.id="verification-evidence-content";
   const permission=document.createElement("p");permission.className="field-hint";
   const status=document.createElement("p");status.className="field-hint";status.setAttribute("role","status");
   const list=document.createElement("div"),preview=document.createElement("article");preview.className="evidence-preview";preview.hidden=true;
   const more=document.createElement("button");more.textContent="이전 기록 더 보기";more.hidden=true;
-  section.append(summary,permission,status,list,more,preview);
-  document.getElementById("verification-input").after(section);
+  content.append(permission,status,list,more,preview);
+  const section=window.GPTSettings.disclosure("근거 기록",content);
+  section.id="verification-evidence";
+  const summary=section.firstElementChild;
+  document.getElementById("verification-input").closest("label").after(section);
   const kinds={local_document:"로컬 원문",local_change:"파일 변경",command:"실행 결과",web_page:"웹 본문",
     web_search:"검색 요약 · 원문 미확인",web_error:"웹 오류",image:"화면 캡처",operation:"도구 작업",chat_message:"대화 원문"};
   let generation=0,previewSeq=0,context=null,audit=null,focus=null,nextOffset=null;
@@ -18,7 +20,7 @@
     const request=++previewSeq;
     const {source}=await agent.api("/api/evidence/"+id);
     if(version!==generation||request!==previewSeq)return;
-    preview.replaceChildren();preview.hidden=false;section.open=true;
+    preview.replaceChildren();preview.hidden=false;if(content.hidden)summary.click();
     node(preview,"strong",source.title);
     const m=source.metadata;
     if(source.kind==='chat_message')node(preview,'small',m.submitted_at?'발언 제출 · '+new Date(m.submitted_at).toLocaleString('ko-KR'):'발언 시각 미상 · 채팅 저장 시각으로 추정하지 않음');

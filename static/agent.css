@@ -199,3 +199,30 @@
   .agent-view-picker select { width: 100%; }
   .agent-section { padding: 14px; }
 }
+.command-palette {
+  position: absolute;
+  bottom: calc(100% - 12px);
+  left: 16px;
+  right: 16px;
+  z-index: 8;
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.command-palette [role="listbox"] { display: grid; gap: 3px; overflow: auto; max-height: min(300px,42vh); }
+.command-palette [role="option"] { display: grid; gap: 2px; min-width: 0; text-align: start; }
+.command-palette [aria-selected="true"] { border-color: var(--accent); background: var(--hover); }
+.command-palette small { color: var(--muted); overflow-wrap: anywhere; }
+.workspace-guide .setting-actions button { white-space: normal; text-align: start; }
+.workspace-guide .setting-actions { align-items: start; }
+.setting-disclosure { display: grid; gap: 8px; min-width: 0; margin-block: 6px; }
+.setting-disclosure > button { justify-self: start; }
+.setting-disclosure > div { min-width: 0; }
+.setting-disclosure pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.settings-surface .agent-progress-links button { max-width: 100%; overflow-wrap: anywhere; }
+.agent-progress-links:empty { display: none; }
+#preview-frame[hidden] { display: none; }
+#preview-external:disabled, #preview-check:disabled, #preview-start:disabled { cursor: default; }
+#agent-panel :is(.setting-actions,.agent-actions) { flex-wrap: wrap; }

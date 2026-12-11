@@ -136,7 +136,7 @@ class Plugins:
                         saved = staged / feature / path.name
                         saved.write_text(redact(text),encoding='utf-8')
                         entry = {'id': name + '/' + path.stem, 'file': path.name}
-                        metadata[feature].append(dict(entry,**skill_info(saved)) if feature=='skills' else entry)
+                        metadata[feature].append(dict(entry,**skill_info(saved)))
                 if 'mcp' in permissions and (source/'mcp.toml').exists():
                     servers = read_toml(document(source/'mcp.toml')).get('mcp_servers',{})
                     if not isinstance(servers,dict) or len(servers)>20:
@@ -211,6 +211,22 @@ class Plugins:
             if len(expanded)>200000:raise APIError('명령 템플릿을 적용한 요청이 너무 큽니다.',413)
             return expanded
         return template + ('\n\n' + arguments if arguments else '')
+
+    def command_catalog(self, project):
+        commands = []
+        for plugin in self.effective(project):
+            for item in plugin.get('commands', []):
+                description = item.get('description')
+                if description is None:  # Older installs kept only the ID and filename.
+                    file = self.folder(plugin['scope'],plugin['name'])/'commands'/item['file']
+                    try:
+                        description = skill_info(file)['description']
+                    except (APIError, OSError):
+                        continue
+                name = '/' + item['id']
+                commands.append({'id':name, 'label':name, 'description':description or '플러그인 명령 · '+plugin['name'],
+                                 'insert':name+' '})
+        return commands
 
     def catalog(self, project):
         return [{key:item[key] for key in ('id','name','description')}

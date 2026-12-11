@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const workspace=window.GPTWorkspace,agent=window.GPTAgent,$=id=>document.getElementById(id);
+  const workspace=window.GPTWorkspace,agent=window.GPTAgent,ui=window.GPTSettings,$=id=>document.getElementById(id);
   const terminal=new Set(["completed","failed","cancelled","recovery_required"]);
   const modes={local:"로컬 인용",local_ai:"로컬 인용 + AI",web:"웹 팩트체크"};
   const labels={matched:"일치",partial:"일부 일치",wrong_location:"위치만 틀림",unsupported_in_doc:"관련 내용 없음",
@@ -9,13 +9,43 @@
   const states={queued:"대기",running:"검증 중",completed:"검증 완료",failed:"검증 실패",cancelled:"중단",recovery_required:"재검사 필요"};
   const modelFields=[["extract_model","주장 분해"],["search_model","웹 검색"],["judge_model","고정 판정"],["luna_model","Luna · 경량"],["terra_model","Terra · 라우터/표준"],["sol_model","Sol · 정밀"]];
   let source=null,current=null,settings=null,generation=0,polling=false,manualProject=null;
-  const section=document.createElement("section");section.id="agent-verification";section.className="agent-section";section.hidden=true;
-  section.innerHTML='<div class="verification-controls"><select id="verification-mode" aria-label="검증 방식"><option value="local">로컬 인용 · 추가 API 없음</option><option value="local_ai">로컬 인용 + AI 의미 판정</option><option value="web">웹 팩트체크</option></select><button id="verification-start" class="primary-button">검증 실행</button><button id="verification-cancel" hidden>중단</button></div><p id="verification-mode-note" class="field-hint"></p><p id="verification-origin" class="field-hint"></p><textarea id="verification-input" aria-label="검증할 답변" rows="6" maxlength="120000" placeholder="검증할 답변 또는 텍스트"></textarea><div class="verification-status"><strong id="verification-status" role="status"></strong><span id="verification-usage"></span></div><p id="verification-warning" class="verification-warning" hidden></p><div id="verification-counts" class="verification-counts"></div><div id="verification-results"></div><details id="verification-source-view"><summary>답변 하이라이트</summary><div id="verification-highlight"></div></details><div id="verification-report-links" class="agent-actions"></div><label class="field-label" for="verification-history">검증 기록</label><select id="verification-history"><option value="">기록 선택</option></select><details id="verification-settings"><summary>검증 모델 설정</summary><form id="verification-settings-form"><label class="toggle-row"><strong>Terra가 판정 모델 자동 선택</strong><input id="verification-dynamic" type="checkbox"></label><div id="verification-model-fields"></div><label>검증 추론 수준<select id="verification-effort"><option>none</option><option>low</option><option>medium</option><option>high</option></select></label><label>최대 웹 주장 수<input id="verification-claims" type="number" min="1" max="12" required></label><button class="primary-button" type="submit">검증 설정 저장</button></form></details>';
+  const section=document.createElement("section");section.id="agent-verification";section.className="agent-section settings-surface";section.hidden=true;
+  section.innerHTML=`<div class="setting-card">
+    <h4>인용과 주장 확인</h4>
+    <label class="setting-field">검증 방식<select id="verification-mode"><option value="local">로컬 인용 · 추가 API 없음</option><option value="local_ai">로컬 인용 + AI 의미 판정</option><option value="web">웹 팩트체크</option></select><small id="verification-mode-note" class="setting-help"></small></label>
+    <label class="setting-field">검증할 답변<textarea id="verification-input" rows="6" maxlength="120000" placeholder="검증할 답변 또는 텍스트"></textarea><small id="verification-origin" class="setting-help"></small></label>
+    <div class="setting-actions"><button id="verification-start" type="button" data-variant="primary">검증 실행</button><button id="verification-cancel" type="button" data-variant="danger" hidden>중단</button></div>
+    <div class="verification-status"><strong id="verification-status" role="status"></strong><span id="verification-usage" class="setting-badge"></span></div>
+    <p id="verification-warning" class="verification-warning" hidden></p>
+    <div id="verification-counts" class="verification-counts"></div><div id="verification-results"></div>
+    <div id="verification-highlight"></div><div id="verification-report-links" class="setting-actions"></div>
+  </div>
+  <div class="setting-card">
+    <label class="setting-field">검증 기록<select id="verification-history"><option value="">기록 선택</option></select></label>
+    <form id="verification-settings-form" class="setting-fields-stack">
+      <label class="setting-switch-row">Terra가 판정 모델 자동 선택<input id="verification-dynamic" type="checkbox" role="switch"></label>
+      <div id="verification-model-fields"></div>
+      <label class="setting-field">검증 추론 수준<select id="verification-effort"><option>none</option><option>low</option><option>medium</option><option>high</option></select></label>
+      <label class="setting-field">최대 웹 주장 수<input id="verification-claims" type="number" min="1" max="12" required></label>
+      <div class="setting-actions"><button data-variant="primary" type="submit">검증 설정 저장</button></div>
+    </form>
+  </div>`;
   workspace.panel.append(section);
-  const diagnostic=document.createElement('details');diagnostic.id='verification-diagnostic';diagnostic.hidden=true;
-  $('verification-warning').after(diagnostic);
+  function disclose(node,label) {
+    const placeholder=document.createElement("div");
+    node.replaceWith(placeholder);
+    const element=ui.disclosure(label,node);
+    placeholder.replaceWith(element);
+    return element;
+  }
+  const sourceView=disclose($("verification-highlight"),"답변 하이라이트");
+  sourceView.id="verification-source-view";sourceView.hidden=true;
+  disclose($("verification-settings-form"),"검증 모델 설정").id="verification-settings";
+  const diagnostic=document.createElement("div");diagnostic.id="verification-diagnostic";
+  const diagnosticView=ui.disclosure("오류 진단",diagnostic);diagnosticView.hidden=true;
+  $("verification-warning").after(diagnosticView);
   for(const [key,label] of modelFields) {
-    const row=document.createElement("label");row.textContent=label;
+    const row=document.createElement("label");row.className="setting-field";row.textContent=label;
     const input=document.createElement("input");input.id="verification-"+key;input.required=true;input.maxLength=128;
     row.append(input);$("verification-model-fields").append(row);
   }
@@ -35,9 +65,12 @@
     $("verification-effort").value=settings.reasoning_effort;
     $("verification-claims").value=settings.max_claims;
   }
-  function origin(project) {$("verification-origin").textContent=project?project.name+" · "+project.root:"로컬 인용을 검사하려면 프로젝트를 선택하세요.";}
+  function origin(project) {
+    $("verification-origin").textContent=project ? project.name+" · "+workspace.shortPath(project) : "로컬 인용을 검사하려면 작업 공간 상단에서 프로젝트를 선택하세요.";
+    $("verification-origin").title=project?.root||"";
+  }
   function clear() {
-    diagnostic.hidden=true;diagnostic.open=false;diagnostic.replaceChildren();
+    diagnosticView.hidden=true;diagnostic.replaceChildren();sourceView.hidden=true;
     current=null;$("verification-results").replaceChildren();$("verification-counts").replaceChildren();
     $("verification-highlight").replaceChildren();$("verification-report-links").replaceChildren();
     $("verification-status").textContent="";$("verification-usage").textContent="";notice("");
@@ -54,11 +87,13 @@
     window.dispatchEvent(new CustomEvent("gpt-verification-source",{detail:{...context,project:data.project}}));
   }
   async function history() {
-    const {jobs}=await agent.api("/api/verification");
+    const chat=workspace.chatId;
+    const {jobs}=await agent.api("/api/verification"+(chat?"?chat_id="+encodeURIComponent(chat):""));
+    if(chat!==workspace.chatId)return;
     const selected=current?.id||"";const menu=$("verification-history");
     menu.replaceChildren(new Option("기록 선택",""),...jobs.map(job=>new Option(
       new Date(job.created_at).toLocaleString("ko-KR")+" · "+modes[job.mode]+" · "+states[job.status],job.id)));
-    menu.value=selected;
+    menu.value=selected;workspace.guide("verification",!jobs.length&&!current&&!source);
   }
   function text(parent,tag,value,className="") {
     const node=document.createElement(tag);node.className=className;node.textContent=value||"";parent.append(node);return node;
@@ -89,15 +124,14 @@
     const previous=current?.id===job.id?current.requests?.length:0;
     if(job.requests.length&&job.requests.length!==previous)
       window.dispatchEvent(new CustomEvent("gpt-verification-usage"));
-    current=job;
+    current=job;workspace.guide("verification",false);
     $("verification-status").textContent=job.progress||states[job.status];
     const active=!terminal.has(job.status);$("verification-start").disabled=active;$("verification-cancel").hidden=!active;
     $("verification-usage").textContent=job.requests.length?"API "+job.requests.length+"회 · "+job.usage.total_tokens.toLocaleString()+" 토큰":"추가 API 0회";
     notice(!job.source_current?"답변 또는 원문 파일이 변경됐습니다. 현재 결과는 이전 검사 기준입니다.":
       job.error|| (job.unknown_requests?"일부 API 요청이 실패했거나 사용량이 미확인입니다. 로컬 대조 결과와 구분해 확인하세요.":""));
-    diagnostic.hidden=!job.diagnostic;diagnostic.replaceChildren();
+    diagnosticView.hidden=!job.diagnostic;diagnostic.replaceChildren();
     if(job.diagnostic){
-      text(diagnostic,'summary','오류 진단');
       const phase={client_initialization:'클라이언트 초기화',web_verification:'웹 검증 응답',local_verification:'로컬 문서 검사',report_writing:'보고서 저장'}[job.diagnostic.phase]||'검증 준비';
       text(diagnostic,'p',phase+' · '+job.diagnostic.exception_type,'field-hint');
       text(diagnostic,'pre',job.diagnostic.frames.map(f=>f.file+':'+f.line+' · '+f.function).join('\n'));
@@ -134,13 +168,13 @@
       }
       container.append(card);
     });
-    highlight(job.text,items);
+    highlight(job.text,items);sourceView.hidden=!items.length;
     const reports=$("verification-report-links");reports.replaceChildren();
     for(const fmt of ["html","json"]) {const link=text(reports,"a",fmt.toUpperCase()+" 보고서");link.href=job.report_url+"?format="+fmt;}
     if(job.requests.length) {
-      const details=document.createElement("details");text(details,"summary","모델·사용량 기록");
+      const details=document.createElement("div");
       for(const request of job.requests)text(details,"p",request.purpose+" · "+request.model+" · "+(request.known?(request.usage.total_tokens||0)+" 토큰":"사용량 미확인"),"field-hint");
-      reports.append(details);
+      reports.append(ui.disclosure("모델·사용량 기록",details));
     }
   }
   async function selectJob(id) {
@@ -196,7 +230,7 @@
   });
   window.addEventListener("gpt-agent-panel-refresh",event=>{
     if(event.detail.tab==="verification") {
-      if(!source&&!current)origin(workspace.projectId?{name:"현재 프로젝트",root:$("agent-root").textContent}:null);
+      if(!source&&!current)origin(workspace.projectId?{name:"현재 프로젝트",root:$("agent-root").title}:null);
       if(current)selectJob(current.id).catch(error=>notice(error.message));
       history().catch(()=>{});
     }
