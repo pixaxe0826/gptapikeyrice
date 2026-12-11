@@ -13,7 +13,7 @@ EXECUTION_DEFAULTS = {
     'commands': True, 'internet': True, 'git_push': False, 'memory': True,
     'max_steps': 40, 'auto_continue': True, 'max_total_steps': 200, 'context_chars': 180000,
     'unattended': False, 'check_command': [], 'backend': 'local',
-    'container_image': 'python:3.12-bookworm', 'hooks': {}, 'evidence_level': 'auto',
+    'container_image': 'python:3.12-bookworm', 'hooks': {}, 'evidence_level': 'auto', 'repo_map_tokens': 1024,
 }
 
 
@@ -26,7 +26,7 @@ def execution_changes(body):
             if type(body[key]) is not bool:
                 raise APIError('실행 권한 값을 확인하세요.')
             config[key] = body[key]
-    for key, low, high in [('max_steps', 1, 100), ('max_total_steps', 1, 1000), ('context_chars', 10000, 800000)]:
+    for key, low, high in [('max_steps', 1, 100), ('max_total_steps', 1, 1000), ('context_chars', 10000, 800000), ('repo_map_tokens', 128, 4096)]:
         if key in body:
             if type(body[key]) is not int or not low <= body[key] <= high:
                 raise APIError('작업 한도를 확인하세요.')
