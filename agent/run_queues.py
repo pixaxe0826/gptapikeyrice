@@ -5,8 +5,8 @@ from threading import Lock, Thread
 
 class RunQueues:
     def __init__(self, execute, stopping, *, parents=3, children=4, released=None):
-        if parents < 1 or children < 1:
-            raise ValueError('Both kinds of run need an execution slot')
+        if parents < 0 or children < 1:
+            raise ValueError('Invalid scheduling capacity')
         self.execute = execute
         self.stopping = stopping
         self.released = released
