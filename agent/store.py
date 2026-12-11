@@ -90,6 +90,20 @@ class RunStore:
                     args TEXT NOT NULL,args_hash TEXT NOT NULL,status TEXT NOT NULL,
                     created_at TEXT NOT NULL);
             ''')
+            db.execute('BEGIN IMMEDIATE')
+            fields = {row['name'] for row in db.execute('PRAGMA table_info(runs)')}
+            migration = (
+                ('parent_run_id', 'TEXT'), ('depth', 'INTEGER NOT NULL DEFAULT 0'),
+                ('task_key', 'TEXT'), ('profile', 'TEXT'), ('permission_tier', 'TEXT'),
+                ('contract', 'TEXT'), ('envelope', 'TEXT'),
+                ('generation', 'INTEGER NOT NULL DEFAULT 0'), ('deadline', 'REAL'),
+            )
+            for name, column_type in migration:
+                if name not in fields:
+                    db.execute(f'ALTER TABLE runs ADD COLUMN {name} {column_type}')
+            db.execute('CREATE UNIQUE INDEX IF NOT EXISTS runs_task ON runs(parent_run_id, task_key)')
+            db.execute("UPDATE meta SET value='2' WHERE key='schema_version'")
+            db.commit()
             from .chronology import DDL
             db.executescript(DDL)
 
@@ -119,7 +133,7 @@ class RunStore:
                 if old['chat_id'] != chat_id or old['answer_id'] != answer_id:
                     raise APIError('다른 대화에서 사용한 요청 ID입니다.', 409)
                 return self.unpack(old), False
-            active = db.execute('SELECT status FROM runs WHERE chat_id=? ORDER BY created_at DESC LIMIT 1', (chat_id,)).fetchone()
+            active = db.execute('SELECT status FROM runs WHERE chat_id=? AND parent_run_id IS NULL ORDER BY created_at DESC LIMIT 1', (chat_id,)).fetchone()
             if active and active['status'] not in TERMINAL:
                 raise APIError('이 대화의 작업이 진행 중입니다. 다른 대화를 사용할 수 있습니다.', 409)
             run_id = str(uuid4()); stamp = now()
@@ -135,6 +149,9 @@ class RunStore:
         value = dict(row)
         value['config'] = json.loads(value['config'])
         value['history'] = json.loads(value['history'])
+        for field in ('contract','envelope'):
+            if value[field] is not None:
+                value[field] = json.loads(value[field])
         return value
 
     def get(self, run_id):
@@ -146,13 +163,13 @@ class RunStore:
 
     def latest(self, chat_id, completed=False):
         with self.connect() as db:
-            sql = 'SELECT * FROM runs WHERE chat_id=?' + (" AND status='completed'" if completed else '') + ' ORDER BY created_at DESC LIMIT 1'
+            sql = 'SELECT * FROM runs WHERE chat_id=? AND parent_run_id IS NULL' + (" AND status='completed'" if completed else '') + ' ORDER BY created_at DESC LIMIT 1'
             row = db.execute(sql, (chat_id,)).fetchone()
             return self.unpack(row) if row else None
 
     def active(self):
         with self.connect() as db:
-            rows = db.execute('SELECT id,status,chat_id,answer_id,created_at FROM runs ORDER BY created_at DESC').fetchall()
+            rows = db.execute('SELECT id,status,chat_id,answer_id,created_at,parent_run_id FROM runs ORDER BY created_at DESC').fetchall()
             return [dict(row) for row in rows if row['status'] not in TERMINAL]
 
     def event(self, run_id, kind, value):
