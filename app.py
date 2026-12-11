@@ -754,6 +754,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    if sys.argv[1:2] == ['acp']:
+        from agent.acp import main as run_acp
+        return run_acp(sys.argv[2:], ChatServer)
     if sys.argv[1:2] == ['run']:
         from agent.headless import main as run_headless
         return run_headless(sys.argv[2:], create_server)

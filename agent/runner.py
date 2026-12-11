@@ -128,6 +128,8 @@ class RunManager:
                 config.update(self.router.run_config(project_id))
             if body.get('_headless') is HEADLESS:
                 config.update(headless=True,unattended=body['unattended'],worktree=body.get('worktree'))
+                if body.get('client_session'):
+                    config['client_session'] = body['client_session']
             if hasattr(self.router,'plugins'):
                 expanded=self.router.plugins.expand(project_id,config['prompt'])
                 if expanded!=config['prompt']:
@@ -139,7 +141,7 @@ class RunManager:
                 self.queue.put(run['id'])
             return self.store.public(run['id'])
 
-    def create_headless(self, body):
+    def create_headless(self, body, *, client_session=None):
         prompt, ref = body.get('prompt'), body.get('project')
         unattended = body.get('unattended', True)
         worktree, branch = body.get('worktree',False), body.get('branch')
@@ -174,17 +176,25 @@ class RunManager:
             settings=self.server.settings.load()
             selected_model=body.get('model',settings['model'])
             selected_effort=settings.get('reasoning_by_model',{}).get(selected_model,'default') if isinstance(selected_model,str) else 'default'
-            chat_id, user_id, answer_id=(str(uuid4()) for _ in range(3))
-            chat,_=self.server.vault.save({
-                'id':chat_id,'title':prompt.strip().splitlines()[0][:120],
-                'model':selected_model,
-                'run_mode':'plan' if plan else 'act',
-                'reasoning_effort':body.get('reasoning_effort',selected_effort),
-                'messages':[{'id':user_id,'role':'user','content':prompt,'status':'complete'},
-                            {'id':answer_id,'role':'assistant','content':'','status':'pending'}],
-            })
-            return self.create({'chat_id':chat_id,'answer_id':answer_id,'revision':chat['revision'],
-                                'project_id':project['id'],'_headless':HEADLESS,'unattended':unattended,'worktree':worktree_meta})
+            user_id, answer_id = str(uuid4()), str(uuid4())
+            user = {'id':user_id,'role':'user','content':prompt,'status':'complete'}
+            answer = {'id':answer_id,'role':'assistant','content':'','status':'pending'}
+            if client_session is not None:
+                chat = self.server.vault.get(client_session)
+                if projects.assignments().get(chat['id']) != project['id']:
+                    raise APIError('편집기 세션의 프로젝트가 변경됐습니다.', 409)
+                if chat['id'] in self.server.active_chats:
+                    raise APIError('편집기 세션의 작업이 진행 중입니다.', 409)
+                chat['messages'].extend((user, answer))
+                chat['run_mode'] = 'plan' if plan else 'act'
+            else:
+                chat = {'id':str(uuid4()),'title':prompt.strip().splitlines()[0][:120],
+                        'model':selected_model,'run_mode':'plan' if plan else 'act',
+                        'reasoning_effort':body.get('reasoning_effort',selected_effort),'messages':[user,answer]}
+            chat,_ = self.server.vault.save(chat)
+            return self.create({'chat_id':chat['id'],'answer_id':answer_id,'revision':chat['revision'],
+                                'project_id':project['id'],'_headless':HEADLESS,'unattended':unattended,
+                                'worktree':worktree_meta,'client_session':client_session})
 
     def result(self, run_id):
         run=self.store.get(run_id)
@@ -346,7 +356,8 @@ class RunManager:
                     except Cancelled: raise
                     except (APIError, OSError, ValueError, TimeoutError) as exc:
                         result={'error':getattr(exc,'message',str(exc))[:1500]}; status='failed'
-                        denied=isinstance(exc,PermissionDenied) and config.get('headless',False)
+                        denied=(isinstance(exc,PermissionDenied) and config.get('headless',False)
+                                and not config.get('client_session'))
                     self.store.tool_result(run_id,step,call['call_id'],status,result)
                     if hasattr(self.router,'record_evidence'):
                         result=self.router.record_evidence(call['name'],args,result,run,call['call_id'],status)

@@ -568,6 +568,7 @@ class ToolRouter:
         if name=='preview_open':return self.previews.open(project_id,**args)
         if name.startswith('browser_'):return self.browser.call(name,args,project_id,run['chat_id'])
         if name=='runtime_info':return {'platform':sys.platform,'python':coding_python(),**self.backends.status(project_id),'executables':{key:shutil.which(key) for key in ('python','node','npm','git','powershell','bash','ssh')},'project':self.projects.get(project_id)}
+        client = getattr(self.manager.server, 'acp', None) if run.get('config', {}).get('client_session') else None
         if name in ('run_command','shell_script'):
             backend=self.backends.for_project(project_id)
             if name=='run_command':
@@ -576,6 +577,10 @@ class ToolRouter:
                     root=self.files.path(project_id,'.',directory=True)
                     if self.files.path(project_id,args['cwd'],directory=True)==root:
                         return self.checks.start(run,argv,{key:value for key,value in args.items() if key!='argv'})
+                if client and backend.name == 'local' and not args['background'] and self.projects.get(project_id)['config']['internet']:
+                    result = client.foreground_command(run, args, cancelled)
+                    if result is not None:
+                        return result
                 return backend.exec(project_id,run['id'],**args)
             if backend.name in ('container','sandbox'):
                 if args['language']!='bash':raise APIError('Linux 컨테이너에서 bash 스크립트를 사용하세요.')
@@ -596,6 +601,11 @@ class ToolRouter:
         if name=='list_files':return self.files.listing(project_id,**args)
         if name=='read_file':
             result=self.backend.read(project_id,**args)
+            if client and not result['redacted']:
+                editor = client.read_editor(run, args, cancelled)
+                if editor is not None and editor.rstrip('\r\n') != result['content'].rstrip('\r\n'):
+                    return dict(result,content=editor,content_hash=None,editor_buffer=True,
+                                note='Unsaved editor content. Save it to disk before using file change tools.')
             key=(run['id'],str(self.files.path(project_id,args['path'])).casefold())
             record=self.read_baselines.get(key)
             if not record or record['hash']!=result['content_hash']:
