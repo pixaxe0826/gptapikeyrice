@@ -567,7 +567,18 @@ class ToolRouter:
                     'provider':response.get('provider',provider_for(config['model']))}
         if name=='preview_open':return self.previews.open(project_id,**args)
         if name.startswith('browser_'):return self.browser.call(name,args,project_id,run['chat_id'])
-        if name=='runtime_info':return {'platform':sys.platform,'python':coding_python(),**self.backends.status(project_id),'executables':{key:shutil.which(key) for key in ('python','node','npm','git','powershell','bash','ssh')},'project':self.projects.get(project_id)}
+        if name=='runtime_info':
+            runtime = self.backends.status(project_id)
+            names = ('python', 'python3', 'node', 'npm', 'git', 'powershell', 'bash', 'ssh')
+            if runtime['backend'] == 'sandbox':
+                search = runtime.get('sandbox_path')
+                executables = {key: shutil.which(key, path=search) if search else None for key in names}
+                python = executables['python'] or executables['python3']
+            else:
+                executables = {key: shutil.which(key) for key in names}
+                python = coding_python()
+            return {'platform':sys.platform,'python':python,**runtime,
+                    'executables':executables,'project':self.projects.get(project_id)}
         client = getattr(self.manager.server, 'acp', None) if run.get('config', {}).get('client_session') else None
         if name in ('run_command','shell_script'):
             backend=self.backends.for_project(project_id)
