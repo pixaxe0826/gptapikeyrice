@@ -10,6 +10,54 @@ class LocalBackend:
     def cancel(self,run_id):return self.processes.cancel_run(run_id)
     def artifact(self,artifact_id):return self.browser.artifact(artifact_id)
 
+    def capture(self, project_id, argv, data=b'', *, timeout=4):
+        """Run a bounded tool with private stdin/stdout, without a command receipt."""
+        import os
+        import signal
+        import subprocess
+        from time import monotonic
+        from provider import APIError
+        from runtime_paths import external_popen, resource_root
+        from .processes import environment, WindowsJob
+
+        deadline = monotonic() + timeout
+        project = self.files.projects.get(project_id)
+        if not project['config']['commands']:
+            raise APIError('이 프로젝트의 명령 실행이 꺼져 있습니다.', 403)
+        workdir = self.files.path(project_id, '.', directory=True)
+        prefix, cleanup = self.capture_prefix(project, workdir)
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        job = None
+        try:
+            process = external_popen([*prefix, *argv], cwd=resource_root(), env=environment(),
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     start_new_session=os.name != 'nt')
+            job = WindowsJob(process)
+            out, err = process.communicate(data, timeout=remaining)
+            return process.returncode, out, err
+        except subprocess.TimeoutExpired:
+            if os.name != 'nt':
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            elif job and job.handle:
+                job.terminate()
+            else:
+                process.kill()
+            process.communicate()
+            raise
+        finally:
+            if job is not None:
+                job.close()
+            if cleanup is not None:
+                cleanup()
+
+    def capture_prefix(self, project, workdir):
+        return (), None
+
 
 class ContainerBackend(LocalBackend):
     name = 'container'
@@ -20,7 +68,7 @@ class ContainerBackend(LocalBackend):
         import shutil
         return shutil.which('docker') or shutil.which('podman')
 
-    def exec(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, wait_seconds=None, *, internal=False):
+    def _command(self, project, workdir, *, stdin=False):
         import os
         from pathlib import Path
         import subprocess
@@ -28,11 +76,7 @@ class ContainerBackend(LocalBackend):
         from provider import APIError
         from .processes import environment
 
-        project = self.files.projects.get(project_id)
-        if not project['config']['commands']:
-            raise APIError('이 프로젝트의 명령 실행이 꺼져 있습니다.', 403)
         root = Path(project['root']).resolve()
-        workdir = self.files.path(project_id, cwd, directory=True)
         if not workdir.is_dir():
             raise APIError('작업 폴더가 없습니다.', 404)
         engine = self.engine()
@@ -43,9 +87,11 @@ class ContainerBackend(LocalBackend):
         name = 'gpt-local-' + uuid4().hex
         network = 'bridge' if project['config']['internet'] else 'none'
         mount = 'type=bind,source='+str(root)+',target=/workspace'
-        container_cwd = '/workspace/' + workdir.relative_to(root).as_posix()
+        container_cwd = '/' if stdin else '/workspace/' + workdir.relative_to(root).as_posix()
         flags = ['run','--rm','--name',name,'--init','--cap-drop=ALL','--security-opt=no-new-privileges',
                  '--network',network,'--mount',mount,'--workdir',container_cwd]
+        if stdin:
+            flags.append('--interactive')
         if hasattr(os,'getuid'):
             if Path(engine).stem == 'podman':
                 flags.extend(('--userns','keep-id'))
@@ -59,9 +105,20 @@ class ContainerBackend(LocalBackend):
             except (OSError,subprocess.TimeoutExpired):
                 pass
 
+        return [engine,*flags,'--pull=never','--entrypoint','',image], remove
+
+    def capture_prefix(self, project, workdir):
+        return self._command(project, workdir, stdin=True)
+
+    def exec(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, wait_seconds=None, *, internal=False):
+        from provider import APIError
+        project = self.files.projects.get(project_id)
+        if not project['config']['commands']:
+            raise APIError('이 프로젝트의 명령 실행이 꺼져 있습니다.', 403)
+        workdir = self.files.path(project_id, cwd, directory=True)
+        prefix, remove = self._command(project, workdir)
         return self.processes.start(project_id,run_id,argv,cwd,timeout_seconds,background,wait_seconds=wait_seconds,
-                                    executable_prefix=[engine,*flags,'--pull=never','--entrypoint','',image],
-                                    cleanup=remove, internal=internal)
+                                    executable_prefix=prefix, cleanup=remove, internal=internal)
 
     def shell(self, project_id, run_id, script, **args):
         return self.exec(project_id,run_id,['bash','-c',script],**args)
@@ -71,21 +128,30 @@ class SandboxBackend(LocalBackend):
     name = 'sandbox'
     isolation = 'bubblewrap-project-mount'
 
-    def exec(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, wait_seconds=None, *, internal=False):
+    def _command(self, project, workdir, *, detached=False):
         from pathlib import Path
         from provider import APIError
         from .sandbox import availability, command_prefix, layout
 
-        project = self.files.projects.get(project_id)
-        if not project['config']['commands']:
-            raise APIError('이 프로젝트의 명령 실행이 꺼져 있습니다.', 403)
         engine, reason = availability()
         if not engine:
             raise APIError(reason, 503)
         root = Path(project['root']).resolve()
-        workdir = self.files.path(project_id, cwd, directory=True)
         mount_layout = layout(root, self.files.projects.private, project['config']['sandbox_read_paths'])
-        command = command_prefix(engine, workdir, internet=project['config']['internet'], mount_layout=mount_layout)
+        command = command_prefix(engine, Path('/') if detached else workdir, internet=project['config']['internet'], mount_layout=mount_layout)
+        return command, mount_layout
+
+    def capture_prefix(self, project, workdir):
+        command, _ = self._command(project, workdir, detached=True)
+        return command, None
+
+    def exec(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, wait_seconds=None, *, internal=False):
+        from provider import APIError
+        project = self.files.projects.get(project_id)
+        if not project['config']['commands']:
+            raise APIError('이 프로젝트의 명령 실행이 꺼져 있습니다.', 403)
+        workdir = self.files.path(project_id, cwd, directory=True)
+        command, mount_layout = self._command(project, workdir)
         result = self.processes.start(project_id, run_id, argv, cwd, timeout_seconds, background,
                                       wait_seconds=wait_seconds, executable_prefix=command, internal=internal)
         return dict(result, sandbox_mounts=[mount.info() for mount in mount_layout[0]])

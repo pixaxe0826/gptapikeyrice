@@ -8,8 +8,18 @@ from a runtime CDN. Their original license files are retained.
 | marked | 18.1.2 | [marked.LICENSE.md](static/vendor/marked.LICENSE.md) |
 | DOMPurify | 3.4.17 | [dompurify.LICENSE](static/vendor/dompurify.LICENSE) |
 | highlight.js | 11.12.0 | [highlight.LICENSE](static/vendor/highlight.LICENSE) |
+| CodeMirror 6, Lezer parsers and runtime dependencies | Pinned per package | [codemirror.LICENSES.txt](static/vendor/codemirror.LICENSES.txt) |
 
-Download URLs and integrity values are in [versions.json](static/vendor/versions.json).
+Download URLs and integrity values are in [versions.json](static/vendor/versions.json). The CodeMirror manifest also records the local
+bundle’s SHA-512 digest. All 34 packages included in that bundle are MIT-licensed.
+esbuild is a build-time dependency pinned in scripts/editor/package-lock.json.
+
+To rebuild the editor locally:
+
+```sh
+npm ci --ignore-scripts --prefix scripts/editor
+npm run build --prefix scripts/editor
+```
 
 The verification modules in integrations/hallucheck were ported from the local
 working copy of [pixaxe0826/hallucheck](https://github.com/pixaxe0826/hallucheck).

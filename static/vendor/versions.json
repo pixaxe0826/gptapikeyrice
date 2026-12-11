@@ -16,5 +16,283 @@
     "version": "11.12.0",
     "tarball": "https://registry.npmjs.org/@highlightjs/cdn-assets/-/cdn-assets-11.12.0.tgz",
     "integrity": "sha512-KvOKXODaiFmId9xaq3xc5xCL66wVLUuOngDbO9B/kewbFTqdGbn2nJxNhN3H5R1cgDTVj6R8vH0zgiNDEGjpDw=="
+  },
+  {
+    "name": "gpt-local-codemirror",
+    "version": "1.0.0",
+    "bundle": "codemirror.js",
+    "integrity": "sha512-8P2yf5CjLTX2sjnCE7BRWPYOEfiwZ78xF8btttpwJIgM4s4agK/GDpPjMC4wCVGuX2EuzZozk6wTgcKsDuww9Q=="
+  },
+  {
+    "name": "@codemirror/autocomplete",
+    "version": "6.20.4",
+    "tarball": "https://registry.npmjs.org/@codemirror/autocomplete/-/autocomplete-6.20.4.tgz",
+    "integrity": "sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/commands",
+    "version": "6.11.2",
+    "tarball": "https://registry.npmjs.org/@codemirror/commands/-/commands-6.11.2.tgz",
+    "integrity": "sha512-NbH6Q9lmcXvf9s5/mMJIwL2Hjl2NEdsN/dDlezGnaFOQgNZ59dT7ndKUf21/PIjJacD/Ti2Ifi4TsBkO6WHvsg==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/lang-cpp",
+    "version": "6.0.3",
+    "tarball": "https://registry.npmjs.org/@codemirror/lang-cpp/-/lang-cpp-6.0.3.tgz",
+    "integrity": "sha512-URM26M3vunFFn9/sm6rzqrBzDgfWuDixp85uTY49wKudToc2jTHUrKIGGKs+QWND+YLofNNZpxcNGRynFJfvgA==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/lang-css",
+    "version": "6.3.1",
+    "tarball": "https://registry.npmjs.org/@codemirror/lang-css/-/lang-css-6.3.1.tgz",
+    "integrity": "sha512-kr5fwBGiGtmz6l0LSJIbno9QrifNMUusivHbnA1H6Dmqy4HZFte3UAICix1VuKo0lMPKQr2rqB+0BkKi/S3Ejg==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/lang-html",
+    "version": "6.4.12",
+    "tarball": "https://registry.npmjs.org/@codemirror/lang-html/-/lang-html-6.4.12.tgz",
+    "integrity": "sha512-pw2ReWKUqSkbvh76RAT4NYxiogRu+PWkR2ukAwO9uOgrm8uipkzjtKKtNpyeAQwHOqxEeSvAXZ6vr3AfyB9y/w==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/lang-javascript",
+    "version": "6.2.5",
+    "tarball": "https://registry.npmjs.org/@codemirror/lang-javascript/-/lang-javascript-6.2.5.tgz",
+    "integrity": "sha512-zD4e5mS+50htS7F+TYjBPsiIFGanfVqg4HyUz6WNFikgOPf2BgKlx+TQedI1w6n/IqRBVBbBWmGFdLB/7uxO4A==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/lang-json",
+    "version": "6.0.2",
+    "tarball": "https://registry.npmjs.org/@codemirror/lang-json/-/lang-json-6.0.2.tgz",
+    "integrity": "sha512-x2OtO+AvwEHrEwR0FyyPtfDUiloG3rnVTSZV1W8UteaLL8/MajQd8DpvUb2YVzC+/T18aSDv0H9mu+xw0EStoQ==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/lang-markdown",
+    "version": "6.5.3",
+    "tarball": "https://registry.npmjs.org/@codemirror/lang-markdown/-/lang-markdown-6.5.3.tgz",
+    "integrity": "sha512-gNfFYi5jS6JkWD5kLW3cXB3g2uMYec9wzjYurMLDHeB0P2Ppc/Qe8UtDv7EBR5BzPQbkaW3/50+7qLtS//1Pqw==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/lang-python",
+    "version": "6.2.1",
+    "tarball": "https://registry.npmjs.org/@codemirror/lang-python/-/lang-python-6.2.1.tgz",
+    "integrity": "sha512-IRjC8RUBhn9mGR9ywecNhB51yePWCGgvHfY1lWN/Mrp3cKuHr0isDKia+9HnvhiWNnMpbGhWrkhuWOc09exRyw==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/lang-rust",
+    "version": "6.0.2",
+    "tarball": "https://registry.npmjs.org/@codemirror/lang-rust/-/lang-rust-6.0.2.tgz",
+    "integrity": "sha512-EZaGjCUegtiU7kSMvOfEZpaCReowEf3yNidYu7+vfuGTm9ow4mthAparY5hisJqOHmJowVH3Upu+eJlUji6qqA==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/lang-yaml",
+    "version": "6.1.3",
+    "tarball": "https://registry.npmjs.org/@codemirror/lang-yaml/-/lang-yaml-6.1.3.tgz",
+    "integrity": "sha512-AZ8DJBuXGVHybpBQhmZtgew5//4hv3tdkXnr3vDmOUMJRuB6vn/uuwtmTOTlqEaQFg3hQSVeA90NmvIQyUV6FQ==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/language",
+    "version": "6.13.1",
+    "tarball": "https://registry.npmjs.org/@codemirror/language/-/language-6.13.1.tgz",
+    "integrity": "sha512-zfvU2r3TyylQLMj/te+5CnQ0rSqZi8B1oTCBbQkagcLW4Xc6imab6qN+pEJhsuNOLaJqiRyBXp9UhWA1DhVvDw==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/legacy-modes",
+    "version": "6.5.5",
+    "tarball": "https://registry.npmjs.org/@codemirror/legacy-modes/-/legacy-modes-6.5.5.tgz",
+    "integrity": "sha512-9ltT214oMb3Y1w5eAZMSigzrjzZnMI2Wa3Feq73rU/i4C56MkwrpfswfQYOr28C5pXr6dWwspNTMyeHXlzWMxg==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/lint",
+    "version": "6.9.8",
+    "tarball": "https://registry.npmjs.org/@codemirror/lint/-/lint-6.9.8.tgz",
+    "integrity": "sha512-qNvtcE73xUto/D1RvtgSRI4A1Hg8ekxlvtZpjHpdpisLBnhyu82EUEJMEgaxkjuQCA8vqnrylENWKOsEDCOHcw==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/search",
+    "version": "6.7.3",
+    "tarball": "https://registry.npmjs.org/@codemirror/search/-/search-6.7.3.tgz",
+    "integrity": "sha512-pD3bONMUhzkg4+cTpk3mkh3UAveJbZ5fhqPlRhYsP7mgBPEGhyy+8aUvy7Nggsc8MlZMkS1SKGzC7iFGh4YkUw==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/state",
+    "version": "6.7.6",
+    "tarball": "https://registry.npmjs.org/@codemirror/state/-/state-6.7.6.tgz",
+    "integrity": "sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/streamparser",
+    "version": "6.0.0",
+    "tarball": "https://registry.npmjs.org/@codemirror/streamparser/-/streamparser-6.0.0.tgz",
+    "integrity": "sha512-JTFPF6xrfjt0mnfGPgzcLiMwYmvIyNaoizp8BYzv8FE8KrT6GBGDZ190rtt+O7Wke3gG/MFHyiY9YGNeimof4w==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@codemirror/view",
+    "version": "6.44.3",
+    "tarball": "https://registry.npmjs.org/@codemirror/view/-/view-6.44.3.tgz",
+    "integrity": "sha512-mPhbIjcKO7ZM87ewSWnpQzatJgteDP9MQ8SFUtn0rluXiCPPot18Cu1PNlcrg+Ckt0+1uO2L0/2HqTC0eboi+g==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/common",
+    "version": "1.5.7",
+    "tarball": "https://registry.npmjs.org/@lezer/common/-/common-1.5.7.tgz",
+    "integrity": "sha512-3+3PN+M/3xSjrlQz8/wBPOl+JYGJ+G37ZszHfnhphFwj41qPUPxsz4WEic3ZyVpL23rX1qefaGqz0lA7jGUqwg==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/cpp",
+    "version": "1.1.6",
+    "tarball": "https://registry.npmjs.org/@lezer/cpp/-/cpp-1.1.6.tgz",
+    "integrity": "sha512-vh9gWWJOXFVY8HBHK3Twzq8MgwG2iN4GSyzBP9sCGTe37P15x2R14VaBQk0VA0ezTRN1KHYBBsHhvpGZ2Xy/pA==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/css",
+    "version": "1.3.9",
+    "tarball": "https://registry.npmjs.org/@lezer/css/-/css-1.3.9.tgz",
+    "integrity": "sha512-ZmzgvTOBdJWGIsY/ItAfN7UW8DV802oZG+jeG6E508SwEzz5YhuAajptpWPICvIyqYAD2+VjMdOS40GgGkyEOQ==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/highlight",
+    "version": "1.2.5",
+    "tarball": "https://registry.npmjs.org/@lezer/highlight/-/highlight-1.2.5.tgz",
+    "integrity": "sha512-O1GMVKgtf5YspFaRzpmqkVgMtIk2HG9uMAbH6wdAIdNh3TVzCsch/+cRi+6l2//UGDKe6NB9BW3cvuR5ezMQ0w==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/html",
+    "version": "1.3.14",
+    "tarball": "https://registry.npmjs.org/@lezer/html/-/html-1.3.14.tgz",
+    "integrity": "sha512-eX9cwtLgt4q+C+M0ILnAf83PWkoF4OWijkk7sJmmnHhG/hZNKi4CHS1Fsk2xrvL3LkpaBokNuK7awwyL/Hc6kA==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/javascript",
+    "version": "1.5.8",
+    "tarball": "https://registry.npmjs.org/@lezer/javascript/-/javascript-1.5.8.tgz",
+    "integrity": "sha512-iUlrcmNPQNI4oK+a4dQsuswiLrXcUqXH2lWuVSxaRsLyWkQC/sla2qKwQQeiEL/lMDTwGNinQUQwRCvEjkiO8A==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/json",
+    "version": "1.0.3",
+    "tarball": "https://registry.npmjs.org/@lezer/json/-/json-1.0.3.tgz",
+    "integrity": "sha512-BP9KzdF9Y35PDpv04r0VeSTKDeox5vVr3efE7eBbx3r4s3oNLfunchejZhjArmeieBH+nVOpgIiBJpEAv8ilqQ==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/lr",
+    "version": "1.4.13",
+    "tarball": "https://registry.npmjs.org/@lezer/lr/-/lr-1.4.13.tgz",
+    "integrity": "sha512-Ez6qF9rXdnR/7hTcA6kHq1uTcPV+17hyUFjiHBVYNi0a81TgbkC0SwiNvxcuUMkvX7phuhTHo+QAXh9L2kjGdg==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/markdown",
+    "version": "1.8.3",
+    "tarball": "https://registry.npmjs.org/@lezer/markdown/-/markdown-1.8.3.tgz",
+    "integrity": "sha512-rI5BN6IpWmigtUPwvWvFck8/nptMhyYshEKCnyponMu8B+lBlt1d9rMbwHm4ejS+wd1fwd6P7hgAWZirfZ1lYg==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/python",
+    "version": "1.1.22",
+    "tarball": "https://registry.npmjs.org/@lezer/python/-/python-1.1.22.tgz",
+    "integrity": "sha512-GWrnkZE2KAHPIcuMXiWlYsqR8yMj/1Nb2zQCeA4KpdmQWoJLPnXAVHRL2sZlJVCsgEfgAuyQF/n2hVmPyn7zEw==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/rust",
+    "version": "1.0.3",
+    "tarball": "https://registry.npmjs.org/@lezer/rust/-/rust-1.0.3.tgz",
+    "integrity": "sha512-XxErOjZzQ7yJt1agUT4fu9qQvESZ3acgoxpPaPTPOiUx+duCjaVAtZGFIgphkHxlN05djdVAIOy/wItShMEjqQ==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@lezer/yaml",
+    "version": "1.0.4",
+    "tarball": "https://registry.npmjs.org/@lezer/yaml/-/yaml-1.0.4.tgz",
+    "integrity": "sha512-2lrrHqxalACEbxIbsjhqGpSW8kWpUKuY6RHgnSAFZa6qK62wvnPxA8hGOwOoDbwHcOFs5M4o27mjGu+P7TvBmw==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "@marijn/find-cluster-break",
+    "version": "1.0.4",
+    "tarball": "https://registry.npmjs.org/@marijn/find-cluster-break/-/find-cluster-break-1.0.4.tgz",
+    "integrity": "sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "crelt",
+    "version": "1.0.7",
+    "tarball": "https://registry.npmjs.org/crelt/-/crelt-1.0.7.tgz",
+    "integrity": "sha512-aK6BbWfhf4U/wCcLHKPJl/xa6VkVstRaPywWtMKGwuOLc/wZTyQYuoxgvZnNsBvv7Kg3YTBQYYBCggcviQczuA==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "style-mod",
+    "version": "4.1.5",
+    "tarball": "https://registry.npmjs.org/style-mod/-/style-mod-4.1.5.tgz",
+    "integrity": "sha512-WQ2llCZa9sZSkJA+aOwpg5DkfbAXFKGh//t3MRTBeruFiSBC+GXUmbBzrw3bXyboCWAbtCW9InDfBsXrRD/rAg==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
+  },
+  {
+    "name": "w3c-keyname",
+    "version": "2.2.8",
+    "tarball": "https://registry.npmjs.org/w3c-keyname/-/w3c-keyname-2.2.8.tgz",
+    "integrity": "sha512-dpojBhNsCNN7T82Tm7k26A6G9ML3NkhDsnw9n/eoxSRlVBB4CEtIQ/KTCLI2Fwf3ataSXRhYFkQi3SlnFwPvPQ==",
+    "license": "MIT",
+    "bundle": "codemirror.js"
   }
 ]

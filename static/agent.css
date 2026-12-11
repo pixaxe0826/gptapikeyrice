@@ -22,7 +22,6 @@
 .agent-file-row:disabled { opacity: 0.5; cursor: default; }
 .agent-editor-heading { display: flex; align-items: center; gap: 6px; margin: 12px 0 8px; }
 .agent-editor-heading strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
-#agent-editor { width: 100%; min-height: 320px; resize: vertical; tab-size: 4; font: var(--font-code)/1.65 ui-monospace, "SFMono-Regular", Consolas, monospace; color: var(--code-text); background: var(--code); border: 1px solid var(--border-strong); border-radius: 8px; padding: 12px; box-sizing: border-box; white-space: pre; }
 .agent-alert { padding: 10px 14px; background: var(--warning-bg); border-bottom: 1px solid var(--warning-border); color: var(--text); word-break: break-word; font-size: 13px; }
 .agent-alert[hidden] { display: none; }
 #agent-diff, .agent-log { white-space: pre-wrap; word-break: break-word; font: var(--font-code)/1.65 ui-monospace, "SFMono-Regular", Consolas, monospace; color: var(--text); }
@@ -226,3 +225,69 @@
 #preview-frame[hidden] { display: none; }
 #preview-external:disabled, #preview-check:disabled, #preview-start:disabled { cursor: default; }
 #agent-panel :is(.setting-actions,.agent-actions) { flex-wrap: wrap; }
+
+#agent-editor {
+  --cm-keyword: #f29bc7;
+  --cm-string: #9bcba5;
+  --cm-number: #f4bc87;
+  --cm-comment: #a0aec2;
+  --cm-definition: #9dc1ff;
+  --cm-type: #d1b3f7;
+  --cm-punctuation: #a8b5c8;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  overflow: hidden;
+}
+[data-theme="light"] #agent-editor {
+  --cm-keyword: #8b245e;
+  --cm-string: #1b6941;
+  --cm-number: #824414;
+  --cm-comment: #57697b;
+  --cm-definition: #244e97;
+  --cm-type: #633497;
+  --cm-punctuation: #4b5e76;
+}
+#agent-editor .cm-editor { color: var(--text); background: var(--surface); }
+#agent-editor .cm-editor.cm-focused { outline: 2px solid var(--accent); outline-offset: -2px; }
+#agent-editor .cm-scroller {
+  min-height: 240px;
+  max-height: min(55dvh, 680px);
+  overflow: auto;
+  font: var(--font-code)/1.65 ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+#agent-editor .cm-content { padding-block: 10px; caret-color: var(--text); }
+#agent-editor .cm-content:focus-visible { outline: none; }
+#agent-editor .cm-line { padding-inline: 7px; }
+#agent-editor :is(.cm-gutters,.cm-panels,.cm-tooltip) {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--line);
+}
+#agent-editor .cm-gutters { color: var(--muted); }
+#agent-editor :is(.cm-activeLine,.cm-activeLineGutter,.cm-selectionBackground) { background: var(--hover); }
+#agent-editor .cm-cursor { border-left-color: var(--text); }
+#agent-editor .cm-panel input:not([type="checkbox"]) { max-width: min(185px, 82%); }
+#agent-editor .cm-search { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 8px 28px 8px 8px; }
+#agent-editor .cm-search br { flex-basis: 100%; }
+#agent-editor .cm-search button[name="close"] { min-height: 22px; padding: 0 4px; }
+#agent-editor .cm-lint-marker-error, #agent-editor .cm-lint-marker-warning { min-width: 11px; }
+.gpt-cm-keyword { color: var(--cm-keyword); }
+.gpt-cm-string { color: var(--cm-string); }
+.gpt-cm-number { color: var(--cm-number); }
+.gpt-cm-comment { color: var(--cm-comment); font-style: italic; }
+.gpt-cm-definition { color: var(--cm-definition); }
+.gpt-cm-type { color: var(--cm-type); }
+.gpt-cm-punctuation { color: var(--cm-punctuation); }
+#agent-files:has(#agent-editor-wrap:not([hidden])) .agent-file-tree { max-height: 118px; }
+.editor-actions { margin-block: 8px; }
+#agent-editor-dirty { color: var(--warning); }
+.editor-problems { margin-top: 10px; }
+#agent-editor-problems li button { text-align: start; overflow-wrap: anywhere; }
+#editor-diff-dialog { width: min(720px, calc(100vw - 24px)); max-height: 88dvh; }
+#editor-diff { max-height: 54dvh; overflow: auto; padding: 10px; background: var(--surface); }
+@media (max-width: 650px) {
+  #agent-editor .cm-scroller { min-height: 200px; }
+  #agent-files:has(#agent-editor-wrap:not([hidden])) .agent-file-tree { max-height: 86px; }
+  .agent-editor-heading { flex-wrap: wrap; }
+}
