@@ -211,14 +211,21 @@ def tools_for(tools):
 
 
 def usage_for(value):
-    usage={}
-    if type(value.get('input_tokens')) is int:
-        usage['input_tokens']=sum(value.get(key) or 0 for key in
-            ('input_tokens','cache_creation_input_tokens','cache_read_input_tokens'))
-    if type(value.get('output_tokens')) is int:usage['output_tokens']=value['output_tokens']
-    if len(usage)==2:usage['total_tokens']=sum(usage.values())
-    for key in ('cache_creation_input_tokens','cache_read_input_tokens','server_tool_use'):
-        if value.get(key) is not None:usage[key]=value[key]
+    usage = {}
+    components = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
+    counts = {key: value[key] for key in components + ('output_tokens',)
+              if type(value.get(key)) is int and value[key] >= 0}
+    if 'input_tokens' in counts:
+        usage['input_tokens'] = sum(counts.get(key, 0) for key in components)
+    if 'output_tokens' in counts:
+        usage['output_tokens'] = counts['output_tokens']
+    if len(usage) == 2:
+        usage['total_tokens'] = sum(usage.values())
+    for key in components[1:]:
+        if key in counts:
+            usage[key] = counts[key]
+    if value.get('server_tool_use') is not None:
+        usage['server_tool_use'] = value['server_tool_use']
     return usage
 
 

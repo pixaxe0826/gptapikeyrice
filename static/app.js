@@ -533,7 +533,16 @@
       name.append(" ", badge);
     }
     details.textContent = `입력 ${number(row.input_tokens)} · 출력 ${number(row.output_tokens)} · 요청 ${number(row.requests)}건`;
-    item.append(name, details);
+    const cache = document.createElement("small");
+    const measured = row.cache_measured_input_tokens;
+    let rate = "캐시 적중률 —";
+    if (measured > 0) {
+      const percent = (100 * row.cached_input_tokens / measured).toLocaleString("ko-KR", {maximumFractionDigits:1});
+      rate = `캐시 적중률 ${percent}% · 읽기 ${number(row.cached_input_tokens)} / 측정 입력 ${number(measured)}`;
+    }
+    if (row.cache_creation_input_tokens > 0) rate += " · 쓰기 " + number(row.cache_creation_input_tokens);
+    cache.textContent = rate;
+    item.append(name, details, cache);
     return item;
   }
   async function loadLocalUsage() {

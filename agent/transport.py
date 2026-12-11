@@ -5,7 +5,7 @@ from urllib import error, request
 from uuid import uuid4
 
 from config import validate_effort, validate_model
-from provider import API_URL, APIError, output_text, read_events, terminal
+from provider import API_URL, APIError, output_text, read_events, terminal, token_usage
 from runtime_paths import tls_context
 
 
@@ -81,7 +81,7 @@ def collect_response(upstream, on_delta, cancelled):
     except (APIError,ValueError,Cancelled) as exc:
         usage=complete.get('usage')
         if complete.get('id') and isinstance(usage,dict):
-            exc.receipt={'id':complete['id'],'model':complete.get('model'),'usage':{k:v for k,v in usage.items() if k in ('input_tokens','output_tokens','total_tokens') and type(v) is int and v>=0}}
+            exc.receipt={'id':complete['id'],'model':complete.get('model'),'usage':token_usage(usage)}
         raise
 
 

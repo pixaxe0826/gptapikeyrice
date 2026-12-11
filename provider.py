@@ -128,6 +128,36 @@ def output_text(response):
     return "\n\n".join(messages)
 
 
+TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'total_tokens')
+
+
+def token_usage(value):
+    if not isinstance(value, dict):
+        return {}
+    usage = {key: value[key] for key in TOKEN_FIELDS
+             if type(value.get(key)) is int and value[key] >= 0}
+    details = value.get('input_tokens_details')
+    cached = details.get('cached_tokens') if isinstance(details, dict) else None
+    if type(cached) is int and 0 <= cached <= usage.get('input_tokens', -1):
+        usage['input_tokens_details'] = {'cached_tokens': cached}
+    return usage
+
+
+def cache_counts(usage):
+    """Cache reads and writes are subsets of normalized input tokens."""
+    reads = usage.get('cache_read_input_tokens')
+    if reads is None:
+        details = usage.get('input_tokens_details')
+        reads = details.get('cached_tokens') if isinstance(details, dict) else None
+    writes = usage.get('cache_creation_input_tokens')
+    total = usage.get('input_tokens', -1)
+    if type(total) is not int:
+        return None, None
+    reads = reads if type(reads) is int and 0 <= reads <= total else None
+    writes = writes if type(writes) is int and 0 <= writes <= total else None
+    return reads, writes
+
+
 def terminal(response):
     status = response.get("status")
     reason = (response.get("incomplete_details") or {}).get("reason")
@@ -137,9 +167,7 @@ def terminal(response):
         finish = "length" if reason == "max_output_tokens" else "content_filter"
     else:
         raise APIError("OpenAI가 응답을 완성하지 못했습니다. 모델 설정과 대화 길이를 확인하고 다시 시도하세요.", 502)
-    usage = response.get("usage") or {}
-    usage = {key: value for key, value in usage.items()
-             if key in ("input_tokens", "output_tokens", "total_tokens") and type(value) is int and value >= 0}
+    usage = token_usage(response.get("usage"))
     model = response.get("model", "")
     if not isinstance(model, str) or len(model) > 128:
         model = ""
