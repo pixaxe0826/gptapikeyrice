@@ -223,7 +223,7 @@ class ToolRouter:
             manager.server.vault.semantic=SemanticHistory(manager.server.vault,OpenAIEmbeddings(manager.server.store,manager.server.usage),manager.stopping.is_set,
                 lambda:{chat for chat,_ in self.memory.blocked_sources()})
         self.definitions=list(FILE_TOOLS)+list(COMMAND_TOOLS)+list(WEB_TOOLS)+list(MEMORY_TOOLS)+list(VERIFICATION_TOOLS)+list(EVIDENCE_TOOLS)+list(GITHUB_TOOLS)
-        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp','plugins','container_backend','worktree','hooks','github']
+        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp','plugins','container_backend','sandbox_backend','worktree','hooks','github']
 
     def prepare_project(self,project_id,chat_id):
         title=self.manager.server.vault.get(chat_id)['title']
@@ -564,7 +564,7 @@ class ToolRouter:
                     if self.files.path(project_id,args['cwd'],directory=True)==root:
                         return self.checks.start(run,argv,{key:value for key,value in args.items() if key!='argv'})
                 return backend.exec(project_id,run['id'],**args)
-            if backend.name=='container':
+            if backend.name in ('container','sandbox'):
                 if args['language']!='bash':raise APIError('Linux 컨테이너에서 bash 스크립트를 사용하세요.')
                 return backend.shell(project_id,run['id'],args['script'],cwd=args['cwd'],
                                      timeout_seconds=args['timeout_seconds'],background=args['background'])
@@ -647,7 +647,8 @@ class ToolRouter:
 
     def policy_status(self):
         from .workspaces import EXECUTION_DEFAULTS
-        return {'rules': self.policy.global_rules(), 'execution': EXECUTION_DEFAULTS | self.policy.execution()}
+        execution = EXECUTION_DEFAULTS | self.policy.execution()
+        return {'rules': self.policy.global_rules(), 'execution': execution, 'backend_status': self.backends.describe(execution)}
 
     def http_get(self,handler,path,query):
         if path=='/api/github':

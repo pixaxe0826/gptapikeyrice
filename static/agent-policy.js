@@ -28,7 +28,7 @@
       root.innerHTML = `<div class="setting-card">
         <div class="setting-heading"><h4>실행 환경</h4><span class="setting-badge">${global ? "전역 기본값" : "프로젝트"}</span></div>
         <p class="setting-help">${global ? "프로젝트에서 따로 설정한 항목은 그 값을 우선합니다." : "이 프로젝트에서 지정한 값은 전역 기본값보다 우선합니다."}</p>
-        <label class="setting-field"><span>환경 선택</span><select id="policy-backend"><option value="local">로컬</option><option value="container">컨테이너</option></select></label>
+        <label class="setting-field"><span>환경 선택</span><select id="policy-backend"><option value="local">로컬</option><option value="container">컨테이너</option><option value="sandbox">Linux 샌드박스</option></select><small id="policy-isolation" class="setting-help"></small></label>
         ${global ? "" : `<label class="setting-field"><span>근거 수준</span><select id="policy-evidence-level"><option value="auto">자동</option><option value="strict">항상 엄격</option></select><small class="setting-help">자동은 작업 기록을 연결합니다. 항상 엄격은 출처나 인용을 확인하고 답변을 완료합니다.</small></label>`}
         <div id="policy-flags"></div>
         <p id="policy-immediate-status" class="setting-status" role="status"></p>
@@ -143,6 +143,16 @@
       }
       function immediate(data) {
         $("policy-backend").value = data.execution.backend;
+        const backend = data.execution.backend, info = data.backend_status;
+        const sandbox = $("policy-backend").querySelector('[value="sandbox"]');
+        sandbox.disabled = info && !info.sandbox_available && backend !== "sandbox";
+        const isolation = backend === "sandbox"
+          ? info?.sandbox_available
+            ? "bubblewrap · 프로젝트에만 쓰기 · 앱 데이터 숨김 · " + (data.execution.internet ? "인터넷 허용" : "네트워크 차단")
+            : info?.sandbox_reason
+          : info && !info.sandbox_available ? info.sandbox_reason : "";
+        $("policy-isolation").textContent = isolation || "";
+
         if (!global) $("policy-evidence-level").value = data.execution.evidence_level || "auto";
         for (const input of $("policy-flags").querySelectorAll("input")) input.checked = !!data.execution[input.value];
       }
@@ -202,6 +212,7 @@
             const body = {project_id:projectId, ...values.execution};
             if (values.rules) body.permission_rules = values.rules;
             response = fromProject((await agent.api("/api/projects/config", body)).project);
+            response.backend_status = saved.backend_status;
           }
           if (id !== projectId) return null;
           status(statusId, "저장됨");
@@ -256,8 +267,13 @@
         projectId = id;
         const ticket = ++fetching;
         try {
-          const data = global ? await agent.api("/api/policy")
-            : fromProject((await agent.api("/api/projects")).projects.find(project => project.id === id));
+          let data;
+          if (global) data = await agent.api("/api/policy");
+          else {
+            const [list, info] = await Promise.all([agent.api("/api/projects"),
+              agent.api("/api/projects/backend?project_id=" + encodeURIComponent(id))]);
+            data = {...fromProject(list.projects.find(project => project.id === id)), backend_status:info};
+          }
           if (ticket === fetching) {
             saved = data;
             fill(data); immediate(data); baseline = structured(); draft.saved();

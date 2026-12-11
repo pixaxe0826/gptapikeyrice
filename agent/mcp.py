@@ -376,7 +376,7 @@ class MCP:
     @staticmethod
     def allowed(config, flags):
         return (config['enabled'] and ('url' not in config or flags['internet'])
-                and ('command' not in config or flags['commands'] and flags['backend'] != 'container'))
+                and ('command' not in config or flags['commands'] and flags['backend'] == 'local'))
 
     @staticmethod
     def trusted_for_plan(config):
