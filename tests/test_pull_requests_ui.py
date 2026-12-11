@@ -1,6 +1,7 @@
 """Exercise the PR view in Chromium at desktop and mobile widths."""
 from contextlib import ExitStack
 import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -22,6 +23,9 @@ class PullRequestUITests(unittest.TestCase):
             cleanup.callback(server.server_close)
             server.agent.router.organizer.set_enabled(False)
             demo = server.agent.router.projects.create('PR fixture')
+            subprocess.run(['git','init','-b','topic',demo['root']],check=True,capture_output=True)
+            subprocess.run(['git','-C',demo['root'],'remote','add','origin','https://github.com/owner/repo.git'],check=True)
+
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             cleanup.callback(worker.join, 3)

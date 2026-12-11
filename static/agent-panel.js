@@ -1,11 +1,9 @@
 "use strict";
 (() => {
   const agent=window.GPTAgent, $=id=>document.getElementById(id);
-  let currentProject=null, chatId=null, openedFile=null, selectedTab="overview", pendingProject=null;
-  let mapping={};
-  try { mapping=JSON.parse(localStorage.getItem("gpt-local.projects.v1")||"{}"); } catch { mapping={}; }
-  const remember=()=>{try{localStorage.setItem("gpt-local.projects.v1",JSON.stringify(mapping));}catch{}};
-  agent.projectForChat=id=>window.GPTProjects?window.GPTProjects.projectForChat(id):(mapping[id]||(!id?pendingProject:null)||null);
+  let currentProject=null, chatId=null, openedFile=null, selectedTab="overview";
+  const automaticLabel="이 대화 전용 폴더 (자동)";
+  agent.projectForChat=id=>window.GPTProjects.projectForChat(id);
   const areas={
     results:{label:"결과",views:{files:"파일",changes:"변경",preview:"미리보기",checkpoints:"체크포인트"}},
     execution:{label:"실행",views:{activity:"진행·승인",commands:"명령",git:"Git·PR"}},
@@ -18,7 +16,8 @@
   panel.innerHTML=`
     <div id="agent-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label="작업 공간 너비 조절"></div>
     <div class="agent-heading"><strong>작업 공간</strong><button id="agent-close" class="icon-button" aria-label="작업 공간 닫기">×</button></div>
-    <div class="agent-project-row"><select id="agent-project" aria-label="프로젝트"><option value="">대화별 자동 생성</option></select><button id="agent-new-project" class="icon-button" title="프로젝트 추가">＋</button><button id="agent-refresh" class="icon-button" title="새로고침">↻</button></div>
+    <div class="agent-project-row"><select id="agent-project" aria-label="프로젝트"><option value="">이 대화 전용 폴더 (자동)</option></select><button id="agent-new-project" class="icon-button" title="프로젝트 추가">＋</button><button id="agent-refresh" class="icon-button" title="새로고침">↻</button></div>
+    <p id="agent-project-help" class="setting-help">공유 프로젝트를 선택하지 않으면 이 대화의 첫 작업에 전용 폴더가 만들어집니다.</p>
     <div class="agent-root"><span id="agent-root"></span><button id="agent-copy-root" type="button" hidden>경로 복사</button></div>
     <nav id="agent-areas" class="agent-areas" aria-label="작업 공간 영역"></nav>
     <nav id="agent-tabs" class="agent-tabs" aria-label="작업 공간 보기"></nav>
@@ -64,9 +63,6 @@
   resize(width);
   const button=document.createElement("button");button.className="agent-open-button";button.id="agent-open";button.textContent="작업 공간";button.hidden=true;
   document.querySelector(".topbar-right").prepend(button);
-  const dialog=document.createElement("dialog");dialog.id="agent-project-dialog";dialog.className="agent-project-dialog";
-  dialog.innerHTML=`<form id="agent-project-form"><div class="dialog-heading"><h2>프로젝트</h2><button id="agent-project-close" class="icon-button" type="button">×</button></div><label for="agent-project-name">이름</label><input id="agent-project-name" required maxlength="120" placeholder="새 프로젝트"><label for="agent-project-root">기존 폴더</label><input id="agent-project-root" placeholder="비우면 새 작업 폴더 생성" autocomplete="off"><button class="primary-button" type="submit">연결</button></form>`;
-  document.body.append(dialog);
   function shortPath(project){
     if(!project)return "";
     if(project.config?.managed)return project.listed?"프로젝트 전용 폴더":"이 대화 전용 폴더";
@@ -87,28 +83,25 @@
   function open(value=true,refreshPanel=true){panel.hidden=!value;document.body.classList.toggle("agent-panel-open",value);if(value&&refreshPanel)return refresh();}
   button.onclick=()=>open(panel.hidden);$("agent-close").onclick=()=>open(false);
   $("agent-refresh").onclick=()=>refresh();
-  $("agent-new-project").onclick=()=>window.GPTProjects?window.GPTProjects.openSettings():dialog.showModal();$("agent-project-close").onclick=()=>dialog.close();
-  $("agent-project-form").onsubmit=event=>{event.preventDefault();action(async()=>{
-    const {project}=await agent.api("/api/projects",{name:$("agent-project-name").value,root:$("agent-project-root").value||null});
-    if(chatId){mapping[chatId]=project.id;remember();}else pendingProject=project.id;
-    currentProject=project.id;dialog.close();await projects();await refresh();
-  });};
+  $("agent-new-project").onclick=()=>window.GPTProjects.openSettings();
   $("agent-project").onchange=()=>action(async()=>{
-    const chosen=$("agent-project").value||null;
-    if(window.GPTProjects&&chatId){const project=await window.GPTProjects.assign(chatId,chosen);setViewProject(project.id);}
-    else setViewProject(chosen);
-    await refresh();
+    const chosen=$("agent-project").value||null, chat=chatId;
+    if(chat){
+      try{const project=await window.GPTProjects.assign(chat,chosen);if(chatId===chat)setViewProject(project.id);}
+      finally{if(chatId===chat)await refresh();}
+    } else window.GPTProjects.choose(chosen);
   });
   async function projects(){
-    const targetChat=chatId,targetProject=currentProject;
-    const data=await agent.api("/api/projects"+(targetChat?"?chat_id="+encodeURIComponent(targetChat):""));
-    if(chatId!==targetChat||currentProject!==targetProject)return;
-    if(window.GPTProjects)window.GPTProjects.ingest(data);
-    if(chatId)currentProject=data.selected_project||window.GPTProjects?.projectForChat(chatId)||null;
-    else if(!currentProject)currentProject=window.GPTProjects?.selectedProject||null;
-    $("agent-project").replaceChildren(new Option("대화별 자동 생성",""),...data.projects.map(p=>new Option(p.name,p.id)));
-    $("agent-project").value=currentProject||"";
-    const project=data.projects.find(p=>p.id===currentProject);
+    const active=chatId, controller=window.GPTProjects;
+    await controller.refresh();
+    if(chatId!==active)return;
+    if(active)currentProject=controller.projectForChat(active);
+    const project=controller.get(currentProject);
+    const list=controller.listedProjects;
+    $("agent-project").replaceChildren(new Option(automaticLabel,""),
+      ...list.map(item=>new Option(item.name,item.id)));
+    $("agent-project").value=list.some(item=>item.id===currentProject)?currentProject:"";
+    $("agent-project-help").hidden=$("agent-project").value!=="";
     showRoot(project);
     window.dispatchEvent(new CustomEvent("gpt-project-selected",{detail:{project:project||null}}));
   }
@@ -227,26 +220,28 @@
   async function refresh(){return action(async()=>{await projects();if(selectedTab==="files")await files();if(selectedTab==="changes")await changes();window.dispatchEvent(new CustomEvent("gpt-agent-panel-refresh",{detail:{projectId:currentProject,tab:selectedTab}}));});}
   function setViewProject(projectId){
     if(currentProject!==projectId){openedFile=null;$("agent-editor-wrap").hidden=true;}
-    currentProject=projectId;if(!chatId)pendingProject=projectId;
+    currentProject=projectId;
     if(!panel.hidden)refresh();
   }
-  window.GPTWorkspace={get projectId(){return currentProject;},get chatId(){return chatId;},get tab(){return selectedTab;},panel,notice,action,refresh,selectTab,open,setViewProject,shortPath,readFile,showDiff};
+  window.GPTWorkspace={get projectId(){return currentProject;},get chatId(){return chatId;},get tab(){return selectedTab;},panel,notice,action,refresh,selectTab,open,setViewProject,shortPath,readFile,showDiff,automaticLabel};
   panel.addEventListener("keydown",event=>{
     if(event.key==="Escape"&&!event.defaultPrevented){event.preventDefault();open(false);button.focus();}
   });
   window.addEventListener("gpt-agent-chat",event=>{
     chatId=event.detail.chatId;
-    const next=window.GPTProjects?window.GPTProjects.projectForChat(chatId):(chatId?(mapping[chatId]||null):pendingProject);
+    const next=window.GPTProjects.projectForChat(chatId);
     setViewProject(next);
   });
-  window.addEventListener('gpt-projects-changed',()=>setViewProject(window.GPTProjects.projectForChat(chatId)));
+  window.addEventListener("gpt-projects-changed",()=>{
+    if(chatId||!currentProject)setViewProject(window.GPTProjects.projectForChat(chatId));
+  });
   window.addEventListener("gpt-agent-run-started",event=>{
-    const {run}=event.detail;if(run.project_id){mapping[run.chat_id]=run.project_id;remember();if(run.chat_id===chatId){currentProject=run.project_id;if(!panel.hidden)refresh();}}
+    const {run}=event.detail;if(run.project_id&&run.chat_id===chatId)setViewProject(run.project_id);
   });
   window.addEventListener("gpt-agent-event",event=>{
     const {run,event:item}=event.detail;
     if(run.chat_id!==chatId)return;
-    if(run.project_id&&!currentProject){currentProject=run.project_id;mapping[chatId]=currentProject;remember();}
+    if(run.project_id&&!currentProject)currentProject=run.project_id;
     if(!panel.hidden&&(item.type==="settled"||(item.type==="tool.result"&&["write_file","apply_patch"].includes(item.data.name))))refresh();
   });
   agent.ready.then(enabled=>{button.hidden=!enabled;if(enabled)projects().catch(()=>{});});

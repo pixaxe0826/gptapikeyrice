@@ -12,7 +12,7 @@ from runtime_paths import browser_executable
 
 
 class WorkspaceUITests(unittest.TestCase):
-    def test_pending_command_is_approved_inline_without_switching_views(self):
+    def test_inline_approval_palette_and_project_assignment(self):
         packages()
         from playwright.sync_api import expect, sync_playwright
 
@@ -22,6 +22,7 @@ class WorkspaceUITests(unittest.TestCase):
             router = server.agent.router
             router.organizer.set_enabled(False)
             project = router.projects.create('Workspace fixture')
+            destination = router.projects.create('Destination fixture')
             chat_id, answer_id, approval_id = (str(uuid4()) for _ in range(3))
             server.vault.save({'id':chat_id,'title':'워크스페이스','messages':[
                 {'id':str(uuid4()),'role':'user','content':'확인하세요'},
@@ -75,6 +76,24 @@ class WorkspaceUITests(unittest.TestCase):
                     prompt.press('Enter')
                     expect(prompt).to_have_value('프로젝트의 테스트를 실행하고 실패가 있으면 원인을 설명해 줘.')
                     expect(page.get_by_role('listbox',name='명령과 기능')).to_be_hidden()
+                    router.store.transition(run['id'], 'completed')
+                    page.locator('#chat-project').click()
+                    page.locator('#project-move-target').select_option(destination['id'])
+                    page.locator('#project-move-form button[type=submit]').click()
+                    expect(page.locator('#project-move-dialog')).to_be_hidden()
+                    expect(page.locator('#chat-project')).to_have_text('Destination fixture')
+                    self.assertEqual(router.projects.assignments()[chat_id], destination['id'])
+                    self.assertEqual(server.vault.get(chat_id)['messages'][-1]['content'], '확인 중')
+                    page.locator('#agent-new-project').click()
+                    expect(page.locator('#project-settings')).to_be_visible()
+                    self.assertEqual(page.locator('#project-folder-method').input_value(), 'new')
+                    page.locator('#project-folder-method').select_option('existing')
+                    expect(page.locator('#project-root')).to_be_visible()
+                    page.locator('#project-form-close').click()
+                    page.locator('#project-create').click()
+                    expect(page.locator('#project-settings')).to_be_visible()
+                    expect(page.locator('#project-root')).to_be_hidden()
+
 
                 finally:
                     router.store.transition(run['id'], 'completed')

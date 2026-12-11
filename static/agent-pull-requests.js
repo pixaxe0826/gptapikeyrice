@@ -220,5 +220,12 @@
     }
     if (view) action(() => list());
   });
+  pull.disabled = true;
+  pull.title = "Git 상태를 확인하는 중입니다.";
+  window.addEventListener("gpt-workspace-git-state", ({detail:{reason}}) => {
+    pull.disabled = !!reason;
+    pull.title = reason;
+    if (reason && view) { generation++; show(false); }
+  });
   show(false);
 })();

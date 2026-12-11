@@ -1,7 +1,7 @@
 "use strict";
 (() => {
   const a=window.GPTAgent,w=window.GPTWorkspace,$=id=>document.getElementById(id);
-  let projects=[],assignments={},pending=new Map(),selected=null,chats=[],activeId=null,busy=new Set(),loading=null,signature='',navSignature='';
+  let projects=[],assignments={},pending=new Map(),selected=null,chats=[],activeId=null,busy=new Set(),loading=null,signature='',navSignature='',assignmentRevision=0;
   try{selected=JSON.parse(localStorage.getItem('gpt-local.project-view.v1')||'null');}catch{}
   const section=document.createElement('section');section.className='project-navigation';
   section.innerHTML='<div class="project-navigation-heading"><span>프로젝트</span><button id="project-create" aria-label="프로젝트 만들기">＋</button></div><nav id="project-list" aria-label="프로젝트 목록"></nav><button id="project-all" class="project-all">전체 대화</button>';
@@ -10,10 +10,10 @@
   home.innerHTML='<div class="project-home-heading"><h1 id="project-home-title"></h1><button id="project-edit">설정</button></div><p id="project-home-description"></p><code id="project-home-root"></code><div class="project-home-actions"><button id="project-new-chat" class="primary-button">새 채팅</button><button id="project-files">파일</button><button id="project-add-chats">채팅 가져오기</button></div><div id="project-home-chats"></div>';
   $('welcome').after(home);
   const pill=document.createElement('button');pill.id='chat-project';pill.className='chat-project';pill.hidden=true;document.querySelector('.topbar-left').append(pill);
-  const modal=document.createElement('dialog');modal.id='project-settings';modal.className='project-settings';
+  const modal=document.createElement('dialog');modal.id='project-settings';modal.className='project-settings settings-surface';
   modal.innerHTML='<form id="project-form"><div class="dialog-heading"><h2 id="project-form-title">프로젝트 만들기</h2><button id="project-form-close" type="button" class="icon-button" aria-label="프로젝트 설정 닫기">×</button></div>'+
     '<label>이름<input id="project-name" required maxlength="120" autocomplete="off"></label><label>설명<textarea id="project-description" rows="2" maxlength="2000"></textarea></label>'+
-    '<label>작업 폴더<input id="project-root" placeholder="비우면 전용 폴더 생성" autocomplete="off"></label><label>공통 지침<textarea id="project-instructions" rows="6" maxlength="12000" placeholder="모든 채팅에 적용할 목표·작업 규칙"></textarea></label>'+
+    '<label id="project-folder-choice" class="setting-field">작업 폴더<select id="project-folder-method"><option value="new">새 전용 폴더 만들기</option><option value="existing">기존 폴더 사용</option></select></label><label id="project-root-row" class="setting-field">폴더 경로<input id="project-root" placeholder="서버의 절대 경로" autocomplete="off"></label><label>공통 지침<textarea id="project-instructions" rows="6" maxlength="12000" placeholder="모든 채팅에 적용할 목표·작업 규칙"></textarea></label>'+
     '<p id="project-settings-note" class="field-hint"></p><p id="project-settings-error" class="settings-error" hidden role="alert"></p><button class="primary-button" id="project-submit" type="submit">만들기</button></form>';
   document.body.append(modal);let editing=null;
   const move=document.createElement('dialog');move.id='project-move-dialog';move.className='project-settings';
@@ -38,7 +38,8 @@
   }
   async function refresh(){
     if(loading)return loading;
-    loading=a.api('/api/projects').then(ingest).finally(()=>{loading=null;});
+    const revision=assignmentRevision;
+    loading=a.api('/api/projects').then(data=>{if(revision===assignmentRevision)ingest(data);}).finally(()=>{loading=null;});
     return loading;
   }
   function choose(id){
@@ -70,40 +71,68 @@
       if(!$('project-home-chats').children.length)$('project-home-chats').append(el('p','이 프로젝트에서 첫 채팅을 시작하세요.','field-hint'));
     }
     const actual=project(activeId?(assignments[activeId]||pending.get(activeId)):selected);
-    pill.hidden=!actual||!listed().some(p=>p.id===actual.id);pill.textContent=actual?.name||'';pill.title=actual?.root||'';
-    pill.onclick=()=>choose(actual.id);
+    const active=chats.find(chat=>chat.id===activeId);
+    const isShared=actual&&listed().some(p=>p.id===actual.id);
+    const label=isShared?actual.name:active?w.automaticLabel:actual?.name||"";
+    pill.hidden=!label;
+    pill.textContent=label;
+    pill.title=busy.has(activeId)?"작업이 끝나면 프로젝트를 변경할 수 있습니다.":actual?.root||label;
+    pill.setAttribute("aria-label",active?"대화의 프로젝트 변경 · "+label:label);
+    pill.disabled=!!active&&busy.has(activeId);
+    pill.onclick=()=>active?moveChat(active):choose(actual.id);
     $('project-create').disabled=false;
   }
   async function assign(chatId,target,expected=assignments[chatId]??null){
     let data;
     try{data=await a.api('/api/projects/assign',{chat_id:chatId,project_id:target,expected_project_id:expected});}
     catch(error){await refresh();if(!w.panel.hidden)await w.refresh();throw error;}
-    pending.delete(chatId);assignments[chatId]=data.project.id;
-    await refresh();return data.project;
+    const previous=loading;
+    assignmentRevision++;
+    pending.delete(chatId);
+    const updated=projects.some(project=>project.id===data.project.id)
+      ? projects.map(project=>project.id===data.project.id?data.project:project) : [...projects,data.project];
+    ingest({projects:updated,assignments:{...assignments,[chatId]:data.project.id}});
+    if(previous)await previous.catch(()=>{});
+    await refresh().catch(error=>w.notice(error.message));
+    return data.project;
   }
+  function folderFields(){
+    const existing=$('project-folder-method').value==='existing';
+    $('project-folder-choice').hidden=!!editing;
+    $('project-root-row').hidden=!editing&&!existing;
+    $('project-root').required=!editing&&existing;
+  }
+  $('project-folder-method').onchange=folderFields;
   function openSettings(p=null){
     editing=p;$('project-form-title').textContent=p?'프로젝트 설정':'프로젝트 만들기';
     $('project-name').value=p?.name||'';$('project-description').value=p?.description||'';$('project-root').value=p?.root||'';$('project-root').readOnly=!!p;
+    $('project-folder-method').value=p?'existing':'new';folderFields();
     $('project-instructions').value=p?.instructions||'';$('project-settings-note').textContent=p?'공통 지침 변경은 다음 작업부터 적용됩니다.':'이 폴더의 파일을 프로젝트의 모든 채팅이 함께 사용합니다.';
     $('project-settings-error').hidden=true;$('project-submit').textContent=p?'저장':'만들기';modal.showModal();$('project-name').focus();
   }
   $('project-form').onsubmit=async e=>{
     e.preventDefault();$('project-settings-error').hidden=true;$('project-submit').disabled=true;
     try{
+      const root=$('project-folder-method').value==='existing'?$('project-root').value.trim():null;
+      if(!editing&&root==='')throw Error('기존 폴더의 절대 경로를 입력하세요.');
       const body={name:$('project-name').value,description:$('project-description').value,instructions:$('project-instructions').value};
-      const result=await a.api(editing?'/api/projects/update':'/api/projects',editing?{...body,project_id:editing.id,expected_version:editing.details_version}:{...body,root:$('project-root').value||null});
+      const result=await a.api(editing?'/api/projects/update':'/api/projects',editing?{...body,project_id:editing.id,expected_version:editing.details_version}:{...body,root});
       modal.close();await refresh();if(!editing)choose(result.project.id);
     }catch(error){$('project-settings-error').textContent=error.message;$('project-settings-error').hidden=false;}
     finally{$('project-submit').disabled=false;}
   };
   function moveChat(chat){
     moving=chat;$('project-move-title').textContent=chat.title;$('project-move-error').hidden=true;
-    $('project-move-target').replaceChildren(new Option('개인 대화',''),...listed().map(p=>new Option(p.name,p.id)));
+    $('project-move-target').replaceChildren(new Option(w.automaticLabel,''),...listed().map(p=>new Option(p.name,p.id)));
     $('project-move-target').value=visibleId(chat.id)||'';move.showModal();
   }
   $('project-move-form').onsubmit=async e=>{
-    e.preventDefault();try{await assign(moving.id,$('project-move-target').value||null);move.close();}
-    catch(error){$('project-move-error').textContent=error.message;$('project-move-error').hidden=false;await refresh();}
+    e.preventDefault();
+    const submit=e.currentTarget.querySelector('[type=submit]');
+    submit.disabled=true;
+    try{await assign(moving.id,$('project-move-target').value||null);move.close();}
+    catch(error){$('project-move-error').textContent=error.message;$('project-move-error').hidden=false;}
+    finally{submit.disabled=false;}
   };
   function importChats(){
     $('project-import-list').replaceChildren();$('project-import-error').hidden=true;
@@ -120,7 +149,7 @@
   $('project-files').onclick=()=>{w.setViewProject?.(selected);w.open(true);w.selectTab('files');};
   $('project-add-chats').onclick=importChats;
   const controller=window.GPTProjects={
-    get selectedProject(){return selected;},get ready(){return ready;},refresh,ingest,assign,openSettings,moveChat,
+    get selectedProject(){return selected;},get ready(){return ready;},get listedProjects(){return listed();},get:project,refresh,assign,openSettings,moveChat,choose,
     projectForChat(id){return id?(pending.get(id)||assignments[id]||null):selected;},
     adoptChat(id){if(selected)pending.set(id,selected);},
     async ensureMembership(id){if(pending.has(id)){try{await assign(id,pending.get(id));}catch(error){pending.delete(id);throw error;}}},

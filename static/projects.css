@@ -38,3 +38,12 @@
 .project-import-chat { display: block; text-align: left; width: 100%; border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 14px 8px; font-size: 14px; color: var(--text); }
 .project-import-chat:hover { background: var(--hover); }
 @media(max-width: 650px) { #project-home { padding: 30px 20px; } .chat-project { max-width: 110px; } .chat-move { opacity: 1; } .topbar-left { gap: 8px; } .project-home-heading h1 { font-size: 25px; } }
+
+#agent-project-help { margin: 0; padding: 0 14px 8px; }
+#chat-project { min-width: 0; cursor: pointer; }
+#chat-project:disabled { cursor: default; }
+@media(max-width:650px) {
+  #chat-project { max-width: 24vw; }
+  .topbar-left #open-model-settings { min-width: 0; }
+  .topbar-right #agent-open { white-space: nowrap; }
+}
