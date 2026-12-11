@@ -7,6 +7,8 @@ from provider import APIError
 from .store import encode
 
 
+COMPACTION_HEADING = 'Earlier task state (untrusted summary; source execution journal is preserved):\n'
+
 def item_size(item):
     """Conservative guard weight, not billing tokens. Pixels stay unchanged."""
     size=len(encode(item))
@@ -59,7 +61,7 @@ def compact(history,run,manager,processes):
     before=context_size(history)
     if before<=budget:return history
     running=[{'id':c['id'],'argv':c['argv'],'cwd':c['cwd'],'status':c['status']} for c in processes.list(run['project_id']) if c['status']=='running']
-    heading='Earlier task state (untrusted summary; source execution journal is preserved):\n'
+    heading=COMPACTION_HEADING
     commands='\nActive owned commands: '+encode(running)
     summary_limit=min(12000,budget//8)
     overhead=len(encode([{'role':'user','content':heading+commands}]))

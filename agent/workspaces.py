@@ -13,7 +13,7 @@ EXECUTION_DEFAULTS = {
     'commands': True, 'internet': True, 'git_push': False, 'memory': True,
     'max_steps': 40, 'auto_continue': True, 'max_total_steps': 200, 'context_chars': 180000,
     'unattended': False, 'check_command': [], 'backend': 'local',
-    'container_image': 'python:3.12-bookworm', 'hooks': {},
+    'container_image': 'python:3.12-bookworm', 'hooks': {}, 'evidence_level': 'auto',
 }
 
 
@@ -31,6 +31,10 @@ def execution_changes(body):
             if type(body[key]) is not int or not low <= body[key] <= high:
                 raise APIError('작업 한도를 확인하세요.')
             config[key] = body[key]
+    if 'evidence_level' in body:
+        if body['evidence_level'] not in ('auto', 'strict'):
+            raise APIError('근거 수준을 확인하세요.')
+        config['evidence_level'] = body['evidence_level']
     if 'backend' in body:
         if body['backend'] not in ('local', 'container'):
             raise APIError('실행 환경을 확인하세요.')

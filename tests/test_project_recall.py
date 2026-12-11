@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -35,6 +37,50 @@ class ProjectRecallTests(unittest.TestCase):
     def recall(self):
         text=self.router.history_context(self.run)
         return json.loads(text.rsplit('\n',1)[-1]) if text else dict(sources=[],evidence=[])
+    def test_run_recalls_once_for_past_request_and_reuses_results(self):
+        prompt = '지난번에 말한 루틴 알려줘.'
+        self.run['config']['prompt'] = prompt
+        self.server.agent.store.update(self.run['id'], config=self.run['config'])
+        instructions = []
+        def generate(history, config, tools, instruction, *args, **kwargs):
+            instructions.append(instruction)
+            if len(instructions) == 1:
+                call = {'type':'function_call','name':'runtime_info','call_id':'context','arguments':'{}'}
+                return {'id':str(uuid4()),'items':[call],'calls':[call],'text':'','usage':{}}
+            return {'id':str(uuid4()),'items':[],'calls':[],'text':'확인했습니다.','usage':{}}
+        self.server.agent.transport = SimpleNamespace(generate=generate)
+        with patch.object(self.router, 'history_context', wraps=self.router.history_context) as recall:
+            self.server.agent.execute(self.run['id'])
+            self.assertEqual(recall.call_count, 1)
+        final = self.server.agent.store.public(self.run['id'])
+        self.assertEqual(final['status'], 'completed')
+        self.assertEqual(final['decisions']['evidence_level'], 'auto')
+        self.assertIn('과거 대화 언급', final['decisions']['recall'])
+        self.assertEqual(len(instructions), 2)
+        self.assertEqual(instructions[0], instructions[1])
+
+    def test_plain_prompt_skips_recall_and_leaves_search_available(self):
+        self.run['config']['prompt'] = '안녕'
+        self.server.agent.store.update(self.run['id'], config=self.run['config'])
+        def generate(history, config, tools, instructions, *args, **kwargs):
+            self.assertIn('Use search_chats or read_chat', instructions)
+            return {'id':str(uuid4()),'items':[],'calls':[],'text':'안녕하세요.','usage':{}}
+        self.server.agent.transport = SimpleNamespace(generate=generate)
+        with patch.object(self.vault, 'search', wraps=self.vault.search) as search:
+            self.server.agent.execute(self.run['id'])
+            search.assert_not_called()
+        final = self.server.agent.store.public(self.run['id'])
+        self.assertEqual(final['status'], 'completed')
+        self.assertEqual(final['decisions']['evidence_level'], 'none')
+        self.assertIn('과거 언급 없음', final['decisions']['recall'])
+
+    def test_recall_gates_single_full_history_and_allows_compacted_history(self):
+        self.router.projects.assign(self.source['id'], self.other['id'], self.project['id'])
+        self.run['config']['prompt'] = '지난번에 말한 루틴 알려줘.'
+        self.assertFalse(self.router.recall_decision(self.run)[0])
+        self.run['config']['message_offset'] = 10
+        self.assertTrue(self.router.recall_decision(self.run)[0])
+
     def test_archived_peer_is_recalled_by_meaning_with_current_title_and_exact_source_link(self):
         self.assertEqual(self.vault._keyword_search(QUERY,only=self.source['id']),[])
         result=self.recall();source=result['sources'][0];ref=result['evidence'][0]

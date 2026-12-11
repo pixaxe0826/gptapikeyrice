@@ -38,7 +38,7 @@ class ProjectRecallUITests(unittest.TestCase):
                     try:
                         page=browser.new_page();page.route('**/api/models',lambda route:route.fulfill(json={'models':[],'warnings':[]}))
                         page.goto(server.origin);page.get_by_text('작업 대화',exact=True).click()
-                        page.locator('#prompt').fill(QUERY);page.locator('#send').click()
+                        page.locator('#prompt').fill("지난번 대화에서 " + QUERY);page.locator('#send').click()
                         answer=page.locator('.message.assistant .message-content')
                         answer.get_by_text('강변에서 30분 달리기, 별명은 파란혜성입니다.',exact=False).wait_for(timeout=15000)
                         citation=answer.locator('a[href^="/api/evidence/"]')

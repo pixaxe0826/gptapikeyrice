@@ -291,7 +291,7 @@ class Verification:
             inserted=db.execute('INSERT OR IGNORE INTO verification_receipts VALUES(?,?,?,?,?,?,?)',
                 (key,job_id,model,purpose,encode(usage),int(known),now())).rowcount
         if inserted and response_id:
-            payload={'id':'verification:'+key,'model':model,'usage':usage}
+            payload={'id':'verification:'+key,'model':model,'usage':usage,'purpose':'verification'}
             self.store.put_outbox(payload['id'],'usage',payload);self.manager._flush_outbox()
     def make_client(self,job):
         # The SDK chooses its compatible HTTP implementation (httpx in v2, httpx2

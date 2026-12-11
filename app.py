@@ -29,7 +29,7 @@ from agent.tools import ToolRouter
 from agent.processes import WindowsJob
 from types import SimpleNamespace
 from runtime_paths import resource_root,default_data_dir
-from server_auth import ServerAuth
+from server_auth import SESSION_SECONDS, ServerAuth
 from http_runtime import LocalHTTPServer
 
 MODEL = DEFAULT_MODEL
@@ -267,6 +267,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def session_cookie(self, token='', max_age=0):
+        secure = '; Secure' if self.server.public_origin.startswith('https:') else ''
+        self.send_header('Set-Cookie', 'gpt_local_session='+token+
+                         f'; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}'+secure)
+
     def guard(self, *, mutation=False):
         if self.headers.get("Host") not in self.server.allowed_hosts:
             raise AppError("허용되지 않은 접속 주소입니다. 127.0.0.1 주소를 사용하세요.", 403)
@@ -355,6 +360,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise AppError('로그인이 필요합니다.',401)
             if agent_api.get(self, path, parse_qs(urlsplit(self.path).query)):
                 return
+            if path == "/api/auth/sessions":
+                self.json({'sessions': self.server.auth.sessions(self.headers.get('Cookie'))})
+                return
             if path == "/api/settings":
                 self.json(self.server.settings.load())
                 return
@@ -377,7 +385,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/providers/anthropic":
                 self.json({"configured":self.server.claude.available()});return
             if path == "/api/usage/local":
-                self.json(self.server.usage.summary())
+                self.json(self.server.usage.summary(parse_qs(urlsplit(self.path).query).get("period", ["current"])[0]))
                 return
             if path == "/api/chats":
                 with self.server.state_lock:
@@ -460,9 +468,9 @@ class Handler(BaseHTTPRequestHandler):
             path=urlsplit(self.path).path
             if path=='/api/auth/login':
                 if int(self.headers.get('Content-Length','0'))>8192:raise AppError('요청이 너무 큽니다.',413)
-                token=self.server.auth.login(self.read_json().get('password'))
+                token=self.server.auth.login(self.read_json().get('password'), self.headers.get('User-Agent'))
                 self.send_response(200);self.send_header('Content-Type','application/json')
-                self.send_header('Set-Cookie','gpt_local_session='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800'+('; Secure' if self.server.public_origin.startswith('https:') else ''))
+                self.session_cookie(token, SESSION_SECONDS)
                 self.end_headers();self.wfile.write(b'{"ok":true}');return
             if not self.server.auth.authorized(self.headers.get('Cookie')):raise AppError('로그인이 필요합니다.',401)
             if path=='/api/auth/password':
@@ -471,11 +479,27 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.auth.change_password(body.get('current_password'),body.get('new_password'),body.get('confirmation'))
                 payload=b'{"ok":true}'
                 self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(payload)))
-                self.send_header('Set-Cookie','gpt_local_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+('; Secure' if self.server.public_origin.startswith('https:') else ''))
+                self.session_cookie()
                 self.end_headers();self.wfile.write(payload);return
-            if path=='/api/auth/logout':
-                self.read_json()
-                self.server.auth.logout(self.headers.get('Cookie'));self.send_response(200);self.send_header('Set-Cookie','gpt_local_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');self.send_header('Content-Length','0');self.end_headers();return
+            if path in ('/api/auth/logout', '/api/auth/sessions/revoke'):
+                if int(self.headers.get('Content-Length', '0')) > 8192:
+                    raise AppError('요청이 너무 큽니다.', 413)
+                body = self.read_json()
+                cookie = self.headers.get('Cookie')
+                if path == '/api/auth/logout':
+                    self.server.auth.logout(cookie)
+                    current = True
+                else:
+                    current = self.server.auth.revoke(cookie, body.get('id'), others=body.get('others') is True)
+                payload = json.dumps({'current': current}).encode()
+                self.send_response(200)
+                if current:
+                    self.session_cookie()
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             body = self.read_json()
             path = urlsplit(self.path).path
             if agent_api.post(self, path, body):
@@ -657,7 +681,7 @@ class Handler(BaseHTTPRequestHandler):
                 {'model':model,'reasoning_effort':effort,'max_output_tokens':limit},[],
                 'Answer the user clearly and accurately.',delta,lambda:False,lambda _:None)
             if not streaming:emit({'type':'delta','content':result['text']})
-            self.server.usage.record('claude:'+result['id'],model,result['usage'])
+            self.server.usage.record('claude:'+result['id'],model,result['usage'],'chat')
             item={'type':'done','model':model,'provider':'anthropic','usage':result['usage']}
             if record:
                 if not record.parts:record.parts.append(result['text'])
@@ -669,7 +693,7 @@ class Handler(BaseHTTPRequestHandler):
         except (AppError,VaultError) as exc:
             if record and not record.finished:record.finish('failed',exc.message)
             receipt=getattr(exc,'receipt',None)
-            if receipt:self.server.usage.record('claude:'+receipt['id'],model,receipt['usage'])
+            if receipt:self.server.usage.record('claude:'+receipt['id'],model,receipt['usage'],'chat')
             emit({'type':'error','error':exc.message})
 
     def chat(self, key, messages, streaming, record=None, model=DEFAULT_MODEL, max_output_tokens=16384, reasoning_effort="default"):
@@ -707,7 +731,7 @@ class Handler(BaseHTTPRequestHandler):
                         item["model"] = actual_model
                         usage_warning = ""
                         try:
-                            self.server.usage.record(receipt_id, actual_model, item.get("usage", {}))
+                            self.server.usage.record(receipt_id, actual_model, item.get("usage", {}), "chat")
                         except (sqlite3.Error, AppError):
                             usage_warning = "토큰 사용량의 로컬 기록에 실패했습니다."
                         if record:

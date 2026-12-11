@@ -180,3 +180,11 @@ html[data-loading] #startup-state {
 .font-presets button:hover { background: var(--hover); }
 .font-presets button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
 
+
+.usage-period-control { display: inline-flex; align-items: center; gap: 7px; font-size: var(--font-ui); }
+.usage-period-control select { background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px; font: inherit; }
+.local-usage-breakdown { margin-block: 14px; }
+.local-usage-breakdown h4 { margin: 0 0 6px; }
+.local-usage-breakdown ul { padding: 0; margin: 0; list-style: none; }
+.local-usage-breakdown li { padding: 7px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.local-usage-breakdown small { display: block; color: var(--muted); }

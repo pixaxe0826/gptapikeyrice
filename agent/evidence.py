@@ -31,6 +31,19 @@ def escaped(value):
     return re.sub(r'([\\\[\]\x60*])',r'\\\1',escape(str(value),quote=False))
 
 
+def evidence_level(config):
+    if config.get('evidence_level') == 'strict' or (
+            'evidence_level' not in config and config.get('evidence_required') is True):
+        return 'strict'
+    prompt = config.get('prompt', '')
+    asks_for_sources = re.search(
+        r'출처|인용|근거(?:를|와|도|까지)?\s*(?:제시|첨부|포함|달|찾|알려|보여)|사실\s*(?:확인|검증)|팩트\s*체크|'
+        r'검증(?:해|하|을|할)|조사(?:해|하고|하여|해서)|검색(?:해|해서)\s*(?:알려|정리)|'
+        r'\b(?:research|citations?|fact[- ]check|find sources|cite|look up|verify (?:this|these|the) (?:claims?|facts?|sources?|report|statement))\b|'
+        r'\b(?:with|include|provide|show|find) (?:reliable |primary )?sources\b', prompt, re.I)
+    return 'strict' if asks_for_sources else 'auto'
+
+
 class Evidence:
     def __init__(self,router):
         self.router=router;self.store=router.store
@@ -40,7 +53,11 @@ class Evidence:
                 metadata TEXT,snapshot TEXT,snapshot_hash TEXT,created_at TEXT);
                 CREATE INDEX IF NOT EXISTS evidence_run ON evidence_sources(run_id,created_at);
                 CREATE TABLE IF NOT EXISTS evidence_answers(
-                run_id TEXT PRIMARY KEY,answer TEXT,sections TEXT,created_at TEXT);""")
+                run_id TEXT PRIMARY KEY,answer TEXT,sections TEXT,created_at TEXT,
+                level TEXT NOT NULL DEFAULT 'strict');""")
+            db.execute('BEGIN IMMEDIATE')
+            if 'level' not in {row[1] for row in db.execute('PRAGMA table_info(evidence_answers)')}:
+                db.execute("ALTER TABLE evidence_answers ADD COLUMN level TEXT NOT NULL DEFAULT 'strict'")
 
     def save(self,run,call_id,index,kind,title,metadata,snapshot,*,keep_full=False):
         sid='ev_'+hashlib.sha256((run['id']+'\0'+call_id+'\0'+str(index)).encode()).hexdigest()[:24]
@@ -101,7 +118,7 @@ class Evidence:
                     submitted_at=entry.get('submitted_at'),time_basis=entry.get('time_basis','unknown'),decision_candidate=entry.get('decision_candidate',False),
                     locator=('사용자' if entry.get('role')=='user' else '모델')+' · 메시지 '+str(entry.get('message_index',data.get('offset',0)+index)+1))
                 refs.append(self.save(run,call_id,index,'chat_message',entry.get('title') or '대화 원문',info,entry['excerpt']))
-        elif name in ('run_command','poll_command','shell_script'):
+        elif name in ('run_command','poll_command','shell_script','run_project_check'):
             kind='command';title='실행 결과'
             meta.update(command_id=data.get('command_id'),exit_code=data.get('exit_code'),
                         locator='종료 코드 '+str(data.get('exit_code'))+' · 표준 출력/오류',
@@ -134,9 +151,9 @@ class Evidence:
         if not row:raise APIError('이 작업에서 사용할 수 있는 근거가 아닙니다.',404)
         result=dict(row);result['metadata']=json.loads(result['metadata']);return result
 
-    def listing(self,run,offset=0,limit=30):
+    def listing(self,run,offset=0,limit=30,*,current_only=False):
         if type(offset) is not int or offset<0 or type(limit) is not int or not 1<=limit<=100:raise APIError('근거 목록 범위를 확인하세요.')
-        clause,params=self.scope(run)
+        clause,params=('s.run_id=?',(run['id'],)) if current_only else self.scope(run)
         with self.store.connect() as db:
             total=db.execute('SELECT count(*) FROM evidence_sources s JOIN runs r ON r.id=s.run_id WHERE '+clause,params).fetchone()[0]
             rows=db.execute('SELECT s.id,s.kind,s.title,s.metadata,s.created_at FROM evidence_sources s JOIN runs r ON r.id=s.run_id WHERE '+
@@ -249,21 +266,41 @@ class Evidence:
             saved.append(dict(text=change['change'],kind='inference',evidence=checked,decision_change={k:change[k] for k in ('topic','status','previous_source','latest_source','order_basis')}))
         answer='\n\n'.join(rendered)
         if len(answer)>2_000_000:raise APIError('근거를 포함한 답변이 기존 응답 크기 제한을 초과했습니다.')
-        with self.store.connect() as db:db.execute('INSERT OR REPLACE INTO evidence_answers VALUES(?,?,?,?)',(run['id'],answer,encode(saved),now()))
+        self._save_answer(run, answer, saved, 'strict')
         return {'status':'grounded','answer':answer,'sections':len(saved),
                 'note':'조회 기록과 인용문의 연결을 확인했습니다. 의미 판정은 별도 검증입니다.'}
 
-    def required(self,run):
-        with self.store.connect() as db:return bool(db.execute('SELECT 1 FROM evidence_sources WHERE run_id=? LIMIT 1',(run['id'],)).fetchone())
+    def _save_answer(self, run, answer, sections, level):
+        with self.store.connect() as db:
+            db.execute('INSERT OR REPLACE INTO evidence_answers '
+                       '(run_id,answer,sections,created_at,level) VALUES(?,?,?,?,?)',
+                       (run['id'], answer, encode(sections), now(), level))
+
+    def attach(self, run, text):
+        with self.store.connect() as db:
+            rows = db.execute("""SELECT id, kind, title, metadata FROM evidence_sources
+                WHERE run_id=? AND kind IN ('local_change','command','local_document','web_page','web_search','image')
+                ORDER BY rowid DESC LIMIT 8""", (run['id'],)).fetchall()
+        if rows:
+            links = []
+            for row in reversed(rows):
+                meta = json.loads(row['metadata'])
+                label = row['title'] + (' · 종료 코드 ' + str(meta['exit_code']) if meta.get('exit_code') is not None else '')
+                links.append('[' + escaped(label.replace('\n', ' ')) + '](/api/evidence/' + row['id'] + ')')
+            text += '\n\n작업 기록 · ' + ' · '.join(links)
+        self._save_answer(run, text, [], 'auto')
+        return text
 
     def for_answer(self,chat_id,message_id):
         _,message,_=self.router.manager.server.vault.message(chat_id,message_id)
         if message['role']!='assistant':raise APIError('근거를 확인할 답변이 없습니다.',404)
         with self.store.connect() as db:row=db.execute('SELECT id FROM runs WHERE chat_id=? AND answer_id=? ORDER BY created_at DESC LIMIT 1',(chat_id,message_id)).fetchone()
         if not row:return {'sources':[],'total':0,'next_offset':None,'claims':[],'project':None,'recorded':False}
-        run=self.store.get(row['id']);project=self.router.projects.get(run['project_id']);result=self.listing(run,0,100)
+        run=self.store.get(row['id']);project=self.router.projects.get(run['project_id'])
         with self.store.connect() as db:answer=db.execute('SELECT * FROM evidence_answers WHERE run_id=?',(run['id'],)).fetchone()
-        result.update(claims=json.loads(answer['sections']) if answer else [],recorded=bool(answer),
+        level = answer['level'] if answer else 'none'
+        result = self.listing(run, 0, 100, current_only=level == 'auto')
+        result.update(claims=json.loads(answer['sections']) if answer else [],recorded=bool(answer), level=level,
             project={k:project[k] for k in ('id','name','root')},run_id=run['id'],
             permission={'automatic':True,'scope':'read_selected_project','root':project['root']})
         return result

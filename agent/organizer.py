@@ -190,7 +190,7 @@ class MemoryOrganizer:
                 # Same global accounting path as chat; no fabricated run attached to the UI.
                 db.execute('INSERT OR IGNORE INTO receipts VALUES(?,?,?,?,?,?,?)',
                            (record['id'],None,0,'memory_organization',record['model'],encode(record['usage']),now()))
-                payload=dict(record,id='memory:'+record['id'])
+                payload=dict(record,id='memory:'+record['id'],purpose='memory_organization')
                 db.execute('INSERT OR IGNORE INTO outbox(id,kind,payload,created_at) VALUES(?,?,?,?)',
                            (payload['id'],'usage',encode(payload),now()))
         self.manager._flush_outbox()

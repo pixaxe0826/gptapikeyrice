@@ -47,7 +47,8 @@
     const plan=state.plan=document.createElement("ol");plan.className="agent-progress-records";
     plan.setAttribute("aria-label","작업 계획");
     const rules=state.rules=document.createElement("p");rules.className="agent-progress-message";
-    details.append(summary,records);card.append(row,message,plan,rules,details);
+    const decisions=state.decisions=document.createElement("ul");decisions.className="agent-progress-decisions";
+    details.append(summary,records);card.append(row,message,plan,rules,decisions,details);
   }
   function draw() {
     const current=runs.get(latest.get(chat));
@@ -83,6 +84,16 @@
       const rules=state.run.repository_rules||[];
       state.rules.textContent=rules.length?"저장소 지침 · "+rules.map(rule=>rule.path+(rule.truncated?" (일부)":"")).join(", "):"";
       state.rules.hidden=!rules.length;
+      const decisions=state.run.decisions;
+      if(state.drawnDecisions!==decisions) {
+        state.decisions.replaceChildren();
+        for(const text of [decisions?.recall && "이전 대화 검색: "+decisions.recall,
+          decisions?.evidence_level && "근거 수준: "+({none:"없음",auto:"자동",strict:"엄격"}[decisions.evidence_level])]) {
+          if(!text) continue;
+          const item=document.createElement("li");item.textContent=text;state.decisions.append(item);
+        }
+        state.drawnDecisions=decisions;
+      }
       if(state.drawn!==state.revision) {
         state.records.replaceChildren();
         for(const entry of entries) {
@@ -120,6 +131,7 @@
       state.run.status=item.data.status;state.run.updated_at=item.created_at||state.run.updated_at;
     }
     if(item.type==="plan.updated")state.run.plan=item.data.steps;
+    if(item.type==="run.decisions")state.run.decisions=item.data;
     if(item.type==="repository_rules.loaded") {
       const paths=new Map((state.run.repository_rules||[]).map(rule=>[rule.path,rule]));
       for(const rule of item.data.paths)paths.set(rule.path,rule);
