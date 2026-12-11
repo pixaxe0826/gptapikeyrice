@@ -36,7 +36,7 @@ def execution_changes(body):
             raise APIError('근거 수준을 확인하세요.')
         config['evidence_level'] = body['evidence_level']
     if 'backend' in body:
-        if body['backend'] not in ('local', 'container'):
+        if body['backend'] not in ('local', 'container', 'sandbox'):
             raise APIError('실행 환경을 확인하세요.')
         config['backend'] = body['backend']
     if 'container_image' in body:

@@ -67,20 +67,55 @@ class ContainerBackend(LocalBackend):
         return self.exec(project_id,run_id,['bash','-c',script],**args)
 
 
+class SandboxBackend(LocalBackend):
+    name = 'sandbox'
+    isolation = 'bubblewrap-project-mount'
+
+    def exec(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, wait_seconds=None):
+        from pathlib import Path
+        from provider import APIError
+        from .sandbox import availability, command_prefix
+
+        project = self.files.projects.get(project_id)
+        if not project['config']['commands']:
+            raise APIError('이 프로젝트의 명령 실행이 꺼져 있습니다.', 403)
+        engine, reason = availability()
+        if not engine:
+            raise APIError(reason, 503)
+        root = Path(project['root']).resolve()
+        workdir = self.files.path(project_id, cwd, directory=True)
+        command = command_prefix(engine, root, self.files.projects.private, workdir,
+                                 internet=project['config']['internet'])
+        return self.processes.start(project_id, run_id, argv, cwd, timeout_seconds, background,
+                                    wait_seconds=wait_seconds, executable_prefix=command)
+
+    def shell(self, project_id, run_id, script, **args):
+        return self.exec(project_id, run_id, ['bash', '-c', script], **args)
+
+
 class Backends:
     def __init__(self, files, processes, browser):
         self.local = LocalBackend(files,processes,browser)
         self.container = ContainerBackend(files,processes,browser)
+        self.sandbox = SandboxBackend(files,processes,browser)
 
     def for_project(self, project_id):
         config=self.local.files.projects.get(project_id)['config']
-        return self.container if config['backend']=='container' else self.local
+        return {'local':self.local, 'container':self.container, 'sandbox':self.sandbox}[config['backend']]
 
     def status(self, project_id):
-        backend=self.for_project(project_id)
-        engine=self.container.engine()
-        return {'backend':backend.name,'isolation':backend.isolation,
-                'container_engine':engine,'available':backend.name=='local' or bool(engine)}
+        backend = self.for_project(project_id)
+        settings = self.local.files.projects.get(project_id)['config']
+        return dict(self.describe(settings), backend=backend.name, isolation=backend.isolation)
+
+    def describe(self, settings):
+        from .sandbox import availability
+        engine = self.container.engine()
+        bwrap, reason = availability()
+        backend = settings['backend']
+        return {'container_engine':engine, 'sandbox_available':bool(bwrap), 'sandbox_reason':reason,
+                'available':bool({'local':True, 'container':engine, 'sandbox':bwrap}[backend]),
+                'network_isolated':backend in ('sandbox','container') and not settings['internet']}
 
 
 def validate_image(image):
