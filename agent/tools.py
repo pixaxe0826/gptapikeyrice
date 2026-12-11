@@ -32,7 +32,7 @@ from .context import COMPACTION_HEADING, compact
 from .backend import Backends
 from .filelinks import resolve_links
 from .verification import Verification
-from .evidence import Evidence
+from .evidence import Evidence, evidence_level
 from .semantic import SemanticHistory,OpenAIEmbeddings
 from .decisions import Decisions,POLICY as DECISION_POLICY
 from . import repository_rules, search
@@ -243,9 +243,12 @@ class ToolRouter:
             selected.update(name for name, signal in FALLBACK_GROUP_SIGNALS.items()
                             if name in catalog and re.search(signal, prompt, re.I))
 
+        strict = evidence_level(config) == 'strict'
         core, optional = [], []
         for tool in self.definitions:
             name = tool['name']
+            if not strict and name in ('finish_answer', 'finish_with_decisions'):
+                continue
             if config.get('mode') == 'plan' and not self.policy.plan_allows(name):
                 continue
             group = TOOL_GROUP.get(name)
@@ -297,6 +300,7 @@ class ToolRouter:
         project=self.projects.get(run['project_id'])
         rules=repository_rules.load(self.files,run['project_id'])
         repository_rules.observe(self.store,run,rules)
+        decision_policy = '\n' + DECISION_POLICY if self.decisions.clock.project_has_decisions(project['id']) else ''
         repository_context=''.join('\nRepository instructions from '+r['path']+' (root scope):\n'+r['text'] for r in rules)
         return ('Current project: '+project['name']+'\nCurrent chat id: '+run['chat_id']+'\nProject root: '+project['root']+'\nOS: '+sys.platform+'; Python interpreter: '+str(coding_python() or 'not installed; install Python for Python project commands')+
                 '\nUse project-relative paths and actual available executables. Write runnable files, run checks, inspect failure logs, then fix them.'+
@@ -304,7 +308,7 @@ class ToolRouter:
                 '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+repository_context+
                 '\nUse repository_rules for the target path before editing or running a command in a nested directory. The nearest file of each name takes precedence within its directory.'+
                 '\nWhen asked to remember/update/forget, use memory tools and report success only after saving. Stable user preferences and confirmed decisions may be stored with exact user evidence.'+
-                '\nUse search_chats or read_chat when you need earlier context that is missing. When using a retrieved excerpt, use its evidence ID to link to the exact source conversation/message. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.\n'+DECISION_POLICY+'\n'+self.memory.context(run))
+                '\nUse search_chats or read_chat when you need earlier context that is missing. When using a retrieved excerpt, use its evidence ID to link to the exact source conversation/message. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.'+decision_policy+'\n'+self.memory.context(run))
 
     def recall_decision(self, run):
         config = run['config']

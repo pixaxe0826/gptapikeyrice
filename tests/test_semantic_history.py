@@ -135,6 +135,7 @@ class SemanticRunnerTests(unittest.TestCase):
     def test_automatic_paraphrase_recall_after_compaction_and_opt_out(self):
         with tempfile.TemporaryDirectory() as temp:
             server=app.ChatServer(0,Path(temp));router=server.agent.router;router.organizer.set_enabled(False)
+            router.projects.policy.configure({'execution':{'evidence_level':'strict'}})
             server.vault.rollover_messages=8;server.vault.retain_messages=2
             server.vault.semantic=SemanticHistory(server.vault,FixtureEmbeddings())
             server.agent.transport=SemanticTransport()

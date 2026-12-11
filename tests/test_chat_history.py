@@ -141,6 +141,7 @@ class HistoryHTTPTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(dir=os.environ.get('GPT_TEST_TMP'));self.server=app.ChatServer(0,Path(self.temp.name))
         self.server.agent.router.organizer.set_enabled(False)
+        self.server.agent.router.projects.policy.configure({'execution':{'evidence_level':'strict'}})
         self.server.vault.rollover_messages=8;self.server.vault.retain_messages=2
         self.transport=RecallTransport();self.server.agent.transport=self.transport
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()

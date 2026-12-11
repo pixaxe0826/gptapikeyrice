@@ -327,11 +327,6 @@ class RunManager:
                         final_text = completed['text']
                     break
                 tools_used = True
-                strict_now = decision['evidence_level'] == 'auto' and any(
-                    call['name'] in ('web_search', 'verify_local_citations') for call in calls)
-                if strict_now:
-                    decision['evidence_level'] = 'strict'
-                    self.store.event(run_id, 'run.decisions', decision)
                 run['batch_size']=len(calls);grounded_answer=None
                 self.store.prepare_calls(run_id,step,calls)
                 if response['text']:
@@ -368,9 +363,6 @@ class RunManager:
                     if denied:raise PermissionDenied(result['error'])
                     if status=='succeeded' and hasattr(self.router,'final_answer'):
                         grounded_answer=self.router.final_answer(call['name'],result)
-                if strict_now:
-                    history.append({'role':'developer','content':'Use strict evidence to finish this research. Cite observed sources with finish_answer.'})
-                    self.store.update(run_id, history=history)
                 if grounded_answer is not None:
                     final_text=grounded_answer;break
                 if automatic and step%checkpoint==0 and step<limit:

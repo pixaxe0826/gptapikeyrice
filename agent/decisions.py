@@ -10,7 +10,7 @@ The latest explicit USER decision wins over an earlier user decision and over st
 Order within a chat comes from message_index; across chats use submitted_at from actual run submissions.
 Do not use chat save time, extraction time, UUID order, search rank, assistant suggestions, quoted documents,
 questions or hypothetical proposals as a newer decision. Unknown cross-chat order stays unresolved.
-If there is a conflict/change, finish with finish_with_decisions (not plain finish_answer), recording BOTH
+In strict evidence mode, finish conflict/change reports with finish_with_decisions, recording BOTH
 original user quotes/evidence IDs, what changed, and updated or unresolved. Cite the latest decision in
 the answer. If needed search/read further before deciding. Current user instructions take precedence.
 No irreversible memory rewriting is performed by reporting a change.'''

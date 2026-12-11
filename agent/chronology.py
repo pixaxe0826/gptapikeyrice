@@ -42,6 +42,12 @@ class Chronology:
                     record(db,row['chat_id'],row['mid'],row['prompt'],row['created_at']);last=row['rowid'];count+=1
                 if count:db.execute('UPDATE message_clock_progress SET last_row=max(last_row,?) WHERE id=1',(last,))
             if count<256:break
+    def project_has_decisions(self, project_id):
+        with self.store.connect() as db:
+            return db.execute("""SELECT 1 FROM chat_projects c
+                JOIN message_clock m ON m.chat_id = c.chat_id
+                WHERE c.project_id=? AND m.decisive=1 LIMIT 1""", (project_id,)).fetchone() is not None
+
     def times(self,chat_ids):
         self.sync();result={}
         with self.store.connect() as db:
