@@ -88,11 +88,11 @@ class Policy:
     def plan_allows(name):
         return name in PLAN_TOOLS or name.startswith('mcp__')
 
-    def decision(self, name, args, project, fallback):
+    def decision(self, name, args, project, fallback, *, global_rules=None):
         script, argv = args.get('script'), args.get('argv')
         command = script if isinstance(script, str) else ' '.join(str(arg) for arg in argv) if isinstance(argv, list) else ''
         arguments = json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
-        for group in (project.get('permission_rules', []), self.global_rules()):
+        for group in (project.get('permission_rules', []), self.global_rules() if global_rules is None else global_rules):
             for rule in group:
                 if (fnmatchcase(name, rule['tool']) and fnmatchcase(command, rule.get('command', '*'))
                         and fnmatchcase(arguments, rule.get('arguments', '*'))):

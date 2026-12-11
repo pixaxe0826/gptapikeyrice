@@ -34,12 +34,17 @@ def get(handler, path, query):
             run=manager.store.latest(chat_id)
             handler.json({'run':manager.store.public(run['id']) if run else None})
         else:
-            handler.json({'runs':[manager.store.public(r['id']) for r in manager.store.active()]})
+            handler.json({'runs':[manager.store.public(r['id']) for r in manager.store.active() if not r['parent_run_id']]})
         return True
     if path.startswith('/api/runs/'):
         parts=path.split('/')
         run_id=parts[3]
-        manager.store.get(run_id)
+        run=manager.store.get(run_id)
+        if len(parts)==5 and parts[4]=='tasks' and not run['parent_run_id']:
+            handler.json({'tasks':[manager.workers.public(child) for child in manager.workers.children(run_id)]})
+            return True
+        if run['parent_run_id'] and len(parts)==5 and parts[4] in ('result','checkpoint'):
+            raise APIError('하위 작업 결과는 상위 작업에 연결됩니다.',403)
         if len(parts) == 5 and parts[4] == 'checkpoint':
             handler.json(manager.router.checkpoints.preview(run_id))
             return True

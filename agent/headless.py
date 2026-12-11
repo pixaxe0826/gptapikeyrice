@@ -90,6 +90,7 @@ def main(argv, create_server):
     parser.add_argument('--restore-checkpoint', metavar='PREVIEW_TOKEN', help='Restore the previewed file checkpoint')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--model')
+    parser.add_argument('--subagents',action='store_true',help='Allow the main run to delegate to read-only workers')
     parser.add_argument('--plan', action='store_true', help='Generate a read-only plan')
     parser.add_argument('--worktree',action='store_true')
     parser.add_argument('--branch',help='Optional branch name for --worktree')
@@ -98,7 +99,7 @@ def main(argv, create_server):
     parser.add_argument('--interactive-approvals', action='store_true', help='Approve tools in the running server UI')
     args = parser.parse_args(argv)
     if args.checkpoint:
-        if args.project or args.prompt or args.plan or args.worktree or args.branch or args.model:
+        if args.project or args.prompt or args.plan or args.worktree or args.branch or args.model or args.subagents:
             parser.error('--checkpoint uses a previous run and cannot start a new one')
         try:
             args.checkpoint = str(UUID(args.checkpoint))
@@ -109,7 +110,7 @@ def main(argv, create_server):
     if args.interactive_approvals and not args.server:
         parser.error('--interactive-approvals requires --server')
     body = {'project': args.project, 'prompt': args.prompt, 'unattended': not args.interactive_approvals,
-            'plan': args.plan}
+            'plan': args.plan,'worker_options':{'enabled':args.subagents}}
     if args.worktree or args.branch:
         body.update(worktree=True,branch=args.branch)
     if args.model:

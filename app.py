@@ -203,6 +203,7 @@ class ChatServer(LocalHTTPServer):
         try:
             self.agent = RunManager(self, directory)
             self.agent.router = ToolRouter(self.agent, directory, ROOT)
+            self.agent.activate_workers()
             self.notifications = Notifications(self, directory)
             self.agent.store.on_transition = self.notifications.enqueue
         except Exception:
