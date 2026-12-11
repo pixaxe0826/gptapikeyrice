@@ -568,7 +568,7 @@ class ToolRouter:
         if name=='preview_open':return self.previews.open(project_id,**args)
         if name.startswith('browser_'):return self.browser.call(name,args,project_id,run['chat_id'])
         if name=='runtime_info':return {'platform':sys.platform,'python':coding_python(),**self.backends.status(project_id),'executables':{key:shutil.which(key) for key in ('python','node','npm','git','powershell','bash','ssh')},'project':self.projects.get(project_id)}
-        client = getattr(self.manager.server, 'acp', None) if run['config'].get('client_session') else None
+        client = getattr(self.manager.server, 'acp', None) if run.get('config', {}).get('client_session') else None
         if name in ('run_command','shell_script'):
             backend=self.backends.for_project(project_id)
             if name=='run_command':
