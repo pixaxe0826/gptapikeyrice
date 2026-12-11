@@ -21,7 +21,7 @@ PLAN_TOOLS = frozenset({
     'finish_with_decisions', 'verify_local_citations', 'fetch_url', 'web_search',
     'memory_search', 'read_chat', 'search_chats', 'load_skill',
     'github_list_repos', 'github_search_repos', 'github_read_file', 'github_read_tree',
-    'github_list_prs', 'github_read_pr', 'github_comments', 'github_reviews', 'github_checks',
+    'github_list_prs', 'github_read_pr', 'github_pr_files', 'github_comments', 'github_reviews', 'github_checks',
 })
 
 
