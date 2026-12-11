@@ -72,9 +72,10 @@ class Processes:
             db.execute('''CREATE TABLE IF NOT EXISTS processes(
                 id TEXT PRIMARY KEY,run_id TEXT,project_id TEXT,argv TEXT,cwd TEXT,status TEXT,pid INTEGER,
                 stdout_path TEXT,stderr_path TEXT,exit_code INTEGER,started_at TEXT,ended_at TEXT,note TEXT)''')
+            db.execute('CREATE TABLE IF NOT EXISTS process_visibility (id TEXT PRIMARY KEY, internal INTEGER NOT NULL)')
             db.execute("UPDATE processes SET status='lost',note='서버 재시작으로 프로세스 상태가 손실됐습니다.' WHERE status='running'")
 
-    def start(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, enforce_policy=True,wait_seconds=None,executable_prefix=None,cleanup=None,credential_env=None):
+    def start(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, enforce_policy=True,wait_seconds=None,executable_prefix=None,cleanup=None,credential_env=None,internal=False):
         project=self.files.projects.get(project_id)
         if enforce_policy and not project['config']['commands']:raise APIError('이 프로젝트의 명령 실행이 꺼져 있습니다.',403)
         if not isinstance(argv,list) or not 1<=len(argv)<=200 or any(not isinstance(a,str) or '\0' in a or len(a)>100000 for a in argv):raise APIError('실행할 명령 인자를 확인하세요.')
@@ -104,6 +105,7 @@ class Processes:
         with self.store.connect() as db:
             db.execute('INSERT INTO processes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (command_id,run_id,project_id,encode([redact(a) for a in argv]),str(workdir),'prepared',None,str(stdout_path),str(stderr_path),None,now(),None,''))
+            db.execute('INSERT INTO process_visibility VALUES (?, ?)',(command_id, int(internal)))
         with self.lock:
             if run_id in self.cancelled_runs:raise APIError('이미 중단된 작업입니다.')
         from runtime_paths import external_popen
@@ -207,9 +209,23 @@ class Processes:
         return self.result(command_id)
 
     def list(self,project_id=None):
+        # Older rows did not record provenance. Recognize the exact Git probes
+        # the workspace recorded before adding explicit internal markers.
+        legacy = (
+            ('git','status','--short','--branch'), ('git','rev-parse','HEAD'),
+            ('git','remote','-v'), ('git','status','--porcelain'),
+            ('git','symbolic-ref','--quiet','--short','HEAD'),
+            ('git','remote','get-url','origin'),
+        )
         with self.store.connect() as db:
-            rows=db.execute('SELECT id FROM processes'+(' WHERE project_id=?' if project_id else '')+' ORDER BY started_at DESC LIMIT 50',
-                (project_id,) if project_id else ()).fetchall()
+            rows = db.execute(
+                '''SELECT p.id FROM processes p LEFT JOIN process_visibility v ON v.id=p.id
+                   WHERE (? IS NULL OR p.project_id=?)
+                   AND (v.internal = 0 OR (v.id IS NULL
+                        AND NOT (p.run_id LIKE 'manual:%' AND p.argv IN (?,?,?,?,?,?))))
+                   ORDER BY p.started_at DESC LIMIT 50''',
+                (project_id, project_id, *(encode(argv) for argv in legacy)),
+            ).fetchall()
         return [self.result(row['id']) for row in rows]
 
     def cancel_run(self,run_id):

@@ -44,13 +44,13 @@ class PullRequests:
     def workspace(self, project):
         self.router.git.require_network(project)
         run_id = 'manual:pr:' + uuid4().hex
-        remote = self.router.git.call(project, run_id, ['remote','get-url','origin'])
+        remote = self.router.git.call(project, run_id, ['remote','get-url','origin'],internal=True)
         value = remote['stdout'].strip()
         match = re.fullmatch(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/?#]+/[^/?#]+)', value, re.I)
         if remote['exit_code'] != 0 or not match:
             raise APIError('GitHub origin이 연결된 프로젝트를 선택하세요.', 404)
         repo = repo_parts(match[1].removesuffix('.git'))
-        head = self.router.git.call(project, run_id, ['symbolic-ref','--quiet','--short','HEAD'])
+        head = self.router.git.call(project, run_id, ['symbolic-ref','--quiet','--short','HEAD'],internal=True)
         branch = self.router.git.ref(head['stdout'].strip()) if head['exit_code'] == 0 else None
         return repo, branch
 

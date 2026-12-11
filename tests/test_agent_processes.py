@@ -71,6 +71,30 @@ class ProcessTests(unittest.TestCase):
 
 
 class GitTests(ProcessTests):
+    def test_git_status_explains_non_repository_and_hides_internal_probes(self):
+        project_id = self.project['id']
+        git = Git(self.processes, self.files)
+        before = git.status(project_id, 'manual:status')
+        self.assertFalse(before['repository'])
+        self.assertEqual(before['stderr'], '')
+        self.assertEqual(self.processes.list(project_id), [])
+        self.assertEqual(git.execute('git_init', {'branch':'main'}, {'id':'manual:init','project_id':project_id})['exit_code'], 0)
+        self.run_command(['git','remote','add','origin','https://example.invalid/fixture.git'])
+        self.files.write(project_id, 'changes.txt', 'changed')
+        after = git.status(project_id, 'manual:status')
+        self.assertTrue(after['repository'])
+        self.assertEqual(after['branch'], 'main')
+        self.assertIsNone(after['head'])
+        self.assertEqual(after['remote_names'], ['origin'])
+        self.assertIn('?? changes.txt', after['summary'])
+        explicit = self.processes.start(project_id, 'manual:explicit', ['git','status','--short','--branch'])
+        commands = self.processes.list(project_id)
+        self.assertIn(explicit['id'], [command['id'] for command in commands])
+        self.assertFalse(any(command['run_id'] == 'manual:status' for command in commands))
+        with self.store.connect() as db:
+            count = db.execute("SELECT COUNT(*) FROM processes WHERE run_id='manual:status'").fetchone()[0]
+        self.assertGreater(count, 0)
+
     def test_selected_commit_keeps_other_staged_work_and_push_scope_changes(self):
         git=Git(self.processes,self.files);run={'id':'test','project_id':self.project['id']}
         git.execute('git_init',{'branch':'main'},run)

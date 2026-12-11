@@ -11,7 +11,7 @@
   panel.innerHTML=`
     <div class="agent-heading"><strong>작업 공간</strong><button id="agent-close" class="icon-button" aria-label="작업 공간 닫기">×</button></div>
     <div class="agent-project-row"><select id="agent-project" aria-label="프로젝트"><option value="">대화별 자동 생성</option></select><button id="agent-new-project" class="icon-button" title="프로젝트 추가">＋</button><button id="agent-refresh" class="icon-button" title="새로고침">↻</button></div>
-    <div class="agent-root" id="agent-root"></div>
+    <div class="agent-root"><span id="agent-root"></span><button id="agent-copy-root" type="button" hidden>경로 복사</button></div>
     <nav id="agent-tabs" class="agent-tabs"><button data-tab="files" class="active">파일</button><button data-tab="changes">변경</button></nav>
     <div id="agent-alert" class="agent-alert" role="status" hidden></div>
     <section id="agent-files" class="agent-section"><div class="agent-actions"><button id="agent-new-file">새 파일</button><button id="agent-upload">업로드</button><button id="agent-download-project">ZIP</button></div><input id="agent-upload-input" type="file" multiple hidden><div id="agent-file-tree" class="agent-file-tree"></div><div id="agent-editor-wrap" hidden><div class="agent-editor-heading"><strong id="agent-file-name"></strong><button id="agent-save-file">저장</button><button id="agent-download-file">다운로드</button></div><textarea id="agent-editor" spellcheck="false" aria-label="파일 편집기"></textarea></div></section>
@@ -23,6 +23,21 @@
   const dialog=document.createElement("dialog");dialog.id="agent-project-dialog";dialog.className="agent-project-dialog";
   dialog.innerHTML=`<form id="agent-project-form"><div class="dialog-heading"><h2>프로젝트</h2><button id="agent-project-close" class="icon-button" type="button">×</button></div><label for="agent-project-name">이름</label><input id="agent-project-name" required maxlength="120" placeholder="새 프로젝트"><label for="agent-project-root">기존 폴더</label><input id="agent-project-root" placeholder="비우면 새 작업 폴더 생성" autocomplete="off"><button class="primary-button" type="submit">연결</button></form>`;
   document.body.append(dialog);
+  function shortPath(project){
+    if(!project)return "";
+    if(project.config?.managed)return project.listed?"프로젝트 전용 폴더":"이 대화 전용 폴더";
+    const parts=project.root.split(/[\\/]/).filter(Boolean);
+    return parts.length>2?"…/"+parts.slice(-2).join("/"):project.root;
+  }
+  function showRoot(project){
+    $("agent-root").textContent=shortPath(project);
+    $("agent-root").title=project?.root||"";
+    $("agent-copy-root").hidden=!project;
+    $("agent-copy-root").onclick=()=>action(async()=>{
+      await navigator.clipboard.writeText(project.root);
+      notice("작업 폴더 경로를 복사했습니다.");
+    });
+  }
   function notice(text){$("agent-alert").textContent=text;$("agent-alert").hidden=!text;}
   async function action(work){try{notice("");return await work();}catch(error){notice(error.message);return null;}}
   function open(value=true,refreshPanel=true){panel.hidden=!value;document.body.classList.toggle("agent-panel-open",value);if(value&&refreshPanel)return refresh();}
@@ -50,7 +65,7 @@
     $("agent-project").replaceChildren(new Option("대화별 자동 생성",""),...data.projects.map(p=>new Option(p.name,p.id)));
     $("agent-project").value=currentProject||"";
     const project=data.projects.find(p=>p.id===currentProject);
-    $("agent-root").textContent=project?.root||"";
+    showRoot(project);
     window.dispatchEvent(new CustomEvent("gpt-project-selected",{detail:{project:project||null}}));
   }
   async function files(cursor=null){
@@ -127,7 +142,7 @@
     currentProject=projectId;if(!chatId)pendingProject=projectId;
     if(!panel.hidden)refresh();
   }
-  window.GPTWorkspace={get projectId(){return currentProject;},get chatId(){return chatId;},panel,notice,action,refresh,selectTab,open,setViewProject};
+  window.GPTWorkspace={get projectId(){return currentProject;},get chatId(){return chatId;},panel,notice,action,refresh,selectTab,open,setViewProject,shortPath};
   window.addEventListener("gpt-agent-chat",event=>{
     chatId=event.detail.chatId;
     const next=window.GPTProjects?window.GPTProjects.projectForChat(chatId):(chatId?(mapping[chatId]||null):pendingProject);

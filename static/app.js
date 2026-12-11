@@ -581,6 +581,16 @@
     $("org-usage-note").textContent = data.usage_error || (data.usage ? "텍스트 집계 · 반영 지연 가능" : "관리자 키로 조회");
     $("usage-updated").textContent = data.fetched_at ? new Date(data.fetched_at).toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"}) + " 조회" : "";
   }
+  async function loadAgentUsage() {
+    if (!await window.GPTAgent.ready) return;
+    const usage = await window.GPTAgent.api("/api/agent/usage");
+    $("agent-usage-summary").textContent = `기록 ${usage.receipts.length}건 · 사용량 미확인 ${usage.unknown_requests}건 · 최근 기록`;
+    $("agent-usage-list").replaceChildren(...usage.receipts.slice(0, 60).map(row => {
+      const item = document.createElement("li");
+      item.textContent = `${row.purpose} · ${row.model} · ${row.usage.total_tokens ?? "미확인"} 토큰`;
+      return item;
+    }));
+  }
   async function refreshUsage(force = false) {
     if (usageBusy) return;
     usageBusy = true; $("refresh-usage").disabled = true; $("save-admin-key").disabled = true;
@@ -588,7 +598,7 @@
     $("organization-status").textContent = "조회 중…";
     $("org-cost").textContent = "—"; $("org-tokens").textContent = "—"; $("org-requests").textContent = "—";
     try {
-      const results = await Promise.allSettled([loadLocalUsage(), api("/api/usage/organization", {refresh:force})]);
+      const results = await Promise.allSettled([loadLocalUsage(), api("/api/usage/organization", {refresh:force}), loadAgentUsage()]);
       if (results[1].status === "fulfilled") drawOrganization(results[1].value);
       else { $("organization-status").textContent = "조회 실패"; throw results[1].reason; }
       if (results[0].status === "rejected") throw results[0].reason;

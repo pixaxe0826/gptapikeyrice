@@ -130,3 +130,11 @@
 
 .agent-progress-decisions { list-style: none; padding: 0; margin: 5px 0; color: var(--muted); font-size: var(--font-sm); }
 .agent-progress-decisions:empty { display: none; }
+
+.agent-root { display: flex; align-items: center; gap: 8px; }
+.agent-root span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agent-copy-root { flex-shrink: 0; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; padding: 4px 8px; cursor: pointer; }
+#agent-git-summary dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 6px 14px; }
+#agent-git-summary dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.agent-approval { margin: 10px 0; }
+.agent-approval p { overflow-wrap: anywhere; }

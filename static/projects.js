@@ -62,7 +62,7 @@
     home.hidden=!show;$('welcome').hidden=!!activeId||show;
     if(show){
       $('starter-actions').hidden=true;$('project-home-title').textContent=p.name;$('project-home-description').textContent=p.description;
-      $('project-home-root').textContent=p.root;$('project-home-chats').replaceChildren();
+      $('project-home-root').textContent=w.shortPath(p);$('project-home-root').title=p.root;$('project-home-chats').replaceChildren();
       for(const chat of chats.filter(c=>(assignments[c.id]||pending.get(c.id))===p.id)){
         const row=el('button',undefined,'project-home-chat');row.dataset.chatId=chat.id;row.append(el('strong',chat.title),el('small',busy.has(chat.id)?'작업 중':new Date(chat.updated_at).toLocaleDateString('ko-KR')));
         row.onclick=()=>window.dispatchEvent(new CustomEvent('gpt-open-source',{detail:{chat_id:chat.id}}));$('project-home-chats').append(row);

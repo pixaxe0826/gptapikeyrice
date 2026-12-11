@@ -20,7 +20,7 @@ class ContainerBackend(LocalBackend):
         import shutil
         return shutil.which('docker') or shutil.which('podman')
 
-    def exec(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, wait_seconds=None):
+    def exec(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, wait_seconds=None, *, internal=False):
         import os
         from pathlib import Path
         import subprocess
@@ -61,7 +61,7 @@ class ContainerBackend(LocalBackend):
 
         return self.processes.start(project_id,run_id,argv,cwd,timeout_seconds,background,wait_seconds=wait_seconds,
                                     executable_prefix=[engine,*flags,'--pull=never','--entrypoint','',image],
-                                    cleanup=remove)
+                                    cleanup=remove, internal=internal)
 
     def shell(self, project_id, run_id, script, **args):
         return self.exec(project_id,run_id,['bash','-c',script],**args)
@@ -71,7 +71,7 @@ class SandboxBackend(LocalBackend):
     name = 'sandbox'
     isolation = 'bubblewrap-project-mount'
 
-    def exec(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, wait_seconds=None):
+    def exec(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, wait_seconds=None, *, internal=False):
         from pathlib import Path
         from provider import APIError
         from .sandbox import availability, command_prefix, layout
@@ -87,7 +87,7 @@ class SandboxBackend(LocalBackend):
         mount_layout = layout(root, self.files.projects.private, project['config']['sandbox_read_paths'])
         command = command_prefix(engine, workdir, internet=project['config']['internet'], mount_layout=mount_layout)
         result = self.processes.start(project_id, run_id, argv, cwd, timeout_seconds, background,
-                                      wait_seconds=wait_seconds, executable_prefix=command)
+                                      wait_seconds=wait_seconds, executable_prefix=command, internal=internal)
         return dict(result, sandbox_mounts=[mount.info() for mount in mount_layout[0]])
 
     def shell(self, project_id, run_id, script, **args):

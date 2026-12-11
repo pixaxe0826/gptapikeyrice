@@ -11,15 +11,15 @@ from provider import APIError
 class Git:
     def __init__(self,processes,files):self.processes=processes;self.files=files;self.lock=threading.RLock()
 
-    def call(self,project_id,run_id,args,credential_url=None):
+    def call(self,project_id,run_id,args,credential_url=None,*,internal=False):
         config=self.files.projects.get(project_id)['config']
         backend=getattr(self,'backends',None)
         if backend and backend.for_project(project_id).name=='container':
-            result=backend.container.exec(project_id,run_id,['git',*args],cwd=config.get('git_directory','.'),timeout_seconds=120)
+            result=backend.container.exec(project_id,run_id,['git',*args],cwd=config.get('git_directory','.'),timeout_seconds=120,internal=internal)
         else:
             github=getattr(self,'github',None)
             credential_env=github.credential_env(credential_url) if github and credential_url else {}
-            result=self.processes.start(project_id,run_id,['git',*args],cwd=config.get('git_directory','.'),timeout_seconds=120,enforce_policy=True,credential_env=credential_env)
+            result=self.processes.start(project_id,run_id,['git',*args],cwd=config.get('git_directory','.'),timeout_seconds=120,enforce_policy=True,credential_env=credential_env,internal=internal)
         while not result['finished']:result=self.processes.poll(result['id'],2)
         return result
 
@@ -34,7 +34,7 @@ class Git:
 
     def push_scope(self,project_id,run_id,args):
         remote=self.ref(args['remote']);branch=self.ref(args['branch'])
-        result=self.call(project_id,run_id,['remote','get-url','--push',remote])
+        result=self.call(project_id,run_id,['remote','get-url','--push',remote],internal=True)
         if result['exit_code']!=0:raise APIError('push 원격 저장소를 확인하세요.')
         return {'remote':remote,'branch':branch,'remote_hash':hashlib.sha256(result['stdout'].strip().encode()).hexdigest()}
 
@@ -52,15 +52,30 @@ class Git:
             return None
         argv=['remote','get-url']
         if push:argv.append('--push')
-        result=self.call(project_id,run_id,[*argv,remote])
+        result=self.call(project_id,run_id,[*argv,remote],internal=True)
         return result['stdout'].strip() if result['exit_code']==0 else None
 
     def status(self,project_id,run_id):
-        status=self.call(project_id,run_id,['status','--short','--branch'])
-        head=self.call(project_id,run_id,['rev-parse','HEAD'])
-        remote=self.call(project_id,run_id,['remote','-v'])
-        return {'status':status['status'],'exit_code':status['exit_code'],'summary':status['stdout'],'head':head['stdout'].strip() if head['exit_code']==0 else None,
-                'remotes':re.sub(r'https?://[^\s/@]+:[^\s/@]+@','https://[REDACTED]@',remote['stdout']),'stderr':status['stderr']}
+        probe = self.call(project_id,run_id,['rev-parse','--show-prefix'],internal=True)
+        status = {'repository': False, 'status': probe['status'], 'exit_code': probe['exit_code'],
+                  'branch': None, 'head': None, 'summary': '', 'remotes': '', 'remote_names': [], 'stderr': ''}
+        if probe['exit_code'] != 0:
+            if 'not a git repository' not in probe['stderr'].lower():
+                status['stderr'] = probe['stderr']
+            return status
+        if probe['stdout'].strip():
+            return status
+        worktree = self.call(project_id,run_id,['status','--short','--branch'],internal=True)
+        head = self.call(project_id,run_id,['rev-parse','HEAD'],internal=True)
+        branch = self.call(project_id,run_id,['symbolic-ref','--quiet','--short','HEAD'],internal=True)
+        remote = self.call(project_id,run_id,['remote','-v'],internal=True)
+        status.update(repository=True, status=worktree['status'], exit_code=worktree['exit_code'],
+                      summary=worktree['stdout'], stderr=worktree['stderr'],
+                      head=head['stdout'].strip() if head['exit_code']==0 else None,
+                      branch=branch['stdout'].strip() if branch['exit_code']==0 else None,
+                      remotes=re.sub(r'https?://[^\s/@]+@','https://[REDACTED]@',remote['stdout']),
+                      remote_names=list(dict.fromkeys(line.split()[0] for line in remote['stdout'].splitlines() if line.strip())))
+        return status
 
     def execute(self,name,args,run):
         project_id=run['project_id'];run_id=run['id']
@@ -92,7 +107,7 @@ class Git:
             if name in ('git_fetch','git_pull'):
                 self.require_network(project_id);remote=self.ref(args['remote']);branch=self.ref(args['branch'])
                 if name=='git_pull':
-                    dirty=self.call(project_id,run_id,['status','--porcelain'])
+                    dirty=self.call(project_id,run_id,['status','--porcelain'],internal=True)
                     if dirty['stdout'].strip():raise APIError('미커밋 변경을 보존하기 위해 pull을 중단했습니다. 먼저 변경을 확인하세요.',409)
                 url=self.credential_url(project_id,run_id,remote)
                 return self.call(project_id,run_id,['fetch',remote,branch] if name=='git_fetch' else ['pull','--ff-only',remote,branch],credential_url=url)
@@ -113,12 +128,12 @@ class Git:
                 repo_root=(Path(project['root'])/project['config'].get('git_directory','.')).resolve()
                 try:paths=[str((Path(project['root'])/path).resolve().relative_to(repo_root)).replace('\\','/') for path in paths]
                 except ValueError:raise APIError('선택한 저장소 밖의 파일은 커밋할 수 없습니다.') from None
-                stage=self.call(project_id,run_id,['add','--',*paths])
+                stage=self.call(project_id,run_id,['add','--',*paths],internal=True)
                 if stage['exit_code']!=0:return stage
                 return self.call(project_id,run_id,['commit','--only','-m',message,'--',*paths])
             if name=='git_push':
                 self.require_network(project_id);remote=self.ref(args['remote']);branch=self.ref(args['branch'])
-                head=self.call(project_id,run_id,['rev-parse','HEAD'])['stdout'].strip()
+                head=self.call(project_id,run_id,['rev-parse','HEAD'],internal=True)['stdout'].strip()
                 if head!=args['expected_head']:raise APIError('승인 기준 HEAD가 변경됐습니다. Git 상태를 다시 확인하세요.',409)
                 url=self.credential_url(project_id,run_id,remote,push=True)
                 return self.call(project_id,run_id,['push','--porcelain',remote,'HEAD:refs/heads/'+branch],credential_url=url)
