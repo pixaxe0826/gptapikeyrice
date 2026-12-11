@@ -188,7 +188,8 @@ def main():
                         'note':state['note'],'answer':answer,'parent':counts(manager,state),
                         'workers':[{'task':child['task_key'],'role':child['contract']['role'],
                                     'paths':child['contract']['read_paths'],'model':child['config']['model'],
-                                    'generation':child['generation'],**counts(manager,child)} for child in children]}
+                                    'generation':child['generation'],'tier':child['permission_tier'],
+                                    'result':child['envelope']['summary'] if child['envelope'] else '',**counts(manager,child)} for child in children]}
             finally:
                 instance.server_close()
 

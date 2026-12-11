@@ -14,7 +14,7 @@ from .store import RunStore, TERMINAL, OwnerLock
 from .transport import Cancelled, ProviderTransport, ResponsesTransport, close_upstream
 from .progress import Progress, activity
 from .run_queues import RunQueues
-from .workers import Workers, PARENT_GUIDANCE, resolve as resolve_workers
+from .workers import Workers, PARENT_GUIDANCE, WRITE_GUIDANCE, resolve as resolve_workers
 from .worker_checks import WorkerChecks
 from .replay import model_result
 from .policy import PermissionDenied
@@ -93,6 +93,7 @@ class RunManager:
         if self.worker_ready:return
         self.worker_ready=True
         ready=self.workers.recover()
+        self.workers.branches.recover()
         with self.server.state_lock:
             for run in self.store.active():
                 if run['id'] in ready or run['status']=='waiting_children':
@@ -123,6 +124,8 @@ class RunManager:
                 for child in self.workers.expired():
                     if self.workers.settle(child,'budget_exhausted',self.workers.fallback(child,'partial','Worker timed out.')):
                         self._interrupt(child['id'])
+                        if child['permission_tier']=='write':
+                            self.workers.branches.discard(child)
                 self.workers.prepare_delivery()
                 self._flush_outbox()
             except Exception:
@@ -332,6 +335,8 @@ class RunManager:
             run['tool_schemas']=config['worker_tool_schemas']
             run['offered_tools']={item['name'] for item in run['tool_schemas'] if 'name' in item}
         instructions=INSTRUCTIONS+(PARENT_GUIDANCE if worker_enabled else '')
+        if worker_enabled and config.get('mode')=='act' and config['workers'].get('write_enabled'):
+            instructions+=WRITE_GUIDANCE
         try:
             if self.cancelled(run_id): raise Cancelled()
             self.store.transition(run_id,'running')
@@ -484,6 +489,8 @@ class RunManager:
             if not parked and worker_enabled:
                 for child in self.workers.children(run_id):
                     if child['status'] not in TERMINAL:self.cancel(child['id'])
+                    if child['permission_tier']=='write':
+                        self.workers.branches.discard(child)
             if not parked and not published:
                 if config.get('headless'):
                     try:self.router.workspace_receipts.finish(run)
@@ -587,10 +594,14 @@ class RunManager:
         if run['parent_run_id']:
             self._interrupt(run_id)
             self.workers.settle(run,'cancelled',self.workers.fallback(run,'partial','Worker cancelled.'))
+            if run['permission_tier']=='write':
+                self.workers.branches.discard(run)
             return self.store.public(run_id)
         self.store.update(run_id,cancel_requested=1)
         for child in self.workers.children(run_id):
             if child['status'] not in TERMINAL:self.cancel(child['id'])
+            if child['permission_tier']=='write':
+                self.workers.branches.discard(child)
         self.store.event(run_id,'cancel.requested',{})
         signal=self.signals.get(run_id)
         if signal: signal.set()

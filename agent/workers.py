@@ -11,6 +11,7 @@ from .policy import PermissionDenied
 from .replay import model_result
 from .store import TERMINAL, encode, now
 from .transport import Cancelled
+from .worker_worktrees import WorkerWorktrees, within
 
 STR = {'type':'string'}
 INT = {'type':'integer'}
@@ -35,7 +36,7 @@ def tool(name, description, schema):
 
 
 CONTRACT = obj(task_key=STR, role=STR, objective=STR, instructions=STR, background=STR, decisions=array(STR),
-               read_paths=array(STR), permission_tier=choice('read_only'), write_scope=array(STR),
+               read_paths=array(STR), permission_tier=choice('read_only','write'), write_scope=array(STR),
                must_not=array(STR), done_criteria=array(STR), return_hints=STR, profile=choice(*PROFILES),
                limits=obj(max_turns=INT,timeout_seconds=INT))
 REPORT = obj(status=choice('completed','partial','blocked','failed'), summary=STR,
@@ -48,7 +49,14 @@ PARENT_TOOLS = (
     tool('list_tasks','Inspect your task keys and states when needed for decisions. Results arrive automatically; do not poll.',obj()),
     tool('read_task_artifact','Read a bounded excerpt of evidence referenced by your worker result.',obj(task_key=STR,artifact_id=STR)),
 )
-PARENT_NAMES = {item['name'] for item in PARENT_TOOLS}
+INTEGRATE_TOOL = tool('apply_worker_branch','Integrate the committed, scoped changes of one finished write worker. Resolve any reported conflicts before retrying. Run the project check after integration.',obj(task_key=STR))
+PARENT_NAMES = {item['name'] for item in (*PARENT_TOOLS,INTEGRATE_TOOL)}
+WRITE_GUIDANCE = '''
+When the user enables write workers, use disjoint write scopes for independent changes.
+Each writing worker must commit its own files. Apply finished worker branches one at a time,
+resolve conflicts yourself, and run the project check afterward. Never edit a delegated scope
+while its changes are pending integration. Keep tightly coupled changes in the parent.
+'''
 REPORT_TOOL = tool('report_result','End your assignment with exactly this result. Use an evidence ID, or a project-relative path and a 1-based line for each finding. Use empty path and line 0 when using evidence only.',REPORT)
 PARENT_GUIDANCE = '''
 Delegate only where separate context helps. Do small or tightly coupled work yourself.
@@ -70,13 +78,14 @@ Use artifact IDs for large outputs and put unresolved questions in questions for
 
 
 def checked_settings(value):
-    if not isinstance(value,dict) or set(value)-{'enabled','concurrency','default','light'}:
+    if not isinstance(value,dict) or set(value)-{'enabled','concurrency','default','light','write_enabled'}:
         raise APIError('하위 에이전트 설정을 확인하세요.')
     result = {}
-    if 'enabled' in value:
-        if type(value['enabled']) is not bool:
-            raise APIError('하위 에이전트 사용 여부를 확인하세요.')
-        result['enabled'] = value['enabled']
+    for field in ('enabled','write_enabled'):
+        if field in value:
+            if type(value[field]) is not bool:
+                raise APIError('하위 에이전트 사용 설정을 확인하세요.')
+            result[field] = value[field]
     if 'concurrency' in value:
         if type(value['concurrency']) is not int or not 1 <= value['concurrency'] <= 4:
             raise APIError('하위 에이전트 동시 실행 한도는 1~4입니다.')
@@ -96,7 +105,7 @@ def checked_settings(value):
 
 
 def resolve(config, project, overrides):
-    options = {'enabled':False,'concurrency':4} | checked_settings(project.get('workers',{})) | checked_settings(overrides)
+    options = {'enabled':False,'concurrency':4,'write_enabled':False} | checked_settings(project.get('workers',{})) | checked_settings(overrides)
     for name in PROFILES:
         selected = options.get(name)
         model = selected['model'] if selected and selected['model'] else config['model']
@@ -126,6 +135,7 @@ class Workers:
     def __init__(self, manager):
         self.manager = manager
         self.store = manager.store
+        self.branches = WorkerWorktrees(self)
         with self.store.connect() as db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS worker_batches(
@@ -182,7 +192,9 @@ class Workers:
             turns, seconds = (task['limits'][name] for name in ('max_turns','timeout_seconds'))
             if not 1<=turns<=40 or not 1<=seconds<=900:
                 raise APIError('하위 작업 한도는 1~40회, 1~900초입니다.')
-            if task['write_scope']:
+            if task['permission_tier']=='write':
+                self.branches.scope(parent,task['write_scope'])
+            elif task['write_scope']:
                 raise PermissionDenied('읽기 전용 하위 작업에는 쓰기 경로를 지정할 수 없습니다.')
             for path in task['read_paths']:
                 router.files.path(parent['project_id'],path,directory=True)
@@ -193,6 +205,14 @@ class Workers:
             new = [task for task in tasks if task['task_key'] not in previous]
             if len(new)+sum(row['status'] not in TERMINAL for row in previous.values())>options['concurrency']:
                 raise APIError('하위 에이전트 동시 실행 한도에 도달했습니다.',409)
+            scopes = [path for row in previous.values() if row['permission_tier']=='write'
+                      for path in json.loads(row['contract'])['write_scope']]
+            for task in new:
+                scope = task['write_scope']
+                if any(within(path.casefold(),previous_path.casefold()) or within(previous_path.casefold(),path.casefold())
+                       for path in scope for previous_path in scopes):
+                    raise PermissionDenied('같은 상위 작업의 쓰기 범위가 겹칩니다.')
+                scopes.extend(scope)
             for task in tasks:
                 name = task['task_key']
                 if name in previous:
@@ -220,6 +240,10 @@ class Workers:
     def followup(self, parent, task_key, followup_key, instructions):
         child = self.child(parent, task_key)
         key(followup_key)
+        if child['permission_tier']=='write':
+            metadata = self.branches.metadata(child['id'])
+            if not metadata or metadata['state']!='ready':
+                raise APIError('이 하위 작업의 worktree가 닫혔습니다.',409)
         if not instructions.strip() or len(instructions)>6000:
             raise APIError('후속 지침은 1~6000자여야 합니다.')
         with self.store.connect() as db:
@@ -363,11 +387,13 @@ class Workers:
                 raise APIError('Each finding needs a file and positive line or an evidence ID.')
             if finding['path']:
                 self.manager.router.files.path(child['project_id'],finding['path'])
-        if arguments['files_changed']:
+        if child['permission_tier']=='read_only' and arguments['files_changed']:
             raise APIError('A read-only worker cannot report changed files.')
         for sid in ids:
             if self.manager.router.evidence.get(sid)['run_id']!=child['id']:
                 raise APIError('Evidence must belong to this worker.')
+        if child['permission_tier']=='write':
+            self.branches.record_result(child,arguments)
         denied=self.fallback(child,'partial','')['checks']
         if denied:
             return clean(arguments | {'checks':(denied+arguments['checks'])[:20]})
@@ -376,7 +402,7 @@ class Workers:
     def call(self, parent, name, args):
         if parent['depth'] or not parent['config'].get('workers',{}).get('enabled'):
             raise PermissionDenied('하위 에이전트를 제어할 권한이 없습니다.')
-        validate_tool(next(item['parameters'] for item in PARENT_TOOLS if item['name']==name),args)
+        validate_tool(next(item['parameters'] for item in (*PARENT_TOOLS,INTEGRATE_TOOL) if item['name']==name),args)
         if name=='spawn_tasks':
             return self.spawn(parent,args['tasks'])
         if name=='send_followup':
@@ -384,8 +410,12 @@ class Workers:
         if name=='list_tasks':
             return {'tasks':[{k:task[k] for k in ('id','task_key','profile','status','generation')} for task in self.children(parent['id'])]}
         child = self.child(parent,args['task_key'])
+        if name=='apply_worker_branch':
+            return self.branches.integrate(parent,child)
         if name=='cancel_task':
             self.manager.cancel(child['id'])
+            if child['permission_tier']=='write':
+                self.branches.discard(child)
             return {'status':self.store.get(child['id'])['status']}
         artifact = args['artifact_id']
         if artifact.startswith(child['id']+':') and artifact.rsplit(':',1)[1].isdigit():
@@ -410,19 +440,33 @@ class Workers:
         try:
             if self.manager.cancelled(run_id):
                 raise Cancelled()
-            self.store.transition(run_id,'running')
-            self.store.event(child['parent_run_id'],'task.updated',{'id':run_id,'task_key':child['task_key'],'status':'running'})
+            if child['permission_tier']=='write':
+                self.branches.prepare(child)
+            with self.store.connect() as db:
+                started=db.execute("UPDATE runs SET status='running',updated_at=? WHERE id=? AND generation=? AND status='queued'",
+                                   (now(),run_id,child['generation'])).rowcount
+                if not started:
+                    raise Cancelled()
+                self.store._event(db,run_id,'run.running',{'status':'running'})
+                self.store._event(db,child['parent_run_id'],'task.updated',
+                                  {'id':run_id,'task_key':child['task_key'],'status':'running'})
             if not history:
                 history.append({'role':'user','content':encode({'task_contract':child['contract']})})
                 from .context import with_run_context
                 history = with_run_context(history,router.worker_context(child))
             tools = router.schemas(child)
+            instructions = WORKER_GUIDANCE
+            if child['permission_tier']=='write':
+                instructions += ('\nWrite only within write_scope. Commit all scoped changes in your private '
+                                 'branch using git_commit before reporting their exact paths. The parent integrates '
+                                 'and runs project checks. Do not use MCP tools to write.')
+
             for step in range(child['step']+1,child['step']+child['contract']['limits']['max_turns']+1):
                 if self.manager.cancelled(run_id):
                     raise Cancelled()
                 child['step'] = step
                 self.store.event(run_id,'round.start',{'step':step})
-                response = self.manager.generate(child,history,config,tools,WORKER_GUIDANCE,purpose='subagent')
+                response = self.manager.generate(child,history,config,tools,instructions,purpose='subagent')
                 if self.manager.cancelled(run_id) or self.store.get(run_id)['generation']!=child['generation']:
                     raise Cancelled()
                 model = response.get('model') or config['model']
@@ -481,6 +525,8 @@ class Workers:
         except Exception:
             reason='Worker execution failed. Its journal was retained.'
         finally:
+            if child['permission_tier']=='write' and status!='completed':
+                self.branches.discard(child)
             self.settle(child,status,envelope or self.fallback(child,'partial' if child['step'] else 'failed',reason))
             self.manager.progress.forget(run_id)
             self.manager.set_upstream(run_id,None)
