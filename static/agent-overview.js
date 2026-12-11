@@ -34,6 +34,7 @@
     if (!data) {
       note(section,"작업 공간 상단에서 프로젝트를 선택하거나 새 프로젝트를 만드세요. 프로젝트 연결 후 실행 환경과 연동을 확인할 수 있습니다.");
       section.append(ui.button("프로젝트 만들기",()=>editProject()));
+      workspace.guide?.("overview",true);
       return;
     }
     const {project,git} = data, config = project.config;
@@ -91,6 +92,7 @@
     instructions.classList.add("workspace-preserve-lines");
     if (project) section.append(ui.button("공통 지침 편집",()=>editProject(project)));
     const heading = document.createElement("h4"); heading.textContent = "저장소 루트의 규칙"; section.append(heading);
+    workspace.guide?.("rules",!project?.instructions&&!result.rules.length);
     if (!result.rules.length) note(section,"루트에 AGENTS.md 또는 CLAUDE.md를 추가하면 에이전트가 규칙을 읽습니다.");
     for (const rule of result.rules) {
       const button = ui.button(rule.path+(rule.truncated?" · 일부 표시":""),async()=>{

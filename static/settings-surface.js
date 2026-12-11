@@ -102,6 +102,18 @@
     element.onclick = onClick;
     return element;
   }
+  function disclosure(label, content, expanded = false) {
+    const container = document.createElement("div");
+    container.className = "setting-disclosure";
+    const trigger = button(label, () => set(content.hidden));
+    function set(open) {
+      trigger.setAttribute("aria-expanded", String(open));
+      content.hidden = !open;
+    }
+    if (content.id) trigger.setAttribute("aria-controls", content.id);
+    set(expanded); container.append(trigger,content);
+    return container;
+  }
   function scopePanels({tab, label, home, page = "integrations", view = tab, mount}) {
     const global = document.getElementById(home);
     const workspace = window.GPTWorkspace;
@@ -136,6 +148,7 @@
       projectId = next;
       noProject.hidden = !!next;
       projectEditor.hidden = !next;
+      workspace.guide?.(tab,!next);
       if (next) projectView.open(next);
     });
   }
@@ -150,5 +163,5 @@
   };
   dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
   document.getElementById("close-settings").onclick = close;
-  window.GPTSettings = {show, close, discard, track, confirm, checked, button, scopePanels};
+  window.GPTSettings = {show, close, discard, track, confirm, checked, button, disclosure, scopePanels};
 })();

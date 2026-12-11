@@ -22,6 +22,7 @@
         $("plugins-status").dataset.error = String(error);
       }
       function render(plugins) {
+        if (!global) window.GPTWorkspace.guide?.("plugins",!plugins.length);
         const list = $("plugins-list");
         list.replaceChildren();
         if (!plugins.length) {

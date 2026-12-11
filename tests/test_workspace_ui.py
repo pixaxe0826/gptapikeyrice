@@ -63,6 +63,19 @@ class WorkspaceUITests(unittest.TestCase):
                     with router.store.connect() as db:
                         self.assertEqual(db.execute('SELECT status FROM approvals WHERE id=?',(approval_id,)).fetchone()[0], 'approved')
                     self.assertTrue(any(event['type']=='approval.resolved' for event in router.store.events(run['id'])))
+                    page.evaluate('window.GPTWorkspace.selectTab("preview")')
+                    expect(page.locator('#preview-frame')).to_be_hidden()
+                    expect(page.locator('#preview-start')).to_be_disabled()
+                    page.locator('#agent-preview .workspace-guide button').first.click()
+                    prompt = page.locator('#prompt')
+                    expect(prompt).to_have_value('간단한 HTML 페이지를 만들어 미리보기로 열어 줘.')
+                    prompt.fill('/')
+                    expect(page.get_by_role('option', name='/diff', exact=False)).to_be_visible()
+                    prompt.press('ArrowDown')
+                    prompt.press('Enter')
+                    expect(prompt).to_have_value('프로젝트의 테스트를 실행하고 실패가 있으면 원인을 설명해 줘.')
+                    expect(page.get_by_role('listbox',name='명령과 기능')).to_be_hidden()
+
                 finally:
                     router.store.transition(run['id'], 'completed')
                     browser.close()

@@ -8,7 +8,7 @@
     section.id = "agent-" + name; section.className = "agent-section settings-surface";
     section.hidden = true; section.innerHTML = html; workspace.panel.append(section);
   }
-  tab("commands",`<form id="agent-command-form" class="agent-command-form"><input id="agent-command-input" placeholder="셸 명령" aria-label="실행할 명령"><button type="submit">실행</button></form><div id="agent-command-list"></div><div class="agent-actions"><button id="agent-stop-command">선택 명령 중단</button><button id="agent-command-log">전체 로그</button></div><pre id="agent-command-output" class="agent-log"></pre><details><summary>도구 실행 기록</summary><div id="agent-tool-events"></div></details>`);
+  tab("commands",`<form id="agent-command-form" class="agent-command-form"><input id="agent-command-input" placeholder="셸 명령" aria-label="실행할 명령"><button type="submit">실행</button></form><div id="agent-command-list"></div><div class="agent-actions"><button id="agent-stop-command">선택 명령 중단</button><button id="agent-command-log">전체 로그</button></div><pre id="agent-command-output" class="agent-log"></pre><div id="agent-tool-events"></div>`);
   tab("git",`
     <section class="setting-card">
       <h4>저장소 상태</h4>
@@ -37,6 +37,10 @@
     </section>
     <pre id="agent-git-output" class="agent-log" role="status"></pre>`);
 
+  const tools=$("agent-tool-events");
+  const placeholder=document.createElement("div");
+  tools.replaceWith(placeholder);
+  placeholder.replaceWith(ui.disclosure("도구 실행 기록",tools));
   function shortArgument(value) {
     if (project?.root && value.startsWith(project.root) && /^[\\\\/]|^$/.test(value.slice(project.root.length))) {
       return value.slice(project.root.length).replace(/^[\\\\/]/, "") || ".";
@@ -57,9 +61,10 @@
   async function commands() {
     const id = workspace.projectId;
     const list = $("agent-command-list");
-    if (!id) { list.replaceChildren(); return; }
+    if (!id) { list.replaceChildren(); workspace.guide("commands",true); return; }
     const data = await agent.api("/api/commands?project_id=" + encodeURIComponent(id));
     if (id !== workspace.projectId) return;
+    workspace.guide("commands",!data.commands.length);
     list.replaceChildren(...data.commands.map(command => {
       const row = ui.button((commandLabels[command.status] || command.status) + " · " + displayCommand(command).slice(0,130), () => {
         selectedCommand = command.id;
@@ -112,6 +117,7 @@
       : "Git 상태를 확인하는 중…";
     $("agent-git-clone-submit").disabled = project?.config.internet === false;
     $("agent-git-clone-submit").title = $("agent-git-clone-submit").disabled ? "프로젝트 인터넷 연결이 꺼져 있습니다." : "";
+    workspace.guide("git",!repo);
     if (!repo) return;
     const changed = (value.summary || "").split("\n").filter(line => line && !line.startsWith("##"));
     $("agent-git-current").textContent = value.branch || (value.head ? "분리된 HEAD · " + value.head.slice(0,7) : "브랜치 없음");
@@ -190,17 +196,18 @@
   window.addEventListener("gpt-agent-event", event => {
     const {run,event:item} = event.detail;
     if (run.chat_id !== workspace.chatId || item.type !== "tool.result") return;
-    const entry = document.createElement("details"), title = document.createElement("summary"), body = document.createElement("pre");
-    title.textContent = item.data.name + " · " + item.data.status;
+    const content=document.createElement("div"), body = document.createElement("pre");
     body.textContent = JSON.stringify(item.data.result,null,2).slice(0,16000);
-    entry.append(title,body); $("agent-tool-events").append(entry);
+    content.append(body);
+    const entry=ui.disclosure(item.data.name+" · "+item.data.status,content);
+    $("agent-tool-events").append(entry);
     const links = [...(item.data.result?.sources || [])];
     if (item.data.result?.url) links.push({url:item.data.result.url,title:item.data.result.title || item.data.name});
     for (const source of links) {
       if (!/^https?:\/\//i.test(source.url) && !/^\/api\/artifacts\/[a-f0-9-]+$/i.test(source.url)) continue;
       const link = document.createElement("a");
       link.href = source.url; link.textContent = source.title || source.url; link.target = "_blank"; link.rel = "noopener noreferrer";
-      entry.append(link,document.createElement("br"));
+      content.append(link,document.createElement("br"));
     }
     while ($("agent-tool-events").children.length > 60) $("agent-tool-events").firstChild.remove();
   });
@@ -211,5 +218,11 @@
   window.addEventListener("gpt-agent-chat", () => {
     $("agent-tool-events").replaceChildren(); selectedCommand = null; $("agent-command-output").textContent = "";
   });
+  workspace.openCommand=async id=>{
+    if(!id)return;
+    selectedCommand=id;
+    const value=await agent.api("/api/commands/result?id="+encodeURIComponent(id));
+    if(selectedCommand===id&&workspace.tab==="commands")draw(value);
+  };
   setInterval(() => { if (!workspace.panel.hidden && !$("agent-commands").hidden) commands().catch(() => {}); },1800);
 })();

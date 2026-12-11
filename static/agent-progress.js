@@ -13,7 +13,7 @@
   function remember(run) {
     let state=runs.get(run.id);
     if(!state) {
-      state={run:{...run},entries:new Map(),approvals:new Map(),resolved:new Set(),revision:0,drawn:-1};
+      state={run:{...run},entries:new Map(),approvals:new Map(),resolved:new Set(),resources:new Map(),revision:0,drawn:-1};
       runs.set(run.id,state);
     } else if(Date.parse(run.updated_at)>=Date.parse(state.run.updated_at))Object.assign(state.run,run);
     for(const entry of run.progress||[])add(state,entry);
@@ -85,6 +85,37 @@
     }
     return pending;
   }
+  function addResources(state, item) {
+    const value=item.data.result||{};
+    const workspace=window.GPTWorkspace;
+    if(value.change_id)state.resources.set("diff:"+value.change_id,{
+      label:"변경 · "+(value.path||"diff"),async open(){
+        workspace.open(true,false);await workspace.selectTab("changes");
+        await workspace.action(()=>workspace.showDiff(value.change_id));
+      },
+    });
+    if(value.command_id)state.resources.set("command:"+value.command_id,{
+      label:"명령 · "+(value.argv?.[0]?.split(/[\\/]/).at(-1)||"결과"),async open(){
+        workspace.open(true,false);await workspace.selectTab("commands");
+        await workspace.action(()=>workspace.openCommand(value.command_id));
+      },
+    });
+    for(const ref of (Array.isArray(value.evidence)?value.evidence:[]).slice(0,3)) {
+      if(!ref?.id)continue;
+      state.resources.set("evidence:"+ref.id,{
+        label:"근거 · "+(ref.title||"기록"),
+        open:()=>window.GPTEvidence.openSource(ref.id,{chatId:state.run.chat_id,messageId:state.run.answer_id}),
+      });
+    }
+    while(state.resources.size>12)state.resources.delete(state.resources.keys().next().value);
+  }
+  function showResources(state) {
+    const ids=[...state.resources.keys()].join(",");
+    if(state.resourceLinks.dataset.ids===ids)return;
+    state.resourceLinks.dataset.ids=ids;
+    state.resourceLinks.replaceChildren(...[...state.resources.values()].reverse().map(item=>
+      window.GPTSettings.button(item.label,item.open)));
+  }
   function view(state) {
     if(state.card)return;
     const card=state.card=document.createElement("section");card.className="agent-work-progress";
@@ -95,15 +126,18 @@
     const elapsed=state.elapsed=document.createElement("time");elapsed.className="agent-progress-elapsed";
     row.append(dot,label,elapsed);
     const message=state.message=document.createElement("p");message.className="agent-progress-message";
-    const details=document.createElement("details");details.className="agent-progress-history";
-    const summary=state.summary=document.createElement("summary");
     const records=state.records=document.createElement("ol");records.className="agent-progress-records";
+    records.id="progress-"+state.run.id;
+    const details=window.GPTSettings.disclosure("진행 기록",records);
+    details.classList.add("agent-progress-history","settings-surface");
+    state.summary=details.firstElementChild;
     const plan=state.plan=document.createElement("ol");plan.className="agent-progress-records";
     plan.setAttribute("aria-label","작업 계획");
     const rules=state.rules=document.createElement("p");rules.className="agent-progress-message";
     const decisions=state.decisions=document.createElement("ul");decisions.className="agent-progress-decisions";
     const approvals=state.approvalCards=document.createElement("div");
-    details.append(summary,records);card.append(row,message,plan,rules,decisions,approvals,details);
+    const links=state.resourceLinks=document.createElement("div");links.className="setting-actions settings-surface agent-progress-links";
+    card.append(row,message,plan,rules,decisions,approvals,links,details);
   }
   function draw() {
     const current=runs.get(latest.get(chat));
@@ -121,7 +155,7 @@
       if(state.card.parentElement!==article)article.querySelector(".message-content").before(state.card);
       const entries=[...state.entries.values()].sort((a,b)=>a.seq-b.seq),last=entries.at(-1);
       const done=terminal.has(state.run.status);
-      drawApprovals(state,done);
+      drawApprovals(state,done);showResources(state);
       state.card.classList.toggle("is-finished",done);
       const label=state.connectionLost?"진행 상황 연결 확인 필요":done?ended[state.run.status]:last?.kind==="message"?"작업 중":last?.text||"작업 준비 중";
       state.label.textContent=label;state.lastLabel=label;
@@ -168,6 +202,7 @@
     }
     const activity=document.getElementById("agent-activity-log");
     if(activity&&window.GPTWorkspace.tab==="activity") {
+      window.GPTWorkspace.guide?.("activity",!current);
       const last=current?[...current.entries.values()].slice(-12).reverse():[];
       const lines=[current?.lastLabel||"이 대화의 작업 진행과 승인 요청을 확인합니다.",...last.map(entry=>entry.text)];
       const key=lines.join("\n");
@@ -212,6 +247,7 @@
     if(item.type==="approval.requested"&&!state.resolved.has(item.data.id)&&!state.approvals.has(item.data.id))
       state.approvals.set(item.data.id,item.data);
     if(item.type==="approval.resolved")resolve(state,item.data.id);
+    if(item.type==="tool.result")addResources(state,item);
     if(item.type==="plan.updated")state.run.plan=item.data.steps;
     if(item.type==="run.decisions")state.run.decisions=item.data;
     if(item.type==="repository_rules.loaded") {

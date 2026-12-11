@@ -37,6 +37,17 @@ class PluginTests(unittest.TestCase):
                 self.assertEqual(router.plugins.catalog(project['id']),
                                  [{'id':'sample/format','name':'Format','description':'Format the workspace'}])
                 self.assertEqual(router.plugins.catalog(unrelated['id']),[])
+                from agent.tools import OPTIONAL_GROUPS
+                palette = router.composer_catalog(project['id'], 'act')
+                self.assertEqual(palette['groups']['git'], OPTIONAL_GROUPS['git'][0])
+                self.assertNotIn('git', router.composer_catalog(project['id'], 'plan')['groups'])
+                command = next(item for item in palette['commands'] if item['id']=='/sample/check')
+                self.assertEqual(command['insert'], '/sample/check ')
+                self.assertTrue(command['description'])
+                self.assertNotIn('/sample/check', [item['id'] for item in router.composer_catalog(unrelated['id'],'act')['commands']])
+                with self.assertRaises(APIError):
+                    router.composer_catalog(project['id'], 'invalid')
+
                 run={'project_id':project['id'],'id':'test'}
                 loaded=router.execute('load_skill',{'skill':'sample/format'},run,lambda:False)
                 self.assertIn('Private body',loaded['body'])

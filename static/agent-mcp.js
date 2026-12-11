@@ -169,6 +169,7 @@
       };
 
       function render(servers) {
+        if (!global) window.GPTWorkspace.guide?.("mcp",!servers.length);
         const list = $("mcp-servers");
         list.replaceChildren();
         if (!servers.length) {

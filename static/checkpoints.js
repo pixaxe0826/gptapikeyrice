@@ -76,6 +76,7 @@
       card.append(button(label, () => preview(item)));
     }
     into.replaceChildren(card);
+    window.GPTWorkspace.guide?.("checkpoints",!checkpoints.size);
   }
   window.addEventListener("gpt-agent-panel-refresh", event => { if(event.detail.tab==="checkpoints")workspaceList(); });
   listButton.onclick = () => {

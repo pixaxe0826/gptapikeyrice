@@ -114,10 +114,11 @@
   }
   async function files(cursor=null){
     const tree=$("agent-file-tree");if(!cursor)tree.replaceChildren();
-    if(!currentProject)return;
+    if(!currentProject){window.GPTWorkspace.guide?.("files",true);return;}
     const projectId=currentProject;
     const {files,next_cursor}=await agent.api("/api/files?project_id="+projectId+(cursor?"&cursor="+encodeURIComponent(cursor):""));
     if(projectId!==currentProject)return;
+    if(!cursor)window.GPTWorkspace.guide?.("files",!files.length);
     for(const file of files){
       const row=document.createElement("button");row.className="agent-file-row";
       row.textContent=(file.type==="directory"?"▸ ":"")+file.path;row.title=file.path;
@@ -136,7 +137,7 @@
     if(file.truncated)notice("일부 내용만 표시 중입니다. 전체 파일은 다운로드할 수 있습니다.");
   }
   $("agent-new-file").onclick=()=>{
-    if(!currentProject){notice("프로젝트를 먼저 연결하세요.");return;}
+    if(!currentProject){notice("작업 공간 상단에서 프로젝트를 선택하거나 ＋로 만드세요.");return;}
     const path=prompt("새 파일 경로");if(!path)return;
     openedFile={path,content_hash:null};$("agent-file-name").textContent=path;$("agent-editor").value="";$("agent-editor-wrap").hidden=false;$("agent-save-file").disabled=false;
   };
@@ -147,9 +148,9 @@
     if(projectId!==currentProject||openedFile!==file)return;
     file.content_hash=value.content_hash;notice("저장됨");await files();
   });
-  $("agent-upload").onclick=()=>{if(currentProject)$("agent-upload-input").click();else notice("프로젝트를 먼저 연결하세요.");};
+  $("agent-upload").onclick=()=>{if(currentProject)$("agent-upload-input").click();else notice("작업 공간 상단에서 프로젝트를 선택하거나 ＋로 만드세요.");};
   async function uploadFiles(files){return action(async()=>{
-    if(!currentProject)throw new Error('프로젝트를 먼저 연결하세요.');
+    if(!currentProject)throw new Error('작업 공간 상단에서 프로젝트를 선택하거나 ＋로 만드세요.');
     const projectId=currentProject;
     for(const file of files){
       if(file.size>4000000)throw new Error("파일당 업로드 한도는 4 MB입니다.");
@@ -165,14 +166,22 @@
   $("agent-download-project").onclick=()=>{if(currentProject)location.href="/api/projects/download?project_id="+currentProject;};
   async function changes(){
     const list=$("agent-change-list");list.replaceChildren();$("agent-diff").textContent="";
-    if(!currentProject)return;
+    if(!currentProject){window.GPTWorkspace.guide?.("changes",true);return;}
     const projectId=currentProject;
     const data=await agent.api("/api/files/changes?project_id="+projectId);
     if(projectId!==currentProject)return;
+    window.GPTWorkspace.guide?.("changes",!data.changes.length);
     for(const change of data.changes){
       const row=document.createElement("button");row.className="agent-file-row";row.textContent=change.path+" · "+(window.GPTProjects?.chatTitle(change.chat_id)||(change.chat_id?'다른 채팅':'직접 편집'))+" · "+new Date(change.created_at).toLocaleTimeString();
-      row.onclick=()=>action(async()=>{$("agent-diff").textContent=(await agent.api("/api/files/diff?id="+change.id)).diff;});list.append(row);
+      row.onclick=()=>action(()=>showDiff(change.id));list.append(row);
     }
+  }
+  async function showDiff(id){
+    const project=currentProject;
+    const data=await agent.api("/api/files/diff?id="+encodeURIComponent(id));
+    if(project!==currentProject||selectedTab!=="changes")return;
+    $("agent-diff").textContent=data.diff;
+    $("agent-diff").scrollIntoView({block:"nearest"});
   }
   const connectionTabs=new Set(["mcp","plugins"]);
   const areaTabs=$("agent-areas"), views=$("agent-tabs"), picker=$("agent-view-select");
@@ -221,7 +230,7 @@
     currentProject=projectId;if(!chatId)pendingProject=projectId;
     if(!panel.hidden)refresh();
   }
-  window.GPTWorkspace={get projectId(){return currentProject;},get chatId(){return chatId;},get tab(){return selectedTab;},panel,notice,action,refresh,selectTab,open,setViewProject,shortPath,readFile};
+  window.GPTWorkspace={get projectId(){return currentProject;},get chatId(){return chatId;},get tab(){return selectedTab;},panel,notice,action,refresh,selectTab,open,setViewProject,shortPath,readFile,showDiff};
   panel.addEventListener("keydown",event=>{
     if(event.key==="Escape"&&!event.defaultPrevented){event.preventDefault();open(false);button.focus();}
   });

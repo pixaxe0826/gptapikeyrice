@@ -301,6 +301,23 @@ class ToolRouter:
             unavailable.add('skills')
         return {name: description for name, (description, _) in OPTIONAL_GROUPS.items() if name not in unavailable}
 
+    def composer_catalog(self, project_id, mode):
+        if mode not in ('act', 'plan'):
+            raise APIError('작업 모드를 확인하세요.')
+        if project_id:
+            groups = self.tool_catalog({'project_id':project_id, 'config':{'mode':mode}})
+        else:
+            groups = {key:description for key, (description, _) in OPTIONAL_GROUPS.items()}
+        shortcuts = [
+            ('/diff', '작업 폴더의 변경 내용 확인', '최근 변경 사항을 검토하고 파일별로 설명해 줘.'),
+            ('/test', '프로젝트의 테스트 실행', '프로젝트의 테스트를 실행하고 실패가 있으면 원인을 설명해 줘.'),
+            ('/preview', '웹 페이지 미리보기', '프로젝트의 웹 페이지를 미리보기로 열어 줘.'),
+            ('/pr', '현재 브랜치의 변경으로 PR 준비', '변경 사항을 커밋하고 PR 만들어 줘.'),
+        ]
+        commands = [{'id':key,'label':key,'description':description,'insert':prompt}
+                    for key, description, prompt in shortcuts]
+        return {'commands':commands + self.plugins.command_catalog(project_id), 'groups':groups}
+
     def run_config(self,project_id):
         project=self.projects.get(project_id);settings=project['config']
         return dict({key:settings[key] for key in ('max_steps','auto_continue','max_total_steps','context_chars','unattended')},
@@ -699,6 +716,9 @@ class ToolRouter:
             project=self.mcp.scope(query.get('project_id',[None])[0])
             scope='' if query.get('scope',['project'])[0]=='global' else project
             handler.json({'servers':self.mcp.listing(project,scope)});return True
+        if path=='/api/agent/catalog':
+            handler.json(self.composer_catalog(query.get('project_id',[None])[0],query.get('mode',['act'])[0]))
+            return True
         if path=='/api/projects/overview':
             project = self.projects.get(query.get('project_id',[''])[0])
             project_id = project['id']
@@ -763,11 +783,23 @@ class ToolRouter:
                 unknown=db.execute("SELECT COUNT(*) FROM events WHERE type='usage.unknown'").fetchone()[0]
             unknown+=self.organizer.status()['unknown_requests']
             handler.json({'receipts':rows,'unknown_requests':unknown});return True
-        if path=='/api/preview':handler.json({'preview':self.previews.get(query.get('project_id',[''])[0])});return True
+        if path=='/api/preview':
+            project_id = query.get('project_id',[''])[0]
+            result = {'preview':self.previews.get(project_id)}
+            if query.get('files',[''])[0] == '1':
+                page = self.files.listing(project_id, limit=2000, cursor=query.get('cursor',[None])[0])
+                result.update(pages=[entry['path'] for entry in page['files']
+                                     if entry['type']=='file' and entry['path'].lower().endswith(('.html','.htm'))],
+                              next_cursor=page['next_cursor'])
+            handler.json(result)
+            return True
         if path.startswith('/api/artifacts/'):
             artifact=self.browser.artifact(path.split('/')[-1]);data=Path(artifact['path']).read_bytes()
             handler.send_response(200);handler.send_header('Content-Type',artifact['mime']);handler.send_header('Content-Length',str(len(data)));handler.end_headers();handler.wfile.write(data);return True
         if path=='/api/commands':handler.json({'commands':self.processes.list(query.get('project_id',[None])[0])});return True
+        if path=='/api/commands/result':
+            handler.json(self.processes.result(query.get('id',[''])[0]))
+            return True
         if path=='/api/commands/log':
             command_id=query.get('id',[''])[0];self.processes.result(command_id)
             stream=query.get('stream',['stdout'])[0]
