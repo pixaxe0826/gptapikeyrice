@@ -4,7 +4,6 @@ import base64
 import hashlib
 import json
 from pathlib import Path
-import queue
 import threading
 import time
 from uuid import uuid4
@@ -14,6 +13,7 @@ from config import provider_for
 from .store import RunStore, TERMINAL, OwnerLock
 from .transport import Cancelled, ProviderTransport, ResponsesTransport, close_upstream
 from .progress import Progress, activity
+from .run_queues import RunQueues
 from .replay import model_result
 from .policy import PermissionDenied
 from .evidence import clean, evidence_level
@@ -63,17 +63,13 @@ class RunManager:
         claude=getattr(server,'claude',None)
         self.transport=transport or (ProviderTransport(server.store,claude) if claude else ResponsesTransport(server.store))
         self.router=router or EmptyRouter()
-        self.queue=queue.Queue()
         self.lock=threading.RLock()
         self.signals={}; self.upstreams={}
         self.stopping=threading.Event()
         self.progress=Progress(self.store)
         for recovered in self.store.recover():
             self._publish_final(recovered['id'])
-        self.threads=[]
-        for number in range(workers):
-            thread=threading.Thread(target=self._worker,name='agent-worker-'+str(number),daemon=True)
-            thread.start(); self.threads.append(thread)
+        self.queues=RunQueues(self._work, self.stopping, parents=workers)
         threading.Thread(target=self._retry_outbox,name='agent-outbox',daemon=True).start()
 
     def create(self, body):
@@ -138,7 +134,7 @@ class RunManager:
             if new:
                 self.server.active_chats.add(chat_id)
                 self.signals[run['id']]=threading.Event()
-                self.queue.put(run['id'])
+                self.queues.enqueue(run['id'])
             return self.store.public(run['id'])
 
     def create_headless(self, body, *, client_session=None):
@@ -207,15 +203,13 @@ class RunManager:
                 'changed_files':changed_files,
                 'exit_status':(0 if run['status']=='completed' else 1) if run['status'] in TERMINAL else None}
 
-    def _worker(self):
-        while not self.stopping.is_set():
-            try: run_id=self.queue.get(timeout=.5)
-            except queue.Empty: continue
-            try:
-                if self.store.get(run_id)['status'] not in TERMINAL:self.execute(run_id)
-            finally:
-                with self.lock:self.signals.pop(run_id,None)
-                self.queue.task_done()
+    def _work(self, run_id):
+        try:
+            if self.store.get(run_id)['status'] not in TERMINAL:
+                self.execute(run_id)
+        finally:
+            with self.lock:
+                self.signals.pop(run_id,None)
 
     def resume(self,run_id,body):
         old=self.store.get(run_id);request_id=body.get('request_id')
@@ -247,7 +241,7 @@ class RunManager:
             if hasattr(self.router,'run_config'):config.update(self.router.run_config(old['project_id']))
             run,_=self.store.create(chat['id'],answer['id'],request_id,config,history,old['project_id'])
             self.store.event(run['id'],'run.resumed',{'source_run_id':run_id,'source_status':old['status'],'note':'이전 도구는 자동 재실행하지 않습니다.'})
-            self.server.active_chats.add(chat['id']);self.signals[run['id']]=threading.Event();self.queue.put(run['id'])
+            self.server.active_chats.add(chat['id']);self.signals[run['id']]=threading.Event();self.queues.enqueue(run['id'])
             return self.store.public(run['id'])
 
     def cancelled(self, run_id):
@@ -508,6 +502,6 @@ class RunManager:
         self.stopping.set()
         for run in self.store.active(): self.cancel(run['id'])
         self.router.close()
-        for thread in self.threads: thread.join(timeout=2)
+        self.queues.join()
         self._flush_outbox()
         self.owner.close()
