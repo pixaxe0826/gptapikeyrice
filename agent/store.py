@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
-from provider import APIError
+from provider import APIError, TOKEN_FIELDS, cache_counts
 
 TERMINAL = {'completed', 'failed', 'cancelled', 'recovery_required', 'budget_exhausted'}
 
@@ -227,9 +227,16 @@ class RunStore:
         from config import provider_for
         result.update(model=value['config']['model'],provider=provider_for(value['config']['model']), reasoning_effort=value['config']['reasoning_effort'])
         with self.connect() as db:
-            usage_rows = db.execute('SELECT usage FROM receipts WHERE run_id=?', (run_id,)).fetchall()
-            result['usage'] = {k:sum(json.loads(row['usage']).get(k, 0) for row in usage_rows) for k in ('input_tokens','output_tokens','total_tokens')}
-            result['unknown_usage_requests'] = sum(not all(k in json.loads(row['usage']) for k in ('input_tokens','output_tokens','total_tokens')) for row in usage_rows)
+            receipts = [json.loads(row[0]) for row in db.execute('SELECT usage FROM receipts WHERE run_id=?', (run_id,))]
+            usage = {key:sum(row.get(key, 0) for row in receipts) for key in TOKEN_FIELDS}
+            observed = [(row.get('input_tokens', 0), *cache_counts(row)) for row in receipts]
+            if any(read is not None for _, read, _ in observed):
+                usage['cached_input_tokens'] = sum(read or 0 for _, read, _ in observed)
+                usage['cache_measured_input_tokens'] = sum(total for total, read, _ in observed if read is not None)
+            if any(write is not None for _, _, write in observed):
+                usage['cache_creation_input_tokens'] = sum(write or 0 for _, _, write in observed)
+            result['usage'] = usage
+            result['unknown_usage_requests'] = sum(not all(key in row for key in TOKEN_FIELDS) for row in receipts)
             result['unknown_usage_requests'] += db.execute("SELECT COUNT(*) FROM events WHERE run_id=? AND type='usage.unknown'",(run_id,)).fetchone()[0]
             result['projection_pending'] = bool(db.execute('SELECT 1 FROM outbox WHERE id=?',('publish:'+run_id,)).fetchone())
             result['approvals'] = [dict(r) for r in db.execute("SELECT id,tool,args,status FROM approvals WHERE run_id=? AND status='pending'",(run_id,))]

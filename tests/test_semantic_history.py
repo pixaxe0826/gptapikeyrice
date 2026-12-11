@@ -124,7 +124,7 @@ class SemanticTransport:
     def __init__(self):self.requests=[]
     def generate(self,history,config,tools,instructions,*args,**kwargs):
         self.requests.append((deepcopy(history),instructions))
-        recalled=json.loads(instructions.rsplit('\n',1)[-1]);source=next(s for s in recalled['sources'] if FACT in s['excerpt'])
+        recalled=json.loads(next(item['content'] for item in history if item.get('role') == 'developer').rsplit('\n',1)[-1]);source=next(s for s in recalled['sources'] if FACT in s['excerpt'])
         ref=recalled['evidence'][recalled['sources'].index(source)]
         call=dict(type='function_call',call_id=str(uuid4()),name='finish_answer',arguments=json.dumps(dict(sections=[dict(
             text='강변에서 30분 달리기, 별명은 파란혜성입니다.',kind='observed',evidence=[dict(id=ref['id'],quote=FACT,historical=False)])])))
@@ -135,6 +135,7 @@ class SemanticRunnerTests(unittest.TestCase):
     def test_automatic_paraphrase_recall_after_compaction_and_opt_out(self):
         with tempfile.TemporaryDirectory() as temp:
             server=app.ChatServer(0,Path(temp));router=server.agent.router;router.organizer.set_enabled(False)
+            router.projects.policy.configure({'execution':{'evidence_level':'strict'}})
             server.vault.rollover_messages=8;server.vault.retain_messages=2
             server.vault.semantic=SemanticHistory(server.vault,FixtureEmbeddings())
             server.agent.transport=SemanticTransport()
@@ -150,7 +151,7 @@ class SemanticRunnerTests(unittest.TestCase):
                     time.sleep(.02)
                 self.assertEqual(result['status'],'completed',result['note']);self.assertIn('파란혜성',result['content'])
                 history,instructions=server.agent.transport.requests[0]
-                self.assertNotIn(FACT,json.dumps(history,ensure_ascii=False));self.assertIn(FACT,instructions)
+                self.assertNotIn(FACT,json.dumps([i for i in history if i.get('role')!='developer'],ensure_ascii=False));self.assertIn(FACT,history[0]['content'])
                 self.assertTrue(any(e['type']=='history.recalled' and e['data']['semantic']>0 for e in server.agent.store.events(run['id'])))
                 result['config']['use_knowledge']=False
                 with patch.object(server.vault.semantic,'search',side_effect=AssertionError('opt-out leaked')):

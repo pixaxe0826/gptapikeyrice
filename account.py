@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 from config import provider_for, validate_model
-from provider import APIError, openai_get
+from provider import APIError, cache_counts, openai_get
 
 
 def utc_now():
@@ -140,7 +140,8 @@ class AccountService:
 
 USAGE_PURPOSES = {'chat', 'compaction', 'memory_organization', 'web_search', 'verification', 'embeddings', 'other'}
 BACKGROUND_PURPOSES = {'compaction', 'memory_organization', 'embeddings'}
-USAGE_COUNTERS = ('requests', 'input_tokens', 'output_tokens', 'total_tokens')
+USAGE_COUNTERS = ('requests', 'input_tokens', 'output_tokens', 'total_tokens',
+                  'cached_input_tokens', 'cache_creation_input_tokens', 'cache_measured_input_tokens')
 
 
 class UsageLedger:
@@ -159,9 +160,15 @@ class UsageLedger:
                 db.execute("""CREATE TABLE IF NOT EXISTS receipts (
                     id TEXT PRIMARY KEY, recorded_at TEXT NOT NULL, model TEXT NOT NULL,
                     input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
-                    purpose TEXT NOT NULL DEFAULT 'unclassified')""")
-                if 'purpose' not in {column[1] for column in db.execute("PRAGMA table_info(receipts)")}:
-                    db.execute("ALTER TABLE receipts ADD COLUMN purpose TEXT NOT NULL DEFAULT 'unclassified'")
+                    purpose TEXT NOT NULL DEFAULT 'unclassified',
+                    cached_input_tokens INTEGER, cache_creation_input_tokens INTEGER)""")
+                columns = {column[1] for column in db.execute("PRAGMA table_info(receipts)")}
+                for name, definition in (
+                    ('purpose', "TEXT NOT NULL DEFAULT 'unclassified'"),
+                    ('cached_input_tokens', 'INTEGER'), ('cache_creation_input_tokens', 'INTEGER'),
+                ):
+                    if name not in columns:
+                        db.execute(f"ALTER TABLE receipts ADD COLUMN {name} {definition}")
                 yield db
         finally:
             db.close()
@@ -178,11 +185,13 @@ class UsageLedger:
                 purpose = 'chat'
             if purpose not in USAGE_PURPOSES:
                 purpose = 'other'
+        reads, writes = cache_counts(usage)
         with self.connect() as db:
             db.execute("""INSERT OR IGNORE INTO receipts
-                (id, recorded_at, model, input_tokens, output_tokens, total_tokens, purpose)
-                VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (receipt_id, utc_now().isoformat(), model, *values, purpose))
+                (id, recorded_at, model, input_tokens, output_tokens, total_tokens, purpose,
+                 cached_input_tokens, cache_creation_input_tokens)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (receipt_id, utc_now().isoformat(), model, *values, purpose, reads, writes))
 
     def summary(self, period='current'):
         now = utc_now()
@@ -199,7 +208,9 @@ class UsageLedger:
             with self.connect() as db:
                 started = db.execute("SELECT value FROM meta WHERE name='started_at'").fetchone()[0]
                 rows = db.execute("""SELECT model, purpose, COUNT(*), SUM(input_tokens),
-                      SUM(output_tokens), SUM(total_tokens) FROM receipts
+                      SUM(output_tokens), SUM(total_tokens), COALESCE(SUM(cached_input_tokens),0),
+                      COALESCE(SUM(cache_creation_input_tokens),0),
+                      SUM(CASE WHEN cached_input_tokens IS NULL THEN 0 ELSE input_tokens END) FROM receipts
                       WHERE recorded_at >= ? AND recorded_at < ? GROUP BY model, purpose""",
                       (start.isoformat(), end.isoformat())).fetchall()
         except sqlite3.Error:

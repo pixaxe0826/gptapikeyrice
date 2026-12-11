@@ -42,10 +42,12 @@ class ProjectRecallTests(unittest.TestCase):
         self.run['config']['prompt'] = prompt
         self.server.agent.store.update(self.run['id'], config=self.run['config'])
         instructions = []
+        prefixes = []
         def generate(history, config, tools, instruction, *args, **kwargs):
             instructions.append(instruction)
+            prefixes.append(history[0])
             if len(instructions) == 1:
-                call = {'type':'function_call','name':'runtime_info','call_id':'context','arguments':'{}'}
+                call = {'type':'function_call','name':'list_files','call_id':'context','arguments':'{"path":".","cursor":null}'}
                 return {'id':str(uuid4()),'items':[call],'calls':[call],'text':'','usage':{}}
             return {'id':str(uuid4()),'items':[],'calls':[],'text':'확인했습니다.','usage':{}}
         self.server.agent.transport = SimpleNamespace(generate=generate)
@@ -58,12 +60,14 @@ class ProjectRecallTests(unittest.TestCase):
         self.assertIn('과거 대화 언급', final['decisions']['recall'])
         self.assertEqual(len(instructions), 2)
         self.assertEqual(instructions[0], instructions[1])
+        self.assertEqual(prefixes[0], prefixes[1])
+        self.assertEqual(prefixes[0]['role'], 'developer')
 
     def test_plain_prompt_skips_recall_and_leaves_search_available(self):
         self.run['config']['prompt'] = '안녕'
         self.server.agent.store.update(self.run['id'], config=self.run['config'])
         def generate(history, config, tools, instructions, *args, **kwargs):
-            self.assertIn('Use search_chats or read_chat', instructions)
+            self.assertIn('Use search_chats or read_chat', history[0]['content'])
             return {'id':str(uuid4()),'items':[],'calls':[],'text':'안녕하세요.','usage':{}}
         self.server.agent.transport = SimpleNamespace(generate=generate)
         with patch.object(self.vault, 'search', wraps=self.vault.search) as search:

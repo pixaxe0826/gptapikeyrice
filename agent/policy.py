@@ -16,7 +16,7 @@ class PermissionDenied(APIError):
         super().__init__(message, 403)
 
 PLAN_TOOLS = frozenset({
-    'load_tools', 'list_files', 'read_file', 'read_document', 'glob_files', 'search_files',
+    'list_files', 'read_file', 'read_document', 'glob_files', 'search_files',
     'repository_rules', 'update_plan', 'list_evidence', 'get_evidence', 'finish_answer',
     'finish_with_decisions', 'verify_local_citations', 'fetch_url', 'web_search',
     'memory_search', 'read_chat', 'search_chats', 'load_skill',

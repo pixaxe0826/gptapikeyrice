@@ -40,6 +40,31 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(payload['reasoning']['effort'],'xhigh')
         self.assertEqual(payload['max_output_tokens'],128000);self.assertFalse(payload['store'])
 
+    def test_stateless_replay_preserves_opaque_reasoning_and_stable_chat_key(self):
+        transport = ResponsesTransport(NS(load=lambda:'offline-dummy-key'))
+        history = [
+            {'role':'user','content':'q'},
+            {'type':'reasoning','id':'rs_old','summary':[]},
+            {'type':'reasoning','id':'rs_new','summary':[], 'encrypted_content':'opaque'},
+            {'type':'function_call_output','call_id':'call_a','output':'ok'},
+        ]
+        config = {'model':'gpt-6.1-sol', 'reasoning_effort':'xhigh', 'max_output_tokens':16384}
+        payloads = []
+        with patch('agent.transport.request.build_opener') as build:
+            for chat_id in ('chat-one', 'chat-one', 'chat-two'):
+                build.return_value.open.return_value = wire([
+                    {'type':'message','role':'assistant','content':[{'type':'output_text','text':'done'}]},
+                ])
+                transport.generate(history, dict(config, chat_id=chat_id), [], 'base',
+                                   lambda _:None, lambda:False, lambda _:None)
+                payloads.append(json.loads(build.return_value.open.call_args.args[0].data))
+        first, second, other = payloads
+        self.assertEqual(first['include'], ['reasoning.encrypted_content'])
+        self.assertEqual(first['input'], [history[0], *history[2:]])
+        self.assertEqual(first['prompt_cache_key'], second['prompt_cache_key'])
+        self.assertNotEqual(first['prompt_cache_key'], other['prompt_cache_key'])
+        self.assertFalse(first['store'])
+
     def test_only_self_contained_echoes_are_removed_and_original_receipt_is_unchanged(self):
         args={'content':'print("hello")\n','expected_hash':None}
         receipt={'path':'new.py','change_id':'change','diff':'+print("hello")\n','content_hash':'hash','truncated':False}

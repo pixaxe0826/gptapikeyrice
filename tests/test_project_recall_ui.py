@@ -21,6 +21,7 @@ class ProjectRecallUITests(unittest.TestCase):
         from playwright.sync_api import sync_playwright
         with tempfile.TemporaryDirectory() as temp:
             server=app.ChatServer(0,Path(temp));router=server.agent.router;router.organizer.set_enabled(False)
+            router.projects.policy.configure({'execution':{'evidence_level':'strict'}})
             server.vault.rollover_messages=8;server.vault.retain_messages=2
             project=router.projects.create('공유 작업')
             original=conversation();original['title']='운동 회의록';original['messages'][0]['content']=FACT

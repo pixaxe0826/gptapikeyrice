@@ -13,6 +13,20 @@ def provider_for(model):
     return 'anthropic' if isinstance(model,str) and model.lower().startswith('claude-') else 'openai'
 
 
+def supports_tool_search(model):
+    if not isinstance(model, str):
+        return False
+    match = re.match(r'^gpt-(\d+)(?:\.(\d+))?(?:[-.]|$)', model.lower())
+    if match:
+        major, minor = (int(number or 0) for number in match.groups())
+        return (major, minor) >= (5, 4)
+    match = re.match(r'^claude-(opus|sonnet|haiku)-(\d+)(?:[-.](\d+))?(?:-|$)', model.lower())
+    if match:
+        _, major, minor = match.groups()
+        return (int(major), int(minor or 0)) >= (4, 5)
+    return False
+
+
 def reasoning_profile(model):
     """Documented levels (2026-11-02); unknown IDs remain explicitly unverified."""
     model = validate_model(model)

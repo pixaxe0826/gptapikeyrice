@@ -22,6 +22,7 @@ class DecisionUITests(unittest.TestCase):
         from playwright.sync_api import sync_playwright
         with tempfile.TemporaryDirectory() as temp:
             server=app.ChatServer(0,Path(temp));router=server.agent.router;router.organizer.set_enabled(False)
+            router.projects.policy.configure({'execution':{'evidence_level':'strict'}})
             project=router.projects.create('서버 작업')
             old=source_chat(server,project,OLD,'이전 회의','2026-11-01T01:00:00+00:00')
             latest=source_chat(server,project,NEW,'최근 회의','2026-11-02T01:00:00+00:00')

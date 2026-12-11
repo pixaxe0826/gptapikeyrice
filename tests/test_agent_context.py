@@ -72,6 +72,14 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(self.requests[0][1]['model'],self.run['config']['model'])
         self.assertEqual(self.requests[0][1]['reasoning_effort'],'xhigh')
 
+    def test_compaction_preserves_run_context_before_appending_summary(self):
+        from agent.context import COMPACTION_HEADING, with_run_context
+        history = with_run_context(self.history(), 'Fixed project context')
+        result = compact(history, self.run, self.manager, self.processes)
+        self.assertEqual(result[0], history[0])
+        self.assertTrue(result[1]['content'].startswith(COMPACTION_HEADING))
+        self.assertLess(context_size(result), context_size(history))
+
     def test_pending_call_and_its_reasoning_are_not_removed_or_reexecuted(self):
         history=self.history()+round_items('pending',1000)[:2]
         result=compact(history,self.run,self.manager,self.processes)

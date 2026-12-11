@@ -81,12 +81,13 @@ tool_timeout_sec = 4
 ECHO_TEST_SECRET = "disposable-echo-secret-314"
 ''')
 
+    def next_run(self):
+        return {
+            key:value for key,value in self.run.items() if key not in ('tool_schemas','mcp_tools','offered_tools')
+        }
+
     def test_stdio_current_and_full_redacted_journal_payload(self):
         self.setup_stdio()
-        names = [definition['name'] for definition in self.router.schemas(self.run)]
-        self.assertFalse(any(name.startswith('mcp__') for name in names))
-        self.assertEqual(self.router.mcp.connections, {})
-        self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
         schema = {definition['name']: definition for definition in self.router.schemas(self.run)}['mcp__echo__echo']
         self.assertFalse(schema['strict'])
         self.assertIn('anyOf', schema['parameters']['properties']['text'])
@@ -107,7 +108,6 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
 
     def test_legacy_crash_and_project_override(self):
         self.setup_stdio(legacy=True)
-        self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
         self.router.schemas(self.run)
         self.assertEqual(self.router.mcp.listing(self.pid, self.pid)[0]['protocol'], '2025-11-25')
         with self.assertRaises(APIError):
@@ -118,7 +118,7 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
         self.assertEqual(self.router.execute('mcp__echo__echo', {'text': 'restarted'}, self.run, lambda: False)
                          ['mcp_result']['content'][0]['text'], 'restarted')
         self.router.mcp.set_enabled(self.pid, 'echo', False)
-        self.assertNotIn('mcp__echo__echo', [item['name'] for item in self.router.schemas(self.run)])
+        self.assertNotIn('mcp__echo__echo', [item['name'] for item in self.router.schemas(self.next_run())])
         with self.assertRaises(APIError):
             self.router.execute('mcp__echo__echo', {'text': 'blocked'}, self.run, lambda: False)
         self.router.mcp.remove(self.pid, 'echo')
@@ -129,11 +129,11 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
         self.setup_stdio()
         config, _ = self.router.mcp.configuration('')['echo']
         self.router.mcp.put('', 'echo', dict(config, trusted=True))
-        self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
         self.run['config']['mode'] = 'plan'
         self.assertFalse(any(tool['name'].startswith('mcp__') for tool in self.router.schemas(self.run)))
         self.assertFalse(self.router.mcp.connections)
         self.router.mcp.refresh(self.pid, 'echo')
+        self.run = self.next_run()
         names = {tool['name'] for tool in self.router.schemas(self.run)}
         self.assertIn('mcp__echo__echo', names)
         self.assertNotIn('mcp__echo__crash', names)
@@ -148,7 +148,6 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
         with self.store.connect() as db:
             db.execute('UPDATE mcp_servers SET config=? WHERE name=?', (json.dumps(config), 'echo'))
         self.assertIs(mcp.configuration('')['echo'][0]['trusted'], False)
-        self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
         mcp.refresh(self.pid, 'echo')
         self.router.schemas(self.run)
         alias = 'mcp__echo__echo'
@@ -157,11 +156,12 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
         self.assertNotIn('mcp', self.router.tool_catalog(self.run))
         with self.assertRaisesRegex(APIError, '신뢰한 MCP 서버'):
             mcp.call(alias, {'text': 'blocked'}, self.run, lambda: False)
-        self.assertFalse(any(tool['name'].startswith('mcp__') for tool in self.router.schemas(self.run)))
+        self.assertFalse(any(tool['name'].startswith('mcp__') for tool in self.router.schemas(self.next_run())))
         with self.assertRaises(APIError):
             mcp.put('', 'echo', dict(config, trusted='true'))
         mcp.put('', 'echo', dict(config, trusted=True))
         mcp.refresh(self.pid, 'echo')
+        self.run = self.next_run()
         self.assertIn(alias, {tool['name'] for tool in self.router.schemas(self.run)})
         mcp.put('', 'echo', dict(config, trusted=False))
         with self.assertRaisesRegex(APIError, '신뢰한 MCP 서버'):
@@ -211,7 +211,6 @@ ECHO_TEST_SECRET = "disposable-echo-secret-314"
         self.addCleanup(endpoint.shutdown)
         self.router.mcp.put(self.pid, 'http', {'url': f'http://127.0.0.1:{endpoint.server_port}/mcp',
                                                'permission':'auto', 'bearer_token':'disposable-mcp-test-auth'})
-        self.router.execute('load_tools', {'groups': ['mcp']}, self.run, lambda: False)
         self.router.schemas(self.run)
         response = self.router.execute('mcp__http__echo', {'text': 'hello'}, self.run, lambda: False)
         self.assertEqual(response['mcp_result']['content'][0]['text'], 'hello')

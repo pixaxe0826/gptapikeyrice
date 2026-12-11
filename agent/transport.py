@@ -1,11 +1,12 @@
 """Responses transport preserving replay items; partial calls never execute."""
+import hashlib
 import json
 import socket
 from urllib import error, request
 from uuid import uuid4
 
 from config import validate_effort, validate_model
-from provider import API_URL, APIError, output_text, read_events, terminal
+from provider import API_URL, APIError, output_text, read_events, terminal, token_usage
 from runtime_paths import tls_context
 
 
@@ -20,8 +21,14 @@ class ResponsesTransport:
     def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream, purpose='tool_loop'):
         validate_model(config['model'])
         validate_effort(config['reasoning_effort'], config['model'])
-        body = {'model':config['model'], 'input':history, 'stream':True, 'store':False,
+        replay = [item for item in history
+                  if item.get('type') != 'reasoning' or item.get('encrypted_content')]
+        body = {'model':config['model'], 'input':replay, 'stream':True, 'store':False,
+                'include':['reasoning.encrypted_content'],
                 'max_output_tokens':config['max_output_tokens'], 'instructions':instructions}
+        if config.get('chat_id'):
+            cache_id = hashlib.sha256(config['chat_id'].encode()).hexdigest()[:32]
+            body['prompt_cache_key'] = 'gpt-local:' + cache_id
         if tools:
             body['tools'] = tools
             if any(t.get('type') in ('function','custom') for t in tools):body['parallel_tool_calls'] = True
@@ -81,7 +88,7 @@ def collect_response(upstream, on_delta, cancelled):
     except (APIError,ValueError,Cancelled) as exc:
         usage=complete.get('usage')
         if complete.get('id') and isinstance(usage,dict):
-            exc.receipt={'id':complete['id'],'model':complete.get('model'),'usage':{k:v for k,v in usage.items() if k in ('input_tokens','output_tokens','total_tokens') and type(v) is int and v>=0}}
+            exc.receipt={'id':complete['id'],'model':complete.get('model'),'usage':token_usage(usage)}
         raise
 
 

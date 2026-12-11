@@ -29,6 +29,7 @@ class HeadlessTests(unittest.TestCase):
         self.router = self.server.agent.router
         self.router.organizer.set_enabled(False)
         self.project = self.router.projects.create('Headless')
+        self.router.projects.configure(self.project['id'], {'evidence_level':'strict'})
         self.root = Path(self.project['root'])
 
     def wait(self, run_id):
@@ -206,6 +207,6 @@ class HeadlessTests(unittest.TestCase):
             with self.subTest(tool=tool), self.assertRaises(APIError) as denied:
                 self.router.execute(tool, {}, stored, lambda: False)
             self.assertEqual(denied.exception.status, 403)
-        names = {tool['name'] for tool in self.router.schemas(stored)}
+        names = {tool.get('name') for tool in self.router.schemas(stored)}
         self.assertIn('read_file', names)
         self.assertFalse({'write_file', 'run_command'} & names)

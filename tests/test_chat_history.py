@@ -129,7 +129,7 @@ class RecallTransport:
     def __init__(self):self.requests=[]
     def generate(self,history,config,tools,instructions,on_delta,cancelled,set_upstream,**kwargs):
         self.requests.append((deepcopy(history),instructions))
-        recalled=json.loads(instructions.rsplit('\n',1)[-1])
+        recalled=json.loads(next(item['content'] for item in history if item.get('role') == 'developer').rsplit('\n',1)[-1])
         source=next(s for s in recalled['sources'] if '새벽고래-7319' in s['excerpt'])
         ref=recalled['evidence'][recalled['sources'].index(source)]
         call=dict(type='function_call',call_id=str(uuid4()),name='finish_answer',arguments=json.dumps(dict(sections=[
@@ -141,6 +141,7 @@ class HistoryHTTPTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(dir=os.environ.get('GPT_TEST_TMP'));self.server=app.ChatServer(0,Path(self.temp.name))
         self.server.agent.router.organizer.set_enabled(False)
+        self.server.agent.router.projects.policy.configure({'execution':{'evidence_level':'strict'}})
         self.server.vault.rollover_messages=8;self.server.vault.retain_messages=2
         self.transport=RecallTransport();self.server.agent.transport=self.transport
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
@@ -161,8 +162,8 @@ class HistoryHTTPTests(unittest.TestCase):
             if result['status'] in TERMINAL:break
             time.sleep(.03)
         self.assertEqual(result['status'],'completed',result['note'])
-        self.assertNotIn('새벽고래',json.dumps(self.transport.requests[0][0],ensure_ascii=False))
-        self.assertIn('새벽고래',self.transport.requests[0][1]);self.assertIn('새벽고래',result['content'])
+        self.assertNotIn('새벽고래',json.dumps([i for i in self.transport.requests[0][0] if i.get('role')!='developer'],ensure_ascii=False))
+        self.assertIn('새벽고래',self.transport.requests[0][0][0]['content']);self.assertIn('새벽고래',result['content'])
         self.assertTrue(any(e['type']=='history.recalled' for e in self.server.agent.store.events(run['id'])))
         self.assertEqual(self.server.vault.get(chat['id'])['messages'][-1]['status'],'complete')
     def test_old_source_link_pagination_and_export_read_full_original(self):

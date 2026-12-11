@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from agent.anthropic import ClaudeModels, ClaudeTransport, messages_for, profile, thinking_config
+from agent.anthropic import ClaudeModels, ClaudeTransport, cached_request, messages_for, profile, thinking_config
 from agent.store import TERMINAL
 from agent.transport import Cancelled
 from app import ChatServer
@@ -79,6 +79,26 @@ class ClaudeTests(unittest.TestCase):
         self.assertTrue(blocks[1]['is_error'])
         self.assertEqual(blocks[2]['source']['media_type'],'image/png')
 
+    def test_four_cache_markers_follow_tool_results_without_mutating_history(self):
+        from agent.context import RUN_CONTEXT_PREFIX
+        body = {'tools':[{'name':'first'}, {'name':'last'}], 'system':'base', 'messages':[
+            {'role':'user','content':[{'type':'text','text':RUN_CONTEXT_PREFIX + 'project'}, {'type':'text','text':'question'}]},
+            {'role':'assistant','content':[{'type':'thinking','thinking':'opaque'}, {'type':'tool_use','name':'read'}]},
+            {'role':'user','content':[{'type':'tool_result','tool_use_id':'tool1','content':'result'}]},
+        ]}
+        first = cached_request(body)
+        self.assertIn('cache_control', first['tools'][-1])
+        self.assertIn('cache_control', first['system'][0])
+        self.assertIn('cache_control', first['messages'][0]['content'][0])
+        self.assertIn('cache_control', first['messages'][-1]['content'][0])
+        self.assertNotIn('cache_control', first['messages'][1]['content'][0])
+        self.assertNotIn('cache_control', body['messages'][-1]['content'][0])
+        body['messages'].append({'role':'assistant','content':[{'type':'text','text':'next'}]})
+        second = cached_request(body)
+        self.assertNotIn('cache_control', second['messages'][-2]['content'][0])
+        self.assertIn('cache_control', second['messages'][-1]['content'][0])
+        self.assertEqual(second['messages'][0], first['messages'][0])
+
     def test_web_search_pause_citation_receipts_and_limits(self):
         tool={'type':'server_tool_use','id':'srvtoolu_1','name':'web_search','input':{'query':'primary source'}}
         citation={'type':'web_search_result_location','url':'https://example.invalid/article','title':'Article',
@@ -115,6 +135,7 @@ class ClaudeTests(unittest.TestCase):
                 server.claude.key=lambda:'sk-ant-disposable-unit'
                 server.claude.details=lambda _:MODEL_INFO
                 project=server.agent.router.projects.create('Integration')
+                server.agent.router.projects.configure(project['id'], {'evidence_level':'strict'})
                 arguments={'steps':[{'title':'Run test','status':'completed'}]}
                 answer={'sections':[{'text':'Claude task complete','kind':'unverified','evidence':[]}]}
                 blocks=[[{'type':'thinking','thinking':'summary','signature':'signed'},

@@ -13,6 +13,7 @@ from runtime_paths import tls_context
 from .evidence import safe_url
 from .files import redact, register_secret
 from .store import encode
+from .context import RUN_CONTEXT_PREFIX
 from .transport import Cancelled
 
 BASE = 'https://api.anthropic.com/v1'
@@ -187,13 +188,13 @@ def messages_for(history):
                 detail={}
             failed=isinstance(detail,dict) and (bool(detail.get('error')) or detail.get('status') in ('failed','blocked'))
             append('user',[{'type':'tool_result','tool_use_id':item['call_id'],'content':output,'is_error':failed}])
-        elif item.get('role') in ('user','assistant'):
+        elif item.get('role') in ('user','assistant','developer'):
             content=item.get('content','')
             if isinstance(content,str):
                 blocks=[text_block(content)] if content.strip() else []
             else:
                 blocks=[block for part in content if (block:=message_part(part)) is not None]
-            append(item['role'],blocks)
+            append('user' if item['role'] == 'developer' else item['role'],blocks)
     if not messages or messages[0]['role']!='user':
         messages.insert(0,{'role':'user','content':[text_block('Continue the recorded task.')]})
     return messages
@@ -204,21 +205,54 @@ def tools_for(tools):
     for tool in tools:
         if tool.get('type')=='web_search':
             output.append({'type':'web_search_20250305','name':'web_search','max_uses':5})
+        elif tool.get('type')=='tool_search':
+            output.append({'type':'tool_search_tool_bm25_20251119', 'name':'tool_search_tool_bm25'})
         elif tool.get('type')=='function':
-            output.append({'name':tool['name'],'description':tool.get('description',''),
-                           'input_schema':tool['parameters']})
+            definition = {'name':tool['name'],'description':tool.get('description',''),
+                          'input_schema':tool['parameters']}
+            if tool.get('defer_loading'):
+                definition['defer_loading'] = True
+            output.append(definition)
     return output
 
 
+def cached_request(body):
+    """Mark stable Claude prompt boundaries and advance the conversation breakpoint."""
+    payload = deepcopy(body)
+    marker = {'type': 'ephemeral'}
+    if payload.get('tools'):
+        payload['tools'][-1]['cache_control'] = marker
+    if payload.get('system'):
+        payload['system'] = [dict(text_block(payload['system']), cache_control=marker)]
+    messages = payload['messages']
+    blocks = [block for message in messages for block in message['content']]
+    context = next((block for block in blocks if block['type'] == 'text'
+                    and block['text'].startswith(RUN_CONTEXT_PREFIX)), None)
+    if context is not None:
+        context['cache_control'] = marker
+    tail = next((block for block in reversed(blocks)
+                 if block['type'] in ('text', 'tool_result', 'tool_use', 'image')), None)
+    if tail is not None:
+        tail['cache_control'] = marker
+    return payload
+
+
 def usage_for(value):
-    usage={}
-    if type(value.get('input_tokens')) is int:
-        usage['input_tokens']=sum(value.get(key) or 0 for key in
-            ('input_tokens','cache_creation_input_tokens','cache_read_input_tokens'))
-    if type(value.get('output_tokens')) is int:usage['output_tokens']=value['output_tokens']
-    if len(usage)==2:usage['total_tokens']=sum(usage.values())
-    for key in ('cache_creation_input_tokens','cache_read_input_tokens','server_tool_use'):
-        if value.get(key) is not None:usage[key]=value[key]
+    usage = {}
+    components = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
+    counts = {key: value[key] for key in components + ('output_tokens',)
+              if type(value.get(key)) is int and value[key] >= 0}
+    if 'input_tokens' in counts:
+        usage['input_tokens'] = sum(counts.get(key, 0) for key in components)
+    if 'output_tokens' in counts:
+        usage['output_tokens'] = counts['output_tokens']
+    if len(usage) == 2:
+        usage['total_tokens'] = sum(usage.values())
+    for key in components[1:]:
+        if key in counts:
+            usage[key] = counts[key]
+    if value.get('server_tool_use') is not None:
+        usage['server_tool_use'] = value['server_tool_use']
     return usage
 
 
@@ -315,7 +349,7 @@ def normalize(message):
                 annotations=annotations)],'anthropic_block':block})
         elif kind in ('thinking','redacted_thinking'):
             items.append({'type':'reasoning','anthropic_block':block})
-        elif kind in ('server_tool_use','web_search_tool_result'):
+        elif kind in ('server_tool_use','web_search_tool_result','tool_search_tool_result'):
             items.append({'type':'anthropic_server','anthropic_block':block})
     if stop=='tool_use' and not calls or not calls and not any(text):
         failure=APIError('Claude가 완성된 답변이나 도구를 반환하지 않았습니다.',502)
@@ -342,7 +376,7 @@ class ClaudeTransport:
         try:
             for _ in range(5):
                 if cancelled():raise Cancelled()
-                upstream=open_request(key,'/messages',body,timeout=180)
+                upstream=open_request(key,'/messages',cached_request(body),timeout=180)
                 set_upstream(upstream)
                 try:
                     message=collect(upstream,on_delta,cancelled)

@@ -145,7 +145,7 @@ class DecisionTests(unittest.TestCase):
 class DecisionTransport:
     def __init__(self):self.requests=[]
     def generate(self,history,config,tools,instructions,*args,**kwargs):
-        self.requests.append((deepcopy(history),instructions));data=json.loads(instructions.rsplit('\n',1)[-1])
+        self.requests.append((deepcopy(history),instructions));data=json.loads(next(item['content'] for item in history if item.get('role') == 'developer').rsplit('\n',1)[-1])
         def ref(text):
             i=next(i for i,s in enumerate(data['sources']) if s['excerpt']==text)
             return dict(id=data['evidence'][i]['id'],quote=text)

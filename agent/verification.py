@@ -13,7 +13,7 @@ from uuid import uuid4
 import zipfile
 
 from config import validate_model
-from provider import APIError
+from provider import APIError, token_usage
 from .files import redact
 from .store import encode,now
 from integrations.hallucheck.config import Settings
@@ -107,9 +107,8 @@ class LoggedClient:
         usage=getattr(response,'usage',None)
         if hasattr(usage,'model_dump'):usage=usage.model_dump()
         elif usage is not None and not isinstance(usage,dict):
-            usage={key:getattr(usage,key,None) for key in ('input_tokens','output_tokens','total_tokens')}
-        usage={key:value for key,value in (usage or {}).items()
-               if key in ('input_tokens','output_tokens','total_tokens') and type(value) is int and value>=0}
+            usage={key:getattr(usage,key,None) for key in ('input_tokens','output_tokens','total_tokens','input_tokens_details')}
+        usage = token_usage(usage)
         self.service.receipt(self.job['id'],getattr(response,'id',None),
                              getattr(response,'model',None) or kwargs['model'],purpose,usage,
                              all(key in usage for key in ('input_tokens','output_tokens','total_tokens')))
