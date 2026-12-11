@@ -24,7 +24,7 @@ INSTRUCTIONS = '''Work in the selected GPT Local project with the selected model
 For coding, edit real files, run relevant checks, fix failures and verify the fix. Run the
 required full checks once after targeted fixes unless new changes or failures require a rerun.
 Reuse confirmed state. Batch independent calls in execution order and separate dependent calls.
-Use load_tools only for groups you need. A loaded group is available on the next round.
+Use tool_search when available to find optional tools.
 Poll long commands with the returned command_id and wait_seconds=30. Use background=true
 for development servers. diff_source/argv_source refer to retained call arguments.
 Deliver the requested files and checks. Link confirmed project paths with relative Markdown.

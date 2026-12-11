@@ -204,9 +204,14 @@ def tools_for(tools):
     for tool in tools:
         if tool.get('type')=='web_search':
             output.append({'type':'web_search_20250305','name':'web_search','max_uses':5})
+        elif tool.get('type')=='tool_search':
+            output.append({'type':'tool_search_tool_bm25_20251119', 'name':'tool_search_tool_bm25'})
         elif tool.get('type')=='function':
-            output.append({'name':tool['name'],'description':tool.get('description',''),
-                           'input_schema':tool['parameters']})
+            definition = {'name':tool['name'],'description':tool.get('description',''),
+                          'input_schema':tool['parameters']}
+            if tool.get('defer_loading'):
+                definition['defer_loading'] = True
+            output.append(definition)
     return output
 
 
@@ -322,7 +327,7 @@ def normalize(message):
                 annotations=annotations)],'anthropic_block':block})
         elif kind in ('thinking','redacted_thinking'):
             items.append({'type':'reasoning','anthropic_block':block})
-        elif kind in ('server_tool_use','web_search_tool_result'):
+        elif kind in ('server_tool_use','web_search_tool_result','tool_search_tool_result'):
             items.append({'type':'anthropic_server','anthropic_block':block})
     if stop=='tool_use' and not calls or not calls and not any(text):
         failure=APIError('Claude가 완성된 답변이나 도구를 반환하지 않았습니다.',502)

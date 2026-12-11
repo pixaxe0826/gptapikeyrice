@@ -84,32 +84,23 @@ class HarnessToolsTests(unittest.TestCase):
         self.assertEqual(public['plan'], steps)
         self.assertEqual([r['path'] for r in public['repository_rules']], ['CLAUDE.md', 'AGENTS.md', 'src/AGENTS.md'])
 
-    def test_small_core_and_stable_persisted_tool_groups(self):
+    def test_tool_definitions_are_selected_once_and_native_deferred(self):
         data = self.root.parents[1]
         router = ToolRouter(SimpleNamespace(store=self.store, server=SimpleNamespace(vault=KnowledgeVault(data))),
                             data, data.parent / 'app')
         self.addCleanup(router.close)
-        run, _ = self.store.create('chat', 'answer', 'request', {'model': 'model'}, [], self.project)
-        core = router.schemas(run)
-        names = [tool['name'] for tool in core]
-        self.assertIn('finish_answer', names)
+        run = {'config':{'model':'gpt-5.2','prompt':'Check Git diff'}, 'project_id':self.project}
+        fallback = router.schemas(run)
+        names = {tool['name'] for tool in fallback}
         self.assertIn('write_file', names)
-        self.assertNotIn('git_status', names)
-        self.assertNotIn('github_read_pr', names)
-        catalog = next(tool for tool in core if tool['name'] == 'load_tools')
-        self.assertNotIn('github', catalog['parameters']['properties']['groups']['items']['enum'])
-        with self.assertRaises(APIError):
-            router.execute('load_tools', {'groups': ['github']}, run, self.cancelled)
-        router.execute('load_tools', {'groups': ['web', 'git']}, run, self.cancelled)
-        with self.assertRaises(APIError):
-            router.execute('git_status', {}, run, self.cancelled)
-        reloaded = self.store.get(run['id'])
-        self.assertEqual(reloaded['config']['tool_groups'], ['git', 'web'])
-        self.assertIn('git_status', [tool['name'] for tool in router.schemas(reloaded)])
-        self.assertEqual(router.schemas(run), router.schemas(reloaded))
-        with patch.object(router.github, 'token', return_value='disposable-fixture'):
-            router.execute('load_tools', {'groups': ['github']}, run, self.cancelled)
-            self.assertIn('github_read_pr', [tool['name'] for tool in router.schemas(run)])
-        self.assertNotIn('github_read_pr', [tool['name'] for tool in router.schemas(run)])
-        with patch.object(router.github, 'token', side_effect=APIError('Credential unavailable')):
-            self.assertNotIn('github_read_pr', [tool['name'] for tool in router.schemas(run)])
+        self.assertIn('git_status', names)
+        self.assertNotIn('fetch_url', names)
+        self.assertNotIn('load_tools', names)
+        run['config']['prompt'] = 'Find sources on the web'
+        self.assertIs(fallback, router.schemas(run))
+        for model in ('gpt-6.2-sol', 'claude-sonnet-4-6'):
+            with self.subTest(model=model), patch.object(router.github, 'token', return_value='disposable-fixture'):
+                native = router.schemas({'config':{'model':model}, 'project_id':self.project})
+                marker = next(i for i, tool in enumerate(native) if tool['type']=='tool_search')
+                self.assertTrue(all(tool['defer_loading'] for tool in native[marker+1:]))
+                self.assertIn('github_read_pr', {tool['name'] for tool in native[marker+1:]})

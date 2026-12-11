@@ -44,7 +44,7 @@ from .mcp import MCP
 from .plugins import Plugins
 from .hooks import Hooks
 from .github import GitHub
-from config import provider_for
+from config import provider_for, supports_tool_search
 
 
 def object_schema(properties):
@@ -163,6 +163,14 @@ OPTIONAL_GROUPS = {
 }
 TOOL_GROUP = {name: group for group, (_, names) in OPTIONAL_GROUPS.items() for name in names}
 
+FALLBACK_GROUP_SIGNALS = {
+    'git': r'\bgit\b|branch|commit|diff|worktree|브랜치|커밋',
+    'github': r'github|pull request|\bpr\b|풀 리퀘스트',
+    'browser': r'browser|preview|screenshot|브라우저|미리보기|스크린샷',
+    'web': r'https?://|research|web|search online|웹|출처|조사',
+    'verification': r'citation|verify|검증|인용',
+}
+
 
 def validate(schema, value, location='arguments'):
     kind=schema.get('type')
@@ -221,27 +229,38 @@ class ToolRouter:
         if project_id and linked and project_id!=linked:raise APIError('대화의 프로젝트가 변경됐습니다. 새로고침 후 다시 보내세요.',409)
         return self.projects.for_chat(project_id,chat_id,title)
 
-    def schemas(self,run):
+    def schemas(self, run):
+        if 'tool_schemas' in run:
+            return run['tool_schemas']
         catalog = self.tool_catalog(run)
-        loaded = set(run['config'].get('tool_groups', ())) & catalog.keys()
-        definitions = [
-            tool for tool in self.definitions
-            if (tool['name'] not in TOOL_GROUP or TOOL_GROUP[tool['name']] in loaded)
-            and (run['config'].get('mode') != 'plan' or self.policy.plan_allows(tool['name']))
-        ]
-        remaining = {name: description for name, description in catalog.items() if name not in loaded}
-        if remaining:
-            definitions.append(function(
-                'load_tools',
-                'Load groups for the following round. ' + '; '.join(
-                    name + ': ' + description for name, description in remaining.items()),
-                {'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(remaining)}}},
-            ))
-        if 'mcp' in loaded:
-            definitions += self.mcp.schemas(run, 128 - len(definitions))
+        config = run['config']
+        native = supports_tool_search(config.get('model'))
+        if native:
+            selected = set(catalog)
         else:
-            run.pop('mcp_tools', None)
-        run['offered_tools'] = {tool['name'] for tool in definitions}
+            prompt = config.get('prompt', '')
+            selected = set(catalog) - FALLBACK_GROUP_SIGNALS.keys()
+            selected.update(name for name, signal in FALLBACK_GROUP_SIGNALS.items()
+                            if name in catalog and re.search(signal, prompt, re.I))
+
+        core, optional = [], []
+        for tool in self.definitions:
+            name = tool['name']
+            if config.get('mode') == 'plan' and not self.policy.plan_allows(name):
+                continue
+            group = TOOL_GROUP.get(name)
+            if group is None:
+                core.append(tool)
+            elif group in selected:
+                optional.append(tool)
+        if 'mcp' in selected:
+            optional.extend(self.mcp.schemas(run, 127 - len(core) - len(optional)))
+        deferral = [{'type':'tool_search', 'execution':'server'}] if native and optional else []
+        if deferral:
+            optional = [dict(tool, defer_loading=True) for tool in optional]
+        definitions = core + deferral + optional
+        run['offered_tools'] = {tool['name'] for tool in core + optional}
+        run['tool_schemas'] = definitions
         return definitions
 
     def tool_catalog(self, run):
@@ -268,22 +287,6 @@ class ToolRouter:
         if not self.plugins.catalog(project['id']):
             unavailable.add('skills')
         return {name: description for name, (description, _) in OPTIONAL_GROUPS.items() if name not in unavailable}
-
-    def load_tools(self, args, run, cancelled):
-        catalog = self.tool_catalog(run)
-        groups = args.get('groups') if isinstance(args, dict) else None
-        if (not isinstance(groups, list) or not groups or len(groups) > len(OPTIONAL_GROUPS)
-                or any(not isinstance(group, str) or group not in catalog for group in groups)):
-            raise APIError('사용할 수 있는 도구 그룹을 선택하세요.')
-        self.authorize('load_tools', args, run, cancelled)
-        loaded = set(run['config'].get('tool_groups', ())) | set(groups)
-        config = dict(run['config'], tool_groups=[name for name in OPTIONAL_GROUPS if name in loaded])
-        self.store.update(run['id'], config=config)
-        run['config'].update(config)
-        result = {'loaded': [name for name in catalog if name in loaded]}
-        if 'skills' in groups:
-            result['skills'] = self.plugins.catalog(run['project_id'])
-        return result
 
     def run_config(self,project_id):
         project=self.projects.get(project_id);settings=project['config']
@@ -406,10 +409,8 @@ class ToolRouter:
     def execute(self,name,args,run,cancelled):
         if run.get('config', {}).get('mode') == 'plan' and not self.policy.plan_allows(name):
             raise PermissionDenied('계획 모드에서는 파일 또는 외부 상태를 변경할 수 없습니다.')
-        if name == 'load_tools':
-            return self.load_tools(args, run, cancelled)
         if 'offered_tools' in run and name not in run['offered_tools']:
-            raise APIError('이 라운드의 도구 목록을 확인하세요. 다른 도구 그룹은 load_tools로 불러오세요.')
+            raise APIError('이 작업에 제공된 도구 목록을 확인하세요.')
         if name.startswith('mcp__'):
             if not isinstance(args,dict) or len(encode(args))>200000:
                 raise APIError('MCP 도구 인자를 확인하세요.')
