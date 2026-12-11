@@ -522,7 +522,8 @@ class Workers:
             status,reason='cancelled','Worker interrupted or cancelled.'
         except (APIError,OSError,ValueError) as exc:
             reason=clean(getattr(exc,'message',str(exc))[:400])
-        except Exception:
+        except Exception as exc:
+            self.store.event(run_id,'run.internal_error',{'exception_class':type(exc).__name__})
             reason='Worker execution failed. Its journal was retained.'
         finally:
             if child['permission_tier']=='write' and status!='completed':

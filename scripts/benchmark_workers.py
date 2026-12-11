@@ -13,7 +13,7 @@ from agent.store import TERMINAL
 from agent.worker_checks import probe
 from agent.workers import PROFILES, resolve
 from app import ChatServer, SecretStore
-from config import Settings
+from config import Settings, validate_effort, validate_model
 
 
 PROMPTS = {
@@ -111,7 +111,11 @@ def score(case, answer, root):
 def counts(manager, state):
     public = manager.store.public(state['id'])
     usage = public['usage']
-    return {'status':state['status'],'rounds':state['step'],
+    with manager.store.connect() as db:
+        row = db.execute("""SELECT payload FROM events WHERE run_id=? AND type='run.internal_error'
+                            ORDER BY seq DESC LIMIT 1""",(state['id'],)).fetchone()
+    return {'status':state['status'],'rounds':state['step'],'note':state['note'],
+            'exception_class':json.loads(row[0])['exception_class'] if row else None,
             'input':usage.get('input_tokens'),'cached':usage.get('cached_input_tokens'),
             'output':usage.get('output_tokens'),'unknown_requests':public['unknown_usage_requests']}
 
@@ -133,12 +137,22 @@ def main():
     parser.add_argument('--modes', nargs='+', choices=('single','orchestrated'), default=['single','orchestrated'])
     parser.add_argument('--repeat', type=int, default=3)
     parser.add_argument('--parallel', type=int, default=3)
+    parser.add_argument('--model', help='Override the chat model used for these trials.')
+    parser.add_argument('--reasoning-effort', help='Override reasoning effort for the trial chat model.')
     parser.add_argument('--timeout', type=int, default=210)
     parser.add_argument('--skip-model-check', action='store_true')
     parser.add_argument('--require-write-workers', action='store_true',
                         help='In the orchestrated write trials, request one write worker per module.')
     args = parser.parse_args()
     production = Settings(args.data).load()
+    try:
+        model = validate_model(args.model) if args.model else production['model']
+        efforts = production['reasoning_by_model']
+        if args.reasoning_effort is not None:
+            efforts = efforts | {model:validate_effort(args.reasoning_effort,model)}
+    except ValueError as exc:
+        parser.error(str(exc))
+    production = production | {'model':model,'reasoning_by_model':efforts}
     with TemporaryDirectory(prefix='gpt-workers-probe-') as temp:
         disposable = ChatServer(0, Path(temp))
         try:
@@ -186,6 +200,7 @@ def main():
                         break
                     if time.monotonic()-start >= args.timeout:
                         manager.cancel(queued['id'])
+                        state = manager.store.get(queued['id'])
                         break
                     time.sleep(.2)
                 children = manager.workers.children(state['id'])
@@ -195,6 +210,7 @@ def main():
                     applied = db.execute('''SELECT COUNT(*) FROM worker_worktrees w JOIN runs r ON r.id=w.run_id
                         WHERE r.parent_run_id=? AND w.state='cleaned' ''',(state['id'],)).fetchone()[0] if has_worktrees else 0
                 return {'case':case,'mode':mode,'repeat':repeat,'model':state['config']['model'],
+                        'reasoning_effort':state['config']['reasoning_effort'],
                         'seconds':round(time.monotonic()-start,2),'score':score(case,answer,root),'applied_worker_branches':applied,
                         'note':state['note'],'answer':answer,'parent':counts(manager,state),
                         'workers':[{'task':child['task_key'],'role':child['contract']['role'],

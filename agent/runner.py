@@ -480,7 +480,8 @@ class RunManager:
         except APIError as exc:
             self.store.transition(run_id,'cancelled' if self.cancelled(run_id) else 'failed',
                                   '작업을 중단했습니다.' if self.cancelled(run_id) else exc.message)
-        except Exception:
+        except Exception as exc:
+            self.store.event(run_id,'run.internal_error',{'exception_class':type(exc).__name__})
             self.store.transition(run_id,'cancelled' if self.cancelled(run_id) else 'failed',
                                   '작업을 중단했습니다.' if self.cancelled(run_id) else '작업 처리 중 오류가 발생했습니다. 실행 기록과 파일은 보존했습니다.')
         finally:
