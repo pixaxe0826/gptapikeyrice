@@ -45,6 +45,7 @@ from .plugins import Plugins
 from .hooks import Hooks
 from .github import GitHub
 from .pull_requests import PullRequests
+from .repo_map import RepoMap
 from config import provider_for, supports_tool_search
 
 
@@ -60,6 +61,8 @@ S={'type':'string'}
 I={'type':'integer'}
 H={'type':['string','null']}
 FILE_TOOLS=[
+    function('repo_map','List ranked repository signatures and paths. Pass relevant paths and symbol names.',
+             {'query':S,'paths':{'type':'array','items':S,'maxItems':64}}),
     function('load_skill','Load the body of an enabled skill using the listed plugin/skill ID.',{'skill':S}),
     function('search_files','Find regex matches in project text files. glob is relative to path, or "**" for all files. Returns bounded excerpts with line numbers.',
         {'path':S,'glob':S,'pattern':S,'context':I,'limit':I}),
@@ -209,6 +212,7 @@ class ToolRouter:
         self.github=GitHub(getattr(manager.server,'github_store',None))
         self.git.github=self.github
         self.pull_requests=PullRequests(self)
+        self.repo_map=RepoMap(self.projects)
         self.policy=self.projects.policy
         self.checks=CompletionCheck(self)
         self.checkpoints=Checkpoints(self)
@@ -248,6 +252,8 @@ class ToolRouter:
         core, optional = [], []
         for tool in self.definitions:
             name = tool['name']
+            if name == 'repo_map' and not self.repo_map.is_repo(Path(self.projects.get(run['project_id'])['root'])):
+                continue
             if not strict and name in ('finish_answer', 'finish_with_decisions'):
                 continue
             if config.get('mode') == 'plan' and not self.policy.plan_allows(name):
@@ -304,6 +310,9 @@ class ToolRouter:
         project=self.projects.get(run['project_id'])
         rules=repository_rules.load(self.files,run['project_id'])
         repository_rules.observe(self.store,run,rules)
+        index = self.repo_map.render(project['id'], run['config'].get('prompt',''),
+                                     cancelled=lambda:self.manager.cancelled(run['id']))
+        repo_context = '\nRepository map (signatures only, verify source before edits):\n' + index['map'] if index['map'] else ''
         decision_policy = '\n' + DECISION_POLICY if self.decisions.clock.project_has_decisions(project['id']) else ''
         repository_context=''.join('\nRepository instructions from '+r['path']+' (root scope):\n'+r['text'] for r in rules)
         return ('Current project: '+project['name']+'\nCurrent chat id: '+run['chat_id']+'\nProject root: '+project['root']+'\nOS: '+sys.platform+'; Python interpreter: '+str(coding_python() or 'not installed; install Python for Python project commands')+
@@ -312,7 +321,7 @@ class ToolRouter:
                 '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+repository_context+
                 '\nUse repository_rules for the target path before editing or running a command in a nested directory. The nearest file of each name takes precedence within its directory.'+
                 '\nWhen asked to remember/update/forget, use memory tools and report success only after saving. Stable user preferences and confirmed decisions may be stored with exact user evidence.'+
-                '\nUse search_chats or read_chat when you need earlier context that is missing. When using a retrieved excerpt, use its evidence ID to link to the exact source conversation/message. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.'+decision_policy+'\n'+self.memory.context(run))
+                '\nUse search_chats or read_chat when you need earlier context that is missing. When using a retrieved excerpt, use its evidence ID to link to the exact source conversation/message. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.'+decision_policy+repo_context+'\n'+self.memory.context(run))
 
     def recall_decision(self, run):
         config = run['config']
@@ -492,6 +501,7 @@ class ToolRouter:
             if blocked:return blocked
         if name.startswith('github_'):return self.github.execute(name,args)
         if name=='load_skill':return self.plugins.skill(project_id,args['skill'])
+        if name=='repo_map':return self.repo_map.render(project_id, args['query'], args['paths'], cancelled=cancelled)
         if name=='glob_files':return search.glob_files(self.files,project_id,cancelled=cancelled,**args)
         if name=='search_files':return search.search_files(self.files,project_id,cancelled=cancelled,**args)
         if name=='repository_rules':

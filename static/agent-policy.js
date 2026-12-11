@@ -56,6 +56,7 @@
           <section class="setting-card">
             <h4>실행 한도</h4>
             <label class="setting-field"><span>컨테이너 이미지</span><input id="policy-image" placeholder="python:3.12-bookworm"></label>
+            <label class="setting-field"><span>저장소 지도 토큰</span><input id="policy-map-tokens" type="number" min="128" max="4096" required><small class="setting-help">작업 시작 시 전송하는 코드 정의의 예상 토큰 한도입니다.</small></label>
             <div class="settings-grid">
               <label class="setting-field"><span>작업 점검 간격</span><input id="policy-steps" type="number" min="1" max="100" required></label>
               <label class="setting-field"><span>전체 라운드 한도</span><input id="policy-total" type="number" min="1" max="1000" required></label>
@@ -135,6 +136,7 @@
         $("policy-hook-rows").replaceChildren();
         for (const [phase,hooks] of Object.entries(execution.hooks || {})) for (const hook of hooks) addHook(phase,hook);
         $("policy-image").value = execution.container_image || "";
+        $("policy-map-tokens").value = execution.repo_map_tokens ?? 1024;
         $("policy-steps").value = execution.max_steps ?? "";
         $("policy-total").value = execution.max_total_steps ?? "";
         $("policy-json-toggle").checked = false;
@@ -170,7 +172,7 @@
         const check = $("policy-check-executable").value;
         return {rules, execution:{
           hooks, check_command:check ? [check, ...lines($("policy-check-args").value)] : [],
-          container_image:$("policy-image").value, max_steps:Number($("policy-steps").value), max_total_steps:Number($("policy-total").value),
+          repo_map_tokens:Number($("policy-map-tokens").value), container_image:$("policy-image").value, max_steps:Number($("policy-steps").value), max_total_steps:Number($("policy-total").value),
         }};
       }
       const values = () => $("policy-json-toggle").checked ? JSON.parse($("policy-json").value) : structured();

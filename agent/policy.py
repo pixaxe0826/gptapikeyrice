@@ -17,7 +17,7 @@ class PermissionDenied(APIError):
 
 PLAN_TOOLS = frozenset({
     'list_files', 'read_file', 'read_document', 'glob_files', 'search_files',
-    'repository_rules', 'update_plan', 'list_evidence', 'get_evidence', 'finish_answer',
+    'repository_rules', 'repo_map', 'update_plan', 'list_evidence', 'get_evidence', 'finish_answer',
     'finish_with_decisions', 'verify_local_citations', 'fetch_url', 'web_search',
     'memory_search', 'read_chat', 'search_chats', 'load_skill',
     'github_list_repos', 'github_search_repos', 'github_read_file', 'github_read_tree',
