@@ -130,3 +130,40 @@ class WriteWorkerTests(TestCase):
         self.assertEqual(self.manager.store.get(identifier)['status'],'cancelled')
         self.assertFalse(private.exists())
         self.assertNotEqual(self.git('show-ref','--verify','--quiet','refs/heads/'+branch,check=False).returncode,0)
+
+    def test_parent_applies_branch_then_passes_completion_check(self):
+        import sys
+
+        self.setUpGit()
+        self.router.projects.configure(self.project, {'check_command':[
+            sys.executable,'-c',"from pathlib import Path; assert Path('shipping.txt').read_text() == 'updated\\n'"]})
+        task = write_contract('shipping','shipping.txt')
+        def generate(history,config,tools,*unused,purpose):
+            names = [item['name'] for item in history if item.get('type')=='function_call']
+            model = config['model']
+            if purpose=='subagent':
+                if 'apply_patch' not in names:
+                    return fixtures.response(model,'apply_patch',{'path':'shipping.txt',
+                      'expected_hash':digest(b'old\n'),'edits':[{'old_text':'old','new_text':'updated'}]})
+                if 'git_commit' not in names:
+                    return fixtures.response(model,'git_commit',{'paths':['shipping.txt'],'message':'Update shipping'})
+                return fixtures.response(model,'report_result',fixtures.report() | {'files_changed':['shipping.txt']})
+            if 'spawn_tasks' not in names:
+                return fixtures.response(model,'spawn_tasks',{'tasks':[task]})
+            if 'apply_worker_branch' not in names:
+                self.assertTrue(self.batches(history))
+                self.assertEqual((self.root/'shipping.txt').read_text(),'old\n')
+                return fixtures.response(model,'apply_worker_branch',{'task_key':'shipping'})
+            if 'run_project_check' not in names and 'Run run_project_check successfully' in str(history):
+                return fixtures.response(model,'run_project_check',{})
+            return fixtures.response(model,text='Complete.')
+
+        self.manager.transport.generate=generate
+        identifier=self.manager.create_headless({'project':self.project,'prompt':'Update shipping',
+                                                  'worker_options':{'enabled':True}})['id']
+        parent=self.finish(identifier)
+        self.assertEqual(parent['status'],'completed',parent['note'])
+        self.assertEqual((self.root/'shipping.txt').read_text(),'updated\n')
+        self.assertIsNone(self.router.checks.blocked(parent))
+        tools=[e['data']['name'] for e in self.manager.store.events(identifier) if e['type']=='tool.result']
+        self.assertEqual(tools,['spawn_tasks','apply_worker_branch','run_project_check'])

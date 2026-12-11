@@ -135,6 +135,8 @@ def main():
     parser.add_argument('--parallel', type=int, default=3)
     parser.add_argument('--timeout', type=int, default=210)
     parser.add_argument('--skip-model-check', action='store_true')
+    parser.add_argument('--require-write-workers', action='store_true',
+                        help='In the orchestrated write trials, request one write worker per module.')
     args = parser.parse_args()
     production = Settings(args.data).load()
     with TemporaryDirectory(prefix='gpt-workers-probe-') as temp:
@@ -171,7 +173,12 @@ def main():
                     execution['workers']={'write_enabled':delegated}
                 manager.router.projects.configure(project['id'],execution)
                 start = time.monotonic()
-                queued = manager.create_headless({'project':project['id'],'prompt':PROMPTS[case],
+                prompt = PROMPTS[case]
+                if case == 'write' and delegated and args.require_write_workers:
+                    prompt += (' Exercise delegated writes: assign two write-tier workers in one batch, '
+                               'one with shipping.py and one with discount.py as its write scope. '
+                               'Apply each committed worker branch with apply_worker_branch before the project check.')
+                queued = manager.create_headless({'project':project['id'],'prompt':prompt,
                                                   'worker_options':{'enabled':delegated}})
                 while True:
                     state = manager.store.get(queued['id'])
@@ -183,8 +190,12 @@ def main():
                     time.sleep(.2)
                 children = manager.workers.children(state['id'])
                 answer = state['content']
+                with manager.store.connect() as db:
+                    has_worktrees = db.execute("SELECT 1 FROM sqlite_master WHERE name='worker_worktrees'").fetchone()
+                    applied = db.execute('''SELECT COUNT(*) FROM worker_worktrees w JOIN runs r ON r.id=w.run_id
+                        WHERE r.parent_run_id=? AND w.state='cleaned' ''',(state['id'],)).fetchone()[0] if has_worktrees else 0
                 return {'case':case,'mode':mode,'repeat':repeat,'model':state['config']['model'],
-                        'seconds':round(time.monotonic()-start,2),'score':score(case,answer,root),
+                        'seconds':round(time.monotonic()-start,2),'score':score(case,answer,root),'applied_worker_branches':applied,
                         'note':state['note'],'answer':answer,'parent':counts(manager,state),
                         'workers':[{'task':child['task_key'],'role':child['contract']['role'],
                                     'paths':child['contract']['read_paths'],'model':child['config']['model'],
