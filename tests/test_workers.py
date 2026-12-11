@@ -236,3 +236,62 @@ class WorkersTests(TestCase):
         self.assertIn(artifact,str(observed[2]))
         self.assertEqual(self.manager.workers.call(parent,'read_task_artifact',
                         {'task_key':child['task_key'],'artifact_id':artifact})['envelope'],report())
+
+    def test_file_discovery_dispatch_for_parent_and_worker(self):
+        glob = {'path':'.','glob':'*.txt','limit':10}
+        find = {**glob,'pattern':'project fact','context':0}
+        for delegated in (False,True):
+            with self.subTest(delegated=delegated):
+                def generate(history, config, tools, *unused, purpose):
+                    if delegated and purpose!='subagent':
+                        if self.batches(history):
+                            return response(config['model'],text='Reviewed the worker result.')
+                        return response(config['model'],'spawn_tasks',{'tasks':[contract()]})
+                    calls = {item['name'] for item in history if item.get('type')=='function_call'}
+                    if 'glob_files' not in calls:
+                        return response(config['model'],'glob_files',glob)
+                    if 'search_files' not in calls:
+                        return response(config['model'],'search_files',find)
+                    outputs = [json.loads(item['output']) for item in history if item.get('type')=='function_call_output']
+                    self.assertEqual(outputs[0]['paths'],['notes.txt'])
+                    self.assertEqual(outputs[1]['matches'][0]['lines'],['A project fact.'])
+                    if delegated:
+                        return response(config['model'],'report_result',report())
+                    return response(config['model'],text='Found the project fact.')
+
+                self.manager.transport.generate=generate
+                parent=self.finish(self.start(enabled=delegated))
+                self.assertEqual(parent['status'],'completed',parent['note'])
+                if delegated:
+                    child,=self.manager.workers.children(parent['id'])
+                    self.assertEqual(child['envelope'],report(),child['note'])
+
+    def test_unexpected_failures_journal_only_the_exception_class(self):
+        from scripts.benchmark_workers import counts
+
+        marker='synthetic exception text to keep private'
+        for delegated in (False,True):
+            with self.subTest(delegated=delegated):
+                def generate(history, config, tools, *unused, purpose):
+                    if purpose=='subagent' or not delegated:
+                        raise RuntimeError(marker)
+                    if self.batches(history):
+                        return response(config['model'],text='Received the failure.')
+                    return response(config['model'],'spawn_tasks',{'tasks':[contract()]})
+
+                self.manager.transport.generate=generate
+                parent=self.finish(self.start(enabled=delegated))
+                if delegated:
+                    self.assertEqual(parent['status'],'completed',parent['note'])
+                    failed,=self.manager.workers.children(parent['id'])
+                else:
+                    failed=parent
+                self.assertEqual(failed['status'],'failed')
+                events=self.manager.store.events(failed['id'])
+                self.assertEqual([event['data'] for event in events if event['type']=='run.internal_error'],
+                                 [{'exception_class':'RuntimeError'}])
+                row=counts(self.manager,failed)
+                self.assertEqual(row['note'],failed['note'])
+                self.assertTrue(row['note'])
+                self.assertEqual(row['exception_class'],'RuntimeError')
+                self.assertNotIn(marker,json.dumps([events,failed['note'],row]))

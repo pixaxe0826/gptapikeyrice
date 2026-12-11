@@ -637,8 +637,8 @@ class ToolRouter:
             runtime = self.backends.status(project_id)
             names = ('python', 'python3', 'node', 'npm', 'git', 'powershell', 'bash', 'ssh')
             if runtime['backend'] == 'sandbox':
-                search = runtime.get('sandbox_path')
-                executables = {key: shutil.which(key, path=search) if search else None for key in names}
+                sandbox_path = runtime.get('sandbox_path')
+                executables = {key: shutil.which(key, path=sandbox_path) if sandbox_path else None for key in names}
                 python = executables['python'] or executables['python3']
             else:
                 executables = {key: shutil.which(key) for key in names}

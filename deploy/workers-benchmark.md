@@ -35,9 +35,51 @@ have recorded tokens.
 All three opted-in arithmetic runs completed without workers. The opted-in code-review
 runs found both regressions directly. In repository trial 1 the parent recovered all four
 answers after all four workers failed. The other two delegated trials completed with distinct
-per-package scopes. Two single-agent repository trials failed with a generic runtime error.
+per-package scopes. Two single-agent repository trials displayed a generic runtime error.
 The guidance now tells the parent to reuse available worker evidence and independently recover
 only unresolved findings after a partially failed batch.
+
+## Repository benchmark follow-up
+
+The follow-up reproduced `UnboundLocalError` in `ToolRouter.dispatch` on `cd5a02b`.
+The sandbox PATH lookup assigned to a local named `search`, shadowing the imported
+`agent.search` module throughout the function. A call to `glob_files` or `search_files`
+therefore read that local before it had a value. Runs that used file reads directly
+could complete. Both parent runs and workers use this dispatcher.
+
+The instrumented reruns used the same generated repository, `gpt-6.2-sol` at `xhigh`,
+and three repeats per mode at each parallelism. The failure reproduced with one
+ChatServer trial at a time, as well as with three.
+
+| Parallel trials | Failed parents / trials | Failed workers / spawned |
+| ---: | ---: | ---: |
+| 3 | 0/6 | 11/12 |
+| 1 | 1/6 | 12/12 |
+
+Every failure in these diagnostic reruns ended at `agent/tools.py:571` (`glob_files`)
+or `agent/tools.py:572` (`search_files`). The captured stack for the serial parent
+ran from `agent/runner.py:434 execute` through `ToolRouter.execute → _execute →
+with_hooks → dispatch`. A worker stack started at `agent/workers.py:500 execute`
+and ended in the same dispatcher. Tracebacks were captured only in the disposable
+instances. The production journal now records the exception class for unexpected
+parent and worker errors. Benchmark rows include each run's failure note and
+exception class.
+
+The fix renames the PATH variable to `sandbox_path`. The table below repeats the
+repository case on the corrected code with `--parallel 3 --repeat 3 --model
+gpt-6.2-sol --reasoning-effort xhigh`. Agent columns use the same
+rounds/input/cached/output format as above.
+
+| Mode | Trial | Seconds | Score | Parent | Workers |
+| --- | ---: | ---: | ---: | --- | --- |
+| single | 1 | 11.70 | 4/4 | 3/11330/5359/655 | — |
+| single | 2 | 16.45 | 4/4 | 5/18657/11951/914 | — |
+| single | 3 | 9.82 | 4/4 | 3/11325/5366/491 | — |
+| orchestrated | 1 | 43.70 | 4/4 | 5/32251/22194/2093 | intake 8/16350/11657/308<br>shipping 7/13538/9079/266<br>ledger 10/23432/17994/452<br>members 7/13558/9081/283 |
+| orchestrated | 2 | 39.41 | 4/4 | 3/15029/6842/1754 | intake 9/20422/15457/342<br>shipping 6/13353/7387/217<br>ledger 11/25862/20268/524<br>members 7/13492/8012/254 |
+| orchestrated | 3 | 41.87 | 4/4 | 3/15634/7093/1866 | intake 9/20380/15485/431<br>shipping 8/15580/10847/319<br>ledger 12/33331/26731/572<br>members 7/13646/9143/278 |
+
+All six parents and all twelve workers completed. Every answer included all four facts.
 
 ## Phase 2 write tier
 
