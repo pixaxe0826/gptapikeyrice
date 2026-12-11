@@ -26,7 +26,7 @@ class WorkerUITests(TestCase):
             def generate(history, config, tools, *unused, purpose):
                 if purpose == 'subagent':
                     return response(config['model'], 'report_result', report())
-                if any(str(item.get('content', '')).startswith('[Harness worker batch.]') for item in history):
+                if any(str(item.get('content', '')).startswith('[Harness worker batch.') for item in history):
                     return response(config['model'], text='Integrated.')
                 return response(config['model'], 'spawn_tasks', {'tasks':[contract()]})
 
@@ -54,6 +54,7 @@ class WorkerUITests(TestCase):
                 expect(card).to_contain_text('Reviewer')
                 card.get_by_role('button', name='계약·결과·기록').click()
                 expect(card.locator('.worker-detail')).to_contain_text('Read notes.txt.')
+                expect(card.locator('.worker-detail')).to_contain_text('Reviewed notes.')
                 page.locator('#settings').click()
                 page.locator('[data-settings-page="workers"]').click()
                 concurrency = page.locator('#worker-concurrency')
