@@ -117,6 +117,12 @@
       : "Git 상태를 확인하는 중…";
     $("agent-git-clone-submit").disabled = project?.config.internet === false;
     $("agent-git-clone-submit").title = $("agent-git-clone-submit").disabled ? "프로젝트 인터넷 연결이 꺼져 있습니다." : "";
+    const reason = !workspace.projectId ? "프로젝트를 선택하세요."
+      : !enabled ? "프로젝트에서 명령 실행이 꺼져 있습니다."
+      : !value ? "Git 상태를 확인하는 중입니다." : !repo ? "Git 저장소를 먼저 초기화하거나 복제하세요."
+      : project?.config.internet === false ? "프로젝트 인터넷 연결이 꺼져 있습니다."
+      : !value.remote_names?.includes("origin") ? "GitHub origin을 연결하세요." : "";
+    window.dispatchEvent(new CustomEvent("gpt-workspace-git-state",{detail:{reason}}));
     workspace.guide("git",!repo);
     if (!repo) return;
     const changed = (value.summary || "").split("\n").filter(line => line && !line.startsWith("##"));

@@ -87,9 +87,9 @@
     window.dispatchEvent(new CustomEvent("gpt-verification-source",{detail:{...context,project:data.project}}));
   }
   async function history() {
-    const chat=workspace.chatId;
-    const {jobs}=await agent.api("/api/verification"+(chat?"?chat_id="+encodeURIComponent(chat):""));
-    if(chat!==workspace.chatId)return;
+    const version=generation;
+    const {jobs}=await agent.api("/api/verification");
+    if(version!==generation)return;
     const selected=current?.id||"";const menu=$("verification-history");
     menu.replaceChildren(new Option("기록 선택",""),...jobs.map(job=>new Option(
       new Date(job.created_at).toLocaleString("ko-KR")+" · "+modes[job.mode]+" · "+states[job.status],job.id)));
