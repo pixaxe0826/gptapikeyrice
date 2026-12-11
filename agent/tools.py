@@ -874,7 +874,11 @@ class ToolRouter:
             with self.store.connect() as db:
                 row=db.execute('SELECT * FROM approvals WHERE id=?',(approval_id,)).fetchone()
                 if not row:raise APIError('승인 요청이 없습니다.',404)
-                db.execute("UPDATE approvals SET status=? WHERE id=? AND status='pending'",('approved' if body['allow'] else 'denied',approval_id))
+                decision = 'approved' if body['allow'] else 'denied'
+                changed = db.execute("UPDATE approvals SET status=? WHERE id=? AND status='pending'",(decision,approval_id)).rowcount
+            if not changed:
+                raise APIError('이미 처리된 승인 요청입니다.',409)
+            self.store.event(row['run_id'],'approval.resolved',{'id':approval_id,'status':decision})
             if body['allow'] and body.get('remember') and row['tool']=='git_push':
                 run=self.store.get(row['run_id']);self.git.allow_push(run['project_id'],run['id'],json.loads(row['args']),remember=True)
             handler.json({'ok':True});return True

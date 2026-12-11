@@ -13,10 +13,16 @@
   function remember(run) {
     let state=runs.get(run.id);
     if(!state) {
-      state={run:{...run},entries:new Map(),revision:0,drawn:-1};
+      state={run:{...run},entries:new Map(),approvals:new Map(),resolved:new Set(),revision:0,drawn:-1};
       runs.set(run.id,state);
     } else if(Date.parse(run.updated_at)>=Date.parse(state.run.updated_at))Object.assign(state.run,run);
     for(const entry of run.progress||[])add(state,entry);
+    for(const approval of run.approvals||[]) {
+      if(state.resolved.has(approval.id)||state.approvals.has(approval.id))continue;
+      let args={};
+      try{args=JSON.parse(approval.args);}catch{}
+      state.approvals.set(approval.id,{...approval,arguments:args});
+    }
     const previous=runs.get(latest.get(run.chat_id));
     if(!previous||Date.parse(run.created_at)>=Date.parse(previous.run.created_at))latest.set(run.chat_id,run.id);
     return state;
@@ -30,6 +36,54 @@
   function duration(seconds) {
     seconds=Math.max(0,Math.floor(seconds));
     return seconds<60?seconds+"초":Math.floor(seconds/60)+"분"+(seconds%60?" "+seconds%60+"초":"");
+  }
+  function approvalCard(state, value, full = false) {
+    const card=document.createElement("section");
+    card.className="agent-approval settings-surface";card.dataset.approval=value.id;
+    const title=document.createElement("strong");
+    title.textContent="승인 요청 · "+value.tool;card.append(title);
+    const args=value.arguments||{};
+    const summary=args.argv?.join(" ")||args.script||[args.remote,args.branch,args.repo,args.path].filter(Boolean).join(" · ");
+    if(summary) {
+      const text=document.createElement("p");
+      text.textContent=summary.length>180?summary.slice(0,177)+"…":summary;card.append(text);
+    }
+    if(full) {
+      const detail=document.createElement("pre");detail.textContent=JSON.stringify(args,null,2);card.append(detail);
+    }
+    const actions=document.createElement("div");actions.className="setting-actions";
+    const status=document.createElement("p");status.className="setting-status";status.role="status";
+    const ui=window.GPTSettings, workspace=window.GPTWorkspace;
+    async function decide(allow, remember) {
+      if(value.saving)return;
+      value.saving=true;for(const button of actions.children)button.disabled=true;
+      try {
+        await window.GPTAgent.api("/api/approvals/"+encodeURIComponent(value.id),{allow,remember});
+        resolve(state,value.id);
+      } catch(error) {
+        status.textContent=error.message;status.dataset.error="true";
+        for(const button of actions.children)button.disabled=false;
+      } finally { value.saving=false; }
+    }
+    actions.append(ui.button("이번만 허용",()=>decide(true,false),"primary"),ui.button("거절",()=>decide(false,false),"danger"));
+    if(full&&value.tool==="git_push")actions.append(ui.button("프로젝트에서 허용",()=>decide(true,true)));
+    if(!full)actions.append(ui.button("자세히",()=>{
+      workspace.open(true,false);workspace.selectTab("commands");
+      document.querySelector(`#agent-approvals [data-approval="${CSS.escape(value.id)}"] button`)?.focus();
+    }));
+    card.append(actions,status);return card;
+  }
+  function resolve(state,id) {
+    state.resolved.add(id);state.approvals.delete(id);draw();
+  }
+  function drawApprovals(state, done) {
+    const pending=done?[]:[...state.approvals.values()];
+    const signature=pending.map(value=>value.id).join(",");
+    if(state.approvalSignature!==signature) {
+      state.approvalSignature=signature;
+      state.approvalCards.replaceChildren(...pending.map(value=>approvalCard(state,value)));
+    }
+    return pending;
   }
   function view(state) {
     if(state.card)return;
@@ -48,21 +102,26 @@
     plan.setAttribute("aria-label","작업 계획");
     const rules=state.rules=document.createElement("p");rules.className="agent-progress-message";
     const decisions=state.decisions=document.createElement("ul");decisions.className="agent-progress-decisions";
-    details.append(summary,records);card.append(row,message,plan,rules,decisions,details);
+    const approvals=state.approvalCards=document.createElement("div");
+    details.append(summary,records);card.append(row,message,plan,rules,decisions,approvals,details);
   }
   function draw() {
     const current=runs.get(latest.get(chat));
     status.textContent=current&&!terminal.has(current.run.status)?current.lastLabel||"작업 준비 중":"";
     status.hidden=!status.textContent;
     resume.hidden=!current||!terminal.has(current.run.status)||current.run.status==="completed";
+    const detailCards=document.getElementById("agent-approvals");
+    const pendingDetails=[];
     for(const state of runs.values()) {
       if(state.run.chat_id!==chat)continue;
+      if(!terminal.has(state.run.status))pendingDetails.push(...[...state.approvals.values()].map(value=>[state,value]));
       const article=[...document.querySelectorAll(".message.assistant")].find(node=>node.dataset.messageId===state.run.answer_id);
       if(!article)continue;
       view(state);
       if(state.card.parentElement!==article)article.querySelector(".message-content").before(state.card);
       const entries=[...state.entries.values()].sort((a,b)=>a.seq-b.seq),last=entries.at(-1);
       const done=terminal.has(state.run.status);
+      drawApprovals(state,done);
       state.card.classList.toggle("is-finished",done);
       const label=state.connectionLost?"진행 상황 연결 확인 필요":done?ended[state.run.status]:last?.kind==="message"?"작업 중":last?.text||"작업 준비 중";
       state.label.textContent=label;state.lastLabel=label;
@@ -107,6 +166,13 @@
         state.drawn=state.revision;
       }
     }
+    if(detailCards) {
+      const ids=pendingDetails.map(([,value])=>value.id).join(",");
+      if(detailCards.dataset.ids!==ids) {
+        detailCards.dataset.ids=ids;
+        detailCards.replaceChildren(...pendingDetails.map(([state,value])=>approvalCard(state,value,true)));
+      }
+    }
     if(current&&!terminal.has(current.run.status)) {
       status.textContent=current.lastLabel||"작업 준비 중";status.hidden=false;
     }
@@ -130,6 +196,9 @@
     else if(item.type.startsWith("run.")&&item.data.status) {
       state.run.status=item.data.status;state.run.updated_at=item.created_at||state.run.updated_at;
     }
+    if(item.type==="approval.requested"&&!state.resolved.has(item.data.id)&&!state.approvals.has(item.data.id))
+      state.approvals.set(item.data.id,item.data);
+    if(item.type==="approval.resolved")resolve(state,item.data.id);
     if(item.type==="plan.updated")state.run.plan=item.data.steps;
     if(item.type==="run.decisions")state.run.decisions=item.data;
     if(item.type==="repository_rules.loaded") {

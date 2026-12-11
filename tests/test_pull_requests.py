@@ -20,7 +20,7 @@ class PullRequestTests(unittest.TestCase):
         self.router.projects.get.return_value = {'config':{'internet':True}}
         self.flow = PullRequests(self.router)
 
-    def git(self, project, run, argv):
+    def git(self, project, run, argv, *, internal=False):
         value = 'git@github.com:owner/repo.git' if argv[0]=='remote' else 'topic'
         return {'stdout':value, 'exit_code':0}
 

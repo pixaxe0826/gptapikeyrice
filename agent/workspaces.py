@@ -17,6 +17,11 @@ EXECUTION_DEFAULTS = {
 }
 
 
+def automatic_name(title):
+    title = ' '.join(title.split()) or '새 프로젝트'
+    return title[:35].rstrip() + '…' if len(title) > 36 else title
+
+
 def execution_changes(body):
     if not isinstance(body, dict):
         raise APIError('실행 설정을 확인하세요.')
@@ -127,7 +132,7 @@ class Workspaces:
         try:self.get(project_id)
         except APIError as exc:
             if exc.status!=404: raise
-            self.create(title[:120],project_id=project_id,listed=False)
+            self.create(automatic_name(title),project_id=project_id,listed=False)
         with self.store.connect() as db:db.execute('INSERT OR REPLACE INTO chat_projects VALUES(?,?)',(chat_id,project_id))
         return project_id
 
@@ -167,7 +172,7 @@ class Workspaces:
             with self.store.connect() as db:
                 others=db.execute('SELECT 1 FROM chat_projects WHERE project_id=? AND chat_id!=?',(project_id,chat_id)).fetchone()
             if home and (home['listed'] or others):project_id=str(uuid4());home=None
-            if not home:self.create(title[:120],project_id=project_id,listed=False)
+            if not home:self.create(automatic_name(title),project_id=project_id,listed=False)
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             row=db.execute('SELECT project_id FROM chat_projects WHERE chat_id=?',(chat_id,)).fetchone()
