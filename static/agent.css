@@ -291,3 +291,11 @@
   #agent-files:has(#agent-editor-wrap:not([hidden])) .agent-file-tree { max-height: 86px; }
   .agent-editor-heading { flex-wrap: wrap; }
 }
+
+.worker-chat-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: var(--font-sm); color: var(--muted); }
+.worker-chat-toggle input { accent-color: var(--accent); }
+.worker-tree { margin-top: 12px; }
+.worker-tree h4 { margin-bottom: 8px; }
+.worker-entry { padding: 9px; margin-block: 6px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.worker-entry .setting-help { margin: 3px 0; }
+.worker-detail pre { white-space: pre-wrap; max-height: 300px; overflow: auto; }

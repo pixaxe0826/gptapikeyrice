@@ -15,6 +15,7 @@ from .transport import Cancelled, ProviderTransport, ResponsesTransport, close_u
 from .progress import Progress, activity
 from .run_queues import RunQueues
 from .workers import Workers, PARENT_GUIDANCE, resolve as resolve_workers
+from .worker_checks import WorkerChecks
 from .replay import model_result
 from .policy import PermissionDenied
 from .evidence import clean, evidence_level
@@ -76,6 +77,7 @@ class RunManager:
         self.stopping=threading.Event()
         self.progress=Progress(self.store)
         self.workers=Workers(self)
+        self.worker_checks=WorkerChecks(self)
         self.worker_ready=False
         self.worker_wake=threading.Event()
         ready=self.workers.recover()
@@ -177,6 +179,8 @@ class RunManager:
             if hasattr(self.router,'run_config'):
                 config.update(self.router.run_config(project_id))
             options=body.get('worker_options',{})
+            if type(chat.get('subagents')) is bool and isinstance(options,dict) and 'enabled' not in options:
+                options=options|{'enabled':chat['subagents']}
             if hasattr(self.router,'projects'):
                 project=self.router.projects.get(project_id)['config']
                 config['workers']=resolve_workers(config,project,options)

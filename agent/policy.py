@@ -74,6 +74,8 @@ class Policy:
         changes = execution_changes(value['execution']) if 'execution' in value else {}
         with self.lock:
             previous = self.execution() if changes else None
+            if 'workers' in changes:
+                changes['workers']=previous.get('workers',{}) | changes['workers']
             if changes:
                 private_write(self.execution_path, encode(previous | changes).encode())
             try:

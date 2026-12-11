@@ -587,7 +587,9 @@
     $("agent-usage-summary").textContent = `기록 ${usage.receipts.length}건 · 사용량 미확인 ${usage.unknown_requests}건 · 최근 기록`;
     $("agent-usage-list").replaceChildren(...usage.receipts.slice(0, 60).map(row => {
       const item = document.createElement("li");
-      item.textContent = `${row.purpose} · ${row.model} · ${row.usage.total_tokens ?? "미확인"} 토큰`;
+      const measured=row.usage.input_tokens_details?.cached_tokens ?? row.usage.cached_input_tokens;
+      const cache=Number.isInteger(measured)&&row.usage.input_tokens ? " · 캐시 "+Math.round(100*measured/row.usage.input_tokens)+"%" : "";
+      item.textContent = `${row.worker ? "하위 에이전트 · "+row.worker : row.purpose} · ${row.model} · ${row.usage.total_tokens ?? "미확인"} 토큰${cache}`;
       return item;
     }));
   }
@@ -891,7 +893,7 @@
     $("char-count").textContent = input.value.length > 1000 ? input.value.length.toLocaleString() + "자" : "";
     updateControls();
   }
-  let draftRunMode = "act";
+  let draftRunMode = "act", draftSubagents = null, defaultSubagents = false;
   function updateControls() {
     const busy = isBusy();
     const archived=!!current()?.archived;
@@ -902,6 +904,8 @@
     $("stop").disabled = !runs.has(activeId) && !(window.GPTAgent?.enabled && remoteActive.has(activeId));
     $("run-mode").value = current()?.run_mode || draftRunMode;
     $("run-mode").disabled = busy || archived;
+    $("use-subagents").disabled = busy || archived;
+    $("use-subagents").checked = (current() ? current().subagents : draftSubagents) ?? defaultSubagents;
     $("new-chat").disabled = false;
     $("settings").disabled = busy;
     $("open-model-settings").disabled = busy;
@@ -922,6 +926,8 @@
     let chat = current();
     if (!chat) {
       chat = { id: crypto.randomUUID(), title: question.replace(/\s+/g, " ").slice(0, 38), messages: [], revision:0, shared:true, concepts:[], model:defaultModel, reasoning_effort:reasoningByModel[defaultModel] || "default", run_mode:draftRunMode };
+      if (draftSubagents !== null) chat.subagents = draftSubagents;
+      draftSubagents = null;
       window.GPTProjects?.adoptChat(chat.id);
       chats.unshift(chat); activeId = chat.id; drafts.delete("new");
     }
@@ -1288,6 +1294,29 @@
     }
     if (run.chat_id === activeId && ["text.delta","round.start","settled"].includes(item.type)) renderConversation();
   });
+  let subagentDefaultRequest=0;
+  async function updateWorkerDefault() {
+    const request=++subagentDefaultRequest;
+    const id=window.GPTProjects?.projectForChat(activeId);
+    try{
+      const value=await window.GPTAgent.api("/api/workers/settings"+(id?"?project_id="+encodeURIComponent(id):""));
+      if(request===subagentDefaultRequest){defaultSubagents=value.effective.enabled;updateControls();}
+    }catch{}
+  }
+  window.addEventListener("gpt-agent-chat",updateWorkerDefault);
+  window.addEventListener("gpt-projects-changed",updateWorkerDefault);
+  window.addEventListener("gpt-worker-settings-saved",updateWorkerDefault);
+  $("use-subagents").onchange = async event => {
+    const value=event.target.checked, chat=current();
+    if(!chat){draftSubagents=value;return;}
+    preparations.add(chat.id);updateControls();
+    try{
+      await syncChat(chat);
+      const saved=await saveChat({...chat,subagents:value});
+      Object.assign(chat,saved||{}, {subagents:value});
+    }catch(error){chatError(chat,error.message);}
+    finally{preparations.delete(chat.id);updateControls();}
+  };
   $("run-mode").onchange = async event => {
     const mode = event.target.value, chat = current();
     if (!chat) { draftRunMode = mode; return; }

@@ -44,7 +44,7 @@ from .mcp import MCP
 from .plugins import Plugins
 from .hooks import Hooks
 from .github import GitHub
-from .workers import PARENT_TOOLS, PARENT_NAMES, REPORT_TOOL
+from .workers import PARENT_TOOLS, PARENT_NAMES, REPORT_TOOL, PROFILES, checked_settings, resolve as resolve_workers
 from .pull_requests import PullRequests
 from .repo_map import RepoMap
 from config import provider_for, supports_tool_search
@@ -818,9 +818,13 @@ class ToolRouter:
             project=query.get('project_id',[None])[0]
             handler.json({'groups':self.memory.organized(project),'organization':self.organizer.status(),'memory_version':self.memory.revision()});return True
         if path=='/api/memories':handler.json({'memories':self.memory.all(query.get('project_id',[None])[0],True),'memory_version':self.memory.revision()});return True
+        if path=='/api/workers/settings':
+            handler.json(self.worker_settings(query.get('project_id',[None])[0]))
+            return True
         if path=='/api/agent/usage':
             with self.store.connect() as db:
-                rows=[dict(r,provider=provider_for(r['model']),usage=json.loads(r['usage'])) for r in db.execute('SELECT * FROM receipts ORDER BY created_at DESC LIMIT 500')]
+                rows=[dict(r,provider=provider_for(r['model']),usage=json.loads(r['usage'])) for r in db.execute(
+                    'SELECT receipts.*,runs.task_key AS worker,runs.parent_run_id FROM receipts JOIN runs ON runs.id=receipts.run_id ORDER BY receipts.created_at DESC LIMIT 500')]
                 unknown=db.execute("SELECT COUNT(*) FROM events WHERE type='usage.unknown'").fetchone()[0]
             unknown+=self.organizer.status()['unknown_requests']
             handler.json({'receipts':rows,'unknown_requests':unknown});return True
@@ -890,7 +894,29 @@ class ToolRouter:
         handler.send_header('Content-Length',str(len(data)))
         handler.end_headers();handler.wfile.write(data)
 
+    def worker_settings(self, project_id=None):
+        source = self.projects.get(project_id)['config'] if project_id else self.policy.execution()
+        saved = source.get('workers',{})
+        defaults = self.manager.server.settings.load()
+        effective = resolve_workers(defaults, source, {})
+        return {'settings':saved,'effective':effective,
+                'checks':self.manager.worker_checks.results({key:effective[key] for key in PROFILES})}
+
     def http_post(self,handler,path,body):
+        if path=='/api/workers/settings':
+            project_id=body.get('project_id')
+            values=checked_settings(body.get('settings'))
+            previous=self.worker_settings(project_id)
+            if project_id:
+                self.projects.configure(project_id,{'workers':values})
+            else:
+                self.policy.configure({'execution':{'workers':values}})
+            result=self.worker_settings(project_id)
+            for name in PROFILES:
+                if name in values and (result['effective'][name]!=previous['effective'][name] or result['checks'][name]['status']=='unchecked'):
+                    self.manager.worker_checks.schedule(result['effective'][name])
+            handler.json(self.worker_settings(project_id))
+            return True
         if path=='/api/github/pr':
             handler.json(self.pull_requests.post(body));return True
         if path=='/api/github':

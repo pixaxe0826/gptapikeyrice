@@ -105,6 +105,10 @@ def checked_chat(value, *, incoming=False):
     if mode not in ('plan', 'act'):
         raise VaultError('대화의 작업 모드를 확인하세요.')
     chat['run_mode'] = mode
+    if 'subagents' in value:
+        if type(value['subagents']) is not bool:
+            raise VaultError('하위 에이전트 사용 설정을 확인하세요.')
+        chat['subagents'] = value['subagents']
     messages = value.get("messages")
     if not isinstance(messages, list) or len(messages) > (10000 if incoming else 4000):
         raise VaultError("저장할 메시지 목록을 확인하세요.")
