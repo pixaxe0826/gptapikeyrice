@@ -202,6 +202,8 @@ class Workspaces:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT config FROM projects WHERE id=?', (project_id,)).fetchone()
             stored = json.loads(row['config'])
+            if 'workers' in changes:
+                changes['workers']=stored.get('workers',{}) | changes['workers']
             stored.update(changes)
             db.execute('UPDATE projects SET config=? WHERE id=?', (encode(stored), project_id))
         return self.get(project_id)

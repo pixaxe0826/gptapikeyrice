@@ -43,6 +43,16 @@ def get(handler, path, query):
         if len(parts)==5 and parts[4]=='tasks' and not run['parent_run_id']:
             handler.json({'tasks':[manager.workers.public(child) for child in manager.workers.children(run_id)]})
             return True
+        if len(parts)==6 and parts[4]=='tasks' and not run['parent_run_id']:
+            child=next((item for item in manager.workers.children(run_id) if item['id']==parts[5]),None)
+            if child is None:
+                raise APIError('이 작업의 하위 에이전트를 찾을 수 없습니다.',404)
+            visible={'assistant.commentary','tool.start','tool.result','approval.denied'}
+            transcript=[event for event in manager.store.events(child['id'],limit=1000) if event['type'] in visible][-80:]
+            from .evidence import clean
+            handler.json({'task':manager.workers.public(child),'contract':child['contract'],
+                          'transcript':clean(transcript),'evidence':manager.router.evidence.listing(child,limit=40)})
+            return True
         if run['parent_run_id'] and len(parts)==5 and parts[4] in ('result','checkpoint'):
             raise APIError('하위 작업 결과는 상위 작업에 연결됩니다.',403)
         if len(parts) == 5 and parts[4] == 'checkpoint':

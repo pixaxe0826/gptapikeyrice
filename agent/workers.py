@@ -98,7 +98,9 @@ def resolve(config, project, overrides):
     for name in PROFILES:
         selected = options.get(name)
         model = selected['model'] if selected and selected['model'] else config['model']
-        effort = selected['reasoning_effort'] if selected else config['reasoning_effort']
+        effort = config['reasoning_effort']
+        if selected and (selected['model'] or selected['reasoning_effort'] != 'default'):
+            effort = selected['reasoning_effort']
         try:
             validate_effort(effort,model)
         except ValueError as exc:
@@ -407,6 +409,7 @@ class Workers:
             if self.manager.cancelled(run_id):
                 raise Cancelled()
             self.store.transition(run_id,'running')
+            self.store.event(child['parent_run_id'],'task.updated',{'id':run_id,'task_key':child['task_key'],'status':'running'})
             if not history:
                 history.append({'role':'user','content':encode({'task_contract':child['contract']})})
                 from .context import with_run_context

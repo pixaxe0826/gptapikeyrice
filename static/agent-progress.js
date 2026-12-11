@@ -41,7 +41,7 @@
     const card=document.createElement("section");
     card.className="agent-approval settings-surface";card.dataset.approval=value.id;
     const title=document.createElement("strong");
-    title.textContent="승인 요청 · "+value.tool;card.append(title);
+    title.textContent="승인 요청 · "+(value.worker?"하위 에이전트 "+value.worker+" · ":"")+value.tool;card.append(title);
     const args=value.arguments||{};
     const summary=args.argv?.join(" ")||args.script||[args.remote,args.branch,args.repo,args.path].filter(Boolean).join(" · ");
     if(summary) {
@@ -138,6 +138,7 @@
     const approvals=state.approvalCards=document.createElement("div");
     const links=state.resourceLinks=document.createElement("div");links.className="setting-actions settings-surface agent-progress-links";
     card.append(row,message,plan,rules,decisions,approvals,links,details);
+    if(state.run.workers_enabled)window.GPTWorkerUI.mount(card,state.run);
   }
   function draw() {
     const current=runs.get(latest.get(chat));
@@ -153,6 +154,7 @@
       if(!article)continue;
       view(state);
       if(state.card.parentElement!==article)article.querySelector(".message-content").before(state.card);
+      if(state.run.workers_enabled)window.GPTWorkerUI.mount(state.card,state.run);
       const entries=[...state.entries.values()].sort((a,b)=>a.seq-b.seq),last=entries.at(-1);
       const done=terminal.has(state.run.status);
       drawApprovals(state,done);showResources(state);

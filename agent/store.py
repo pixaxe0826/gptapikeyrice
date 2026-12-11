@@ -241,6 +241,9 @@ class RunStore:
         result = {k:value[k] for k in ('id','chat_id','answer_id','project_id','status','content','note','step','created_at','updated_at','cancel_requested')}
         result['mode'] = value['config'].get('mode', 'act')
         if value['config'].get('worktree'):result['worktree']=value['config']['worktree']
+        result['workers_enabled']=bool(value['config'].get('workers',{}).get('enabled'))
+        if value['parent_run_id']:
+            result['parent_run_id']=value['parent_run_id']
         from config import provider_for
         result.update(model=value['config']['model'],provider=provider_for(value['config']['model']), reasoning_effort=value['config']['reasoning_effort'])
         with self.connect() as db:

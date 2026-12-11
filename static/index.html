@@ -40,6 +40,7 @@
   <script src="/static/verification.js" defer></script>
   <script src="/static/evidence.js" defer></script>
   <script src="/static/evidence-display.js" defer></script>
+  <script src="/static/worker-ui.js" defer></script>
   <script src="/static/agent-progress.js" defer></script>
   <script src="/static/projects.js" defer></script>
   <script src="/static/app.js" defer></script>
@@ -86,7 +87,7 @@
           <label class="sr-only" for="prompt">메시지</label>
           <textarea id="prompt" rows="1" maxlength="900000" placeholder="메시지 또는 코드" title="Enter 전송 · Shift+Enter 줄바꿈" spellcheck="false"></textarea>
           <div class="composer-toolbar">
-            <div class="composer-tools"><button id="attach" class="icon-button" type="button" title="파일 첨부" aria-label="파일 첨부"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg></button><span id="char-count" class="char-count"></span></div>
+            <div class="composer-tools"><button id="attach" class="icon-button" type="button" title="파일 첨부" aria-label="파일 첨부"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg></button><span id="char-count" class="char-count"></span><label class="worker-chat-toggle"><input id="use-subagents" type="checkbox" role="switch"><span>하위 에이전트 사용</span></label></div>
             <div class="send-tools"><select id="run-mode" aria-label="작업 모드"><option value="act">Act · 실행</option><option value="plan">Plan · 계획</option></select><button id="send" class="send-button" type="submit" title="전송" aria-label="메시지 보내기" disabled>↑</button><button id="stop" class="stop-button" type="button" title="응답 중단" aria-label="응답 중단" hidden>■</button></div>
           </div>
         </form>
@@ -114,6 +115,7 @@
         <button type="button" data-settings-page="keys">공급자 키</button>
         <button type="button" data-settings-page="integrations">연동</button>
         <button type="button" data-settings-page="policy">권한·실행</button>
+        <button type="button" data-settings-page="workers">하위 에이전트</button>
         <button type="button" data-settings-page="notifications">알림</button>
         <button type="button" data-settings-page="display">화면</button>
         <button type="button" data-settings-page="account">계정</button>
@@ -174,6 +176,9 @@
         </section>
         <section id="settings-page-policy" class="settings-page" data-settings-panel="policy" aria-labelledby="heading-policy" hidden>
           <h3 id="heading-policy">권한·실행</h3><div id="policy-settings"></div>
+        </section>
+        <section id="settings-page-workers" class="settings-page" data-settings-panel="workers" aria-labelledby="heading-workers" hidden>
+          <h3 id="heading-workers">하위 에이전트</h3><div id="worker-settings"></div>
         </section>
         <section id="settings-page-notifications" class="settings-page" data-settings-panel="notifications" aria-labelledby="heading-notifications" hidden>
           <h3 id="heading-notifications">알림</h3><div id="notification-settings"></div>
