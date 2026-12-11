@@ -28,7 +28,7 @@ class WorkspaceUITests(unittest.TestCase):
                 {'id':answer_id,'role':'assistant','content':'확인 중','status':'complete'},
             ]})
             router.projects.for_chat(project['id'], chat_id)
-            run, _ = router.store.create(chat_id, answer_id, str(uuid4()), {'model':'mock'}, [], project['id'])
+            run, _ = router.store.create(chat_id, answer_id, str(uuid4()), {'model':'mock','reasoning_effort':'default'}, [], project['id'])
             router.store.transition(run['id'], 'waiting_approval')
             args = '{"argv":["git","--version"]}'
             with router.store.connect() as db:
