@@ -135,6 +135,7 @@ class ClaudeTests(unittest.TestCase):
                 server.claude.key=lambda:'sk-ant-disposable-unit'
                 server.claude.details=lambda _:MODEL_INFO
                 project=server.agent.router.projects.create('Integration')
+                server.agent.router.projects.configure(project['id'], {'evidence_level':'strict'})
                 arguments={'steps':[{'title':'Run test','status':'completed'}]}
                 answer={'sections':[{'text':'Claude task complete','kind':'unverified','evidence':[]}]}
                 blocks=[[{'type':'thinking','thinking':'summary','signature':'signed'},

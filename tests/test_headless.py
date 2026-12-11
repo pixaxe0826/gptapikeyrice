@@ -29,6 +29,7 @@ class HeadlessTests(unittest.TestCase):
         self.router = self.server.agent.router
         self.router.organizer.set_enabled(False)
         self.project = self.router.projects.create('Headless')
+        self.router.projects.configure(self.project['id'], {'evidence_level':'strict'})
         self.root = Path(self.project['root'])
 
     def wait(self, run_id):

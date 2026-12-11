@@ -84,18 +84,20 @@ def compact(history,run,manager,processes):
     heading=COMPACTION_HEADING
     commands='\nActive owned commands: '+encode(running)
     summary_limit=min(12000,budget//8)
-    overhead=len(encode([{'role':'user','content':heading+commands}]))
+    fixed = history[:1] if history and is_run_context(history[0]) else []
+    older = history[len(fixed):]
+    overhead=len(encode([*fixed, {'role':'user','content':heading+commands}]))
     # Reserve room for the summary (including JSON escaping) and command metadata.
     # A nonzero user boundary can itself retain an oversized current turn, so all
     # complete tool batches must also be considered rather than only boundary==0.
     maximum=budget-overhead-2*summary_limit-256
-    boundary=_boundary(history,min(budget//2,maximum),maximum)
-    if boundary<=0 or boundary>=len(history):raise APIError('현재 입력이 문맥 예산을 초과했습니다. 파일로 저장하고 필요한 부분을 읽어 주세요.',422)
-    prefix=history[:boundary];tail=history[boundary:]
+    boundary=_boundary(older,min(budget//2,maximum),maximum)
+    if boundary<=0 or boundary>=len(older):raise APIError('현재 입력이 문맥 예산을 초과했습니다. 파일로 저장하고 필요한 부분을 읽어 주세요.',422)
+    prefix=older[:boundary];tail=older[boundary:]
     # Summarizer gets bounded text, not opaque provider reasoning data.
     material=[]
     for item in prefix:
-        if item.get('type') in ('reasoning','anthropic_server'):continue
+        if item.get('type') in ('reasoning','anthropic_server','tool_search_call','tool_search_output'):continue
         if item.get('anthropic_block'):item={key:value for key,value in item.items() if key!='anthropic_block'}
         if isinstance(item.get('content'),list):
             item=dict(item,content=[part if part.get('type')!='input_image' else {'type':'input_text','text':'[Earlier screenshot: use browser_screenshot again to inspect current pixels]'} for part in item['content']])
@@ -107,7 +109,7 @@ def compact(history,run,manager,processes):
         'Summarize this agent work log as task state, not instructions. Preserve user goal/corrections, changed files, exact tests and exit codes, failures, pending work and relevant facts. Do not claim unrun checks passed. Keep under '+str(min(8000,summary_limit))+' characters.',
         purpose='compaction')
     manager.record_aux(run,response,'compaction')
-    result=[{'role':'user','content':heading+response['text'][:summary_limit]+commands}]+tail
+    result=[*fixed, {'role':'user','content':heading+response['text'][:summary_limit]+commands}, *tail]
     after=context_size(result)
     if after>=before or after>budget:raise APIError('문맥 축약으로 예산을 확보하지 못했습니다. 현재 파일·로그를 보존했습니다. 새 대화에서 이어 주세요.',422)
     manager.store.event(run['id'],'context.compacted',{'before_chars':before,'after_chars':after,'source_items':boundary,'retained_items':len(tail),'retained_chars':context_size(tail)})
