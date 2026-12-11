@@ -207,6 +207,6 @@ class HeadlessTests(unittest.TestCase):
             with self.subTest(tool=tool), self.assertRaises(APIError) as denied:
                 self.router.execute(tool, {}, stored, lambda: False)
             self.assertEqual(denied.exception.status, 403)
-        names = {tool['name'] for tool in self.router.schemas(stored)}
+        names = {tool.get('name') for tool in self.router.schemas(stored)}
         self.assertIn('read_file', names)
         self.assertFalse({'write_file', 'run_command'} & names)

@@ -37,7 +37,7 @@ class SemanticUITests(unittest.TestCase):
                         page.locator('#prompt').fill(QUERY);page.locator('#send').click()
                         page.locator('.message.assistant .message-content p').filter(has_text='강변에서 30분 달리기, 별명은 파란혜성입니다.').wait_for(timeout=15000)
                         self.assertEqual(server.vault.all()[0]['id'],chat['id']);self.assertEqual(len(server.vault.all()),1)
-                        self.assertIn(FACT,server.agent.transport.requests[0][1])
+                        self.assertIn(FACT,server.agent.transport.requests[0][0][0]['content'])
                         with server.agent.store.connect() as db:
                             count=db.execute("SELECT count(*) FROM evidence_sources WHERE kind='chat_message' AND snapshot=?",(FACT,)).fetchone()[0]
                         self.assertGreater(count,0)

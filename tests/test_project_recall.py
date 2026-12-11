@@ -47,7 +47,7 @@ class ProjectRecallTests(unittest.TestCase):
             instructions.append(instruction)
             prefixes.append(history[0])
             if len(instructions) == 1:
-                call = {'type':'function_call','name':'runtime_info','call_id':'context','arguments':'{}'}
+                call = {'type':'function_call','name':'list_files','call_id':'context','arguments':'{"path":".","cursor":null}'}
                 return {'id':str(uuid4()),'items':[call],'calls':[call],'text':'','usage':{}}
             return {'id':str(uuid4()),'items':[],'calls':[],'text':'확인했습니다.','usage':{}}
         self.server.agent.transport = SimpleNamespace(generate=generate)

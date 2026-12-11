@@ -169,6 +169,8 @@ FALLBACK_GROUP_SIGNALS = {
     'browser': r'browser|preview|screenshot|브라우저|미리보기|스크린샷',
     'web': r'https?://|research|web|search online|웹|출처|조사',
     'verification': r'citation|verify|검증|인용',
+    'execution': r'shell|runtime|script|명령 환경|스크립트',
+    'recall': r'remember|forget|memory|기억|잊어|메모리',
 }
 
 
@@ -235,14 +237,10 @@ class ToolRouter:
         catalog = self.tool_catalog(run)
         config = run['config']
         native = supports_tool_search(config.get('model'))
-        if native:
-            selected = set(catalog)
-        else:
-            prompt = config.get('prompt', '')
-            selected = set(catalog) - FALLBACK_GROUP_SIGNALS.keys()
-            selected.update(name for name, signal in FALLBACK_GROUP_SIGNALS.items()
-                            if name in catalog and re.search(signal, prompt, re.I))
-
+        prompt = config.get('prompt', '')
+        selected = set(catalog) - FALLBACK_GROUP_SIGNALS.keys()
+        selected.update(name for name, signal in FALLBACK_GROUP_SIGNALS.items()
+                        if name in catalog and re.search(signal, prompt, re.I))
         strict = evidence_level(config) == 'strict'
         core, optional = [], []
         for tool in self.definitions:
@@ -252,7 +250,10 @@ class ToolRouter:
             if config.get('mode') == 'plan' and not self.policy.plan_allows(name):
                 continue
             group = TOOL_GROUP.get(name)
-            if group is None:
+            if name in ('search_chats', 'read_chat'):
+                if 'recall' in catalog:
+                    core.append(tool)
+            elif group is None:
                 core.append(tool)
             elif group in selected:
                 optional.append(tool)

@@ -100,7 +100,7 @@ class HarnessToolsTests(unittest.TestCase):
         self.assertIs(fallback, router.schemas(run))
         for model in ('gpt-6.2-sol', 'claude-sonnet-4-6'):
             with self.subTest(model=model), patch.object(router.github, 'token', return_value='disposable-fixture'):
-                native = router.schemas({'config':{'model':model}, 'project_id':self.project})
+                native = router.schemas({'config':{'model':model,'prompt':'Review this GitHub PR'}, 'project_id':self.project})
                 marker = next(i for i, tool in enumerate(native) if tool['type']=='tool_search')
                 self.assertTrue(all(tool['defer_loading'] for tool in native[marker+1:]))
                 self.assertIn('github_read_pr', {tool['name'] for tool in native[marker+1:]})
