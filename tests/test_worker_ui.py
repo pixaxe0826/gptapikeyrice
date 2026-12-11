@@ -37,12 +37,12 @@ class WorkerUITests(TestCase):
             http.start()
             cleanup.callback(http.join, 3)
             cleanup.callback(server.shutdown)
-            with sync_playwright() as playwright:
+            with sync_playwright() as playwright, ExitStack() as browser_cleanup:
                 options = {'headless':True}
                 if executable := browser_executable():
                     options['executable_path'] = executable
                 browser = playwright.chromium.launch(**options)
-                cleanup.callback(browser.close)
+                browser_cleanup.callback(browser.close)
                 page = browser.new_page(viewport={'width':1280,'height':850})
                 def status(route):
                     reply = route.fetch()
