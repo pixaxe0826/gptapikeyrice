@@ -14,6 +14,7 @@ from .store import RunStore, TERMINAL, OwnerLock
 from .transport import Cancelled, ProviderTransport, ResponsesTransport, close_upstream
 from .progress import Progress, activity
 from .run_queues import RunQueues
+from .workers import Workers, PARENT_GUIDANCE, resolve as resolve_workers
 from .replay import model_result
 from .policy import PermissionDenied
 from .evidence import clean, evidence_level
@@ -50,6 +51,13 @@ HEADLESS = object()
 class EmptyRouter:
     def schemas(self, run): return []
     def execute(self, name, arguments, run, cancelled): raise APIError('이 도구는 등록되지 않았습니다.')
+    def _interrupt(self, run_id):
+        signal=self.signals.get(run_id)
+        if signal:signal.set()
+        self.router.cancel(run_id)
+        with self.lock:upstream=self.upstreams.get(run_id)
+        if upstream:threading.Thread(target=close_upstream,args=(upstream,),daemon=True).start()
+
     def cancel(self, run_id): pass
     def close(self): pass
     def context(self, run): return ''
@@ -67,10 +75,56 @@ class RunManager:
         self.signals={}; self.upstreams={}
         self.stopping=threading.Event()
         self.progress=Progress(self.store)
-        for recovered in self.store.recover():
+        self.workers=Workers(self)
+        self.worker_ready=False
+        self.worker_wake=threading.Event()
+        ready=self.workers.recover()
+        self.queues=RunQueues(self._work,self.stopping,parents=workers,released=self._released)
+        preserved=set(ready)|{r['id'] for r in self.store.active() if r['status']=='waiting_children'}
+        for recovered in self.store.recover(preserved):
             self._publish_final(recovered['id'])
-        self.queues=RunQueues(self._work, self.stopping, parents=workers)
+        if router is not None:
+            self.activate_workers()
         threading.Thread(target=self._retry_outbox,name='agent-outbox',daemon=True).start()
+
+    def activate_workers(self):
+        if self.worker_ready:return
+        self.worker_ready=True
+        ready=self.workers.recover()
+        with self.server.state_lock:
+            for run in self.store.active():
+                if run['id'] in ready or run['status']=='waiting_children':
+                    self.server.active_chats.add(run['chat_id'])
+        for run_id in ready:
+            self.enqueue(run_id)
+        if ready or any(run['status']=='waiting_children' for run in self.store.active()):
+            self.worker_wake.set()
+        self._flush_outbox()
+        threading.Thread(target=self._supervise_workers,name='agent-delegation',daemon=True).start()
+
+    def enqueue(self, run_id, *, child=False):
+        self.signals.setdefault(run_id,threading.Event())
+        return self.queues.enqueue(run_id,child=child)
+
+    def _released(self, run_id):
+        run=self.store.get(run_id)
+        if run['status']=='queued':
+            self.signals[run_id]=threading.Event()
+            self.enqueue(run_id,child=bool(run['parent_run_id']))
+        elif run['status'] in TERMINAL:
+            self.signals.pop(run_id,None)
+
+    def _supervise_workers(self):
+        while not self.stopping.wait(.25):
+            if not self.worker_wake.is_set():continue
+            try:
+                for child in self.workers.expired():
+                    if self.workers.settle(child,'budget_exhausted',self.workers.fallback(child,'partial','Worker timed out.')):
+                        self._interrupt(child['id'])
+                self.workers.prepare_delivery()
+                self._flush_outbox()
+            except Exception:
+                pass  # The pending journal/outbox is retried on the next tick.
 
     def create(self, body):
         chat_id=body.get('chat_id'); answer_id=body.get('answer_id')
@@ -122,6 +176,10 @@ class RunManager:
                     history=previous['history']+[{'role':m['role'],'content':m['content']} for m in visible if m['id'] not in old_ids]
             if hasattr(self.router,'run_config'):
                 config.update(self.router.run_config(project_id))
+            options=body.get('worker_options',{})
+            if hasattr(self.router,'projects'):
+                project=self.router.projects.get(project_id)['config']
+                config['workers']=resolve_workers(config,project,options)
             if body.get('_headless') is HEADLESS:
                 config.update(headless=True,unattended=body['unattended'],worktree=body.get('worktree'))
                 if body.get('client_session'):
@@ -190,7 +248,8 @@ class RunManager:
             chat,_ = self.server.vault.save(chat)
             return self.create({'chat_id':chat['id'],'answer_id':answer_id,'revision':chat['revision'],
                                 'project_id':project['id'],'_headless':HEADLESS,'unattended':unattended,
-                                'worktree':worktree_meta,'client_session':client_session})
+                                'worktree':worktree_meta,'client_session':client_session,
+                                'worker_options':body.get('worker_options',{})})
 
     def result(self, run_id):
         run=self.store.get(run_id)
@@ -200,19 +259,22 @@ class RunManager:
         return {'run':public,'answer':public['content'],'worktree':worktree,
                 'evidence':self.router.evidence.listing(run,limit=100),
                 'checkpoint': next((item for item in checkpoints if item['run_id'] == run_id), None),
-                'changed_files':changed_files,
+                'changed_files':changed_files,'tasks':[self.workers.public(child) for child in self.workers.children(run_id)],
                 'exit_status':(0 if run['status']=='completed' else 1) if run['status'] in TERMINAL else None}
 
     def _work(self, run_id):
-        try:
-            if self.store.get(run_id)['status'] not in TERMINAL:
-                self.execute(run_id)
-        finally:
-            with self.lock:
-                self.signals.pop(run_id,None)
+        run=self.store.get(run_id)
+        if run['status']!='queued':
+            return
+        if run['parent_run_id']:
+            self.workers.execute(run)
+        else:
+            self.execute(run_id)
 
     def resume(self,run_id,body):
         old=self.store.get(run_id);request_id=body.get('request_id')
+        if old['parent_run_id']:
+            raise APIError('하위 작업은 상위 작업에서만 이어갈 수 있습니다.',403)
         if not isinstance(request_id,str) or not 1<=len(request_id)<=128:raise APIError('이어하기 요청 ID를 확인하세요.')
         with self.server.state_lock:
             with self.store.connect() as db:duplicate=db.execute('SELECT id,chat_id FROM runs WHERE request_id=?',(request_id,)).fetchone()
@@ -236,7 +298,7 @@ class RunManager:
                 if item.get('type')=='function_call' and item['call_id'] not in outputs:
                     history.append({'type':'function_call_output','call_id':item['call_id'],'output':json.dumps({'status':'unknown','error':'Interrupted tool outcome is unknown. Inspect current files/processes; never blindly repeat a side effect.'})})
             history.append({'role':'user','content':prompt})
-            config=deepcopy(old['config']);config.update(prompt=prompt,source_message_id=user['id'],message_offset=chat.get('message_offset',0),message_ids=[m['id'] for m in chat['messages']],
+            config=deepcopy(old['config']);config.pop('worker_tool_schemas',None);config.update(prompt=prompt,source_message_id=user['id'],message_offset=chat.get('message_offset',0),message_ids=[m['id'] for m in chat['messages']],
                 visible_hashes=[hashlib.sha256((m['role']+'\n'+m['content']).encode()).hexdigest() for m in chat['messages'][:-1]])
             if hasattr(self.router,'run_config'):config.update(self.router.run_config(old['project_id']))
             run,_=self.store.create(chat['id'],answer['id'],request_id,config,history,old['project_id'])
@@ -259,20 +321,26 @@ class RunManager:
         config['chat_id'] = run['chat_id']
         final_text='';published=False;grounding_retries=0;completion_retries=0
         decision = {'evidence_level': evidence_level(config)}
-        tools_used = False
+        tools_used = any(item.get('type')=='function_call' for item in history) if run['step'] else False
+        parked = False
+        worker_enabled=config.get('workers',{}).get('enabled',False)
+        if config.get('worker_tool_schemas') is not None:
+            run['tool_schemas']=config['worker_tool_schemas']
+            run['offered_tools']={item['name'] for item in run['tool_schemas'] if 'name' in item}
+        instructions=INSTRUCTIONS+(PARENT_GUIDANCE if worker_enabled else '')
         try:
             if self.cancelled(run_id): raise Cancelled()
             self.store.transition(run_id,'running')
             self.progress.report(run_id,'preparing','작업 준비 중')
-            if config.get('headless'):self.router.workspace_receipts.start(run)
-            context=self.router.context(run)
+            if config.get('headless') and not run['step']:self.router.workspace_receipts.start(run)
+            context=self.router.context(run) if not run['step'] else ''
             if config.get('mode') == 'plan':
                 context += ('\nPlan mode is read-only. Inspect relevant files or sources when needed, then finish with '
                                  'an editable plan with actions, verification, and open decisions. Do not execute it.')
             checkpoint=config.get('max_steps',40)
             automatic=config.get('auto_continue',False) is True
             limit=config.get('max_total_steps',200) if automatic else checkpoint
-            for step in range(1, limit+1):
+            for step in range(run['step']+1, limit+1):
                 if self.cancelled(run_id): raise Cancelled()
                 run['step']=step
                 self.store.update(run_id,step=step,content='')
@@ -280,6 +348,12 @@ class RunManager:
                 before_compaction = history
                 if hasattr(self.router,'compact'):
                     history=self.router.compact(history,run,self)
+                if worker_enabled and step>1:
+                    ledger=[{'id':c['id'],'task_key':c['task_key'],'status':c['status'],
+                             'envelope_id':f"{c['id']}:{c['generation']}" if c['envelope'] else None}
+                            for c in self.workers.children(run_id)]
+                    if ledger:
+                        history=with_run_context(history,'[Worker ledger]\n'+json.dumps(ledger,ensure_ascii=False))
                 if step == 1:
                     recall = ''
                     if hasattr(self.router, 'recall_decision'):
@@ -300,7 +374,7 @@ class RunManager:
                         history = with_run_context(history, (context + recall).lstrip())
                 def delta(text):
                     self.store.event(run_id,'text.delta',{'text':text})
-                response=self.generate(run,history,config,self.router.schemas(run),INSTRUCTIONS,delta)
+                response=self.generate(run,history,config,self.router.schemas(run),instructions,delta)
                 response_id=response['id']
                 if self.store.receipt(run_id,step,response_id,response.get('model') or config['model'],response.get('usage',{})):
                     self._record_usage(run_id,response_id,response.get('model') or config['model'],response.get('usage',{}))
@@ -332,6 +406,7 @@ class RunManager:
                     break
                 tools_used = True
                 run['batch_size']=len(calls);grounded_answer=None
+                run['delegation_round']=any(call['name'] in ('spawn_tasks','send_followup') for call in calls)
                 self.store.prepare_calls(run_id,step,calls)
                 if response['text']:
                     self.store.event(run_id,'assistant.commentary',{'text':response['text'][:2000]})
@@ -345,6 +420,8 @@ class RunManager:
                     self.progress.report(run_id,*activity(call['name'],args))
                     denied=False
                     try:
+                        if run['delegation_round'] and call['name'] in ('finish_answer','finish_with_decisions'):
+                            raise APIError('Finish only after the worker batch has been delivered.')
                         result=self.router.execute(call['name'],args,run,lambda:self.cancelled(run_id))
                         status='failed' if isinstance(result,dict) and (result.get('status') in ('blocked','failed','timed_out','lost','cancelled') or result.get('exit_code') not in (None,0)) else 'succeeded'
                     except Cancelled: raise
@@ -368,6 +445,9 @@ class RunManager:
                     if denied:raise PermissionDenied(result['error'])
                     if status=='succeeded' and hasattr(self.router,'final_answer'):
                         grounded_answer=self.router.final_answer(call['name'],result)
+                if worker_enabled and self.workers.park(run,history):
+                    parked=True
+                    return
                 if grounded_answer is not None:
                     final_text=grounded_answer;break
                 if automatic and step%checkpoint==0 and step<limit:
@@ -397,14 +477,18 @@ class RunManager:
         finally:
             self.progress.forget(run_id)
             self.set_upstream(run_id,None)
-            if not published:
+            if not parked and worker_enabled:
+                for child in self.workers.children(run_id):
+                    if child['status'] not in TERMINAL:self.cancel(child['id'])
+            if not parked and not published:
                 if config.get('headless'):
                     try:self.router.workspace_receipts.finish(run)
                     except (APIError,OSError):pass
                 self._publish_final(run_id)
-            with self.server.state_lock:
-                self.server.active_chats.discard(run['chat_id'])
-            with self.lock: self.signals.pop(run_id,None)
+            if not parked:
+                with self.server.state_lock:
+                    self.server.active_chats.discard(run['chat_id'])
+                with self.lock: self.signals.pop(run_id,None)
 
     def generate(self,run,history,config,tools,instructions,on_delta=lambda _:None,purpose='tool_loop'):
         self.store.event(run['id'],'usage.requested',{'purpose':purpose,'model':config['model'],'provider':provider_for(config['model'])})
@@ -458,6 +542,12 @@ class RunManager:
                 try:
                     if row['kind']=='usage':
                         self.server.usage.record(payload['id'],payload['model'],payload['usage'],payload.get('purpose'))
+                    elif row['kind']=='worker_batch':
+                        if not self.worker_ready:
+                            continue
+                        parent=self.workers.deliver(row['id'],payload)
+                        if parent:self.enqueue(parent)
+                        continue
                     elif row['kind']=='publish':
                         with self.server.state_lock:
                             chat=self.server.vault.get(payload['chat_id'])
@@ -480,22 +570,33 @@ class RunManager:
                 if hasattr(self.router,'maintenance'):self.router.maintenance()
             except Exception:pass  # Keep retrying durable entries after temporary storage errors.
 
+    def _interrupt(self, run_id):
+        signal=self.signals.get(run_id)
+        if signal:signal.set()
+        self.router.cancel(run_id)
+        with self.lock:upstream=self.upstreams.get(run_id)
+        if upstream:threading.Thread(target=close_upstream,args=(upstream,),daemon=True).start()
+
     def cancel(self, run_id):
         run=self.store.get(run_id)
         if run['status'] in TERMINAL: return self.store.public(run_id)
+        if run['parent_run_id']:
+            self._interrupt(run_id)
+            self.workers.settle(run,'cancelled',self.workers.fallback(run,'partial','Worker cancelled.'))
+            return self.store.public(run_id)
         self.store.update(run_id,cancel_requested=1)
+        for child in self.workers.children(run_id):
+            if child['status'] not in TERMINAL:self.cancel(child['id'])
         self.store.event(run_id,'cancel.requested',{})
         signal=self.signals.get(run_id)
         if signal: signal.set()
         with self.store.connect() as db:
-            queued=db.execute("UPDATE runs SET status='cancelled',note=? WHERE id=? AND status='queued'",('대기 중인 작업을 취소했습니다.',run_id)).rowcount
+            queued=db.execute("UPDATE runs SET status='cancelled',note=? WHERE id=? AND status IN ('queued','waiting_children')",('대기 중인 작업을 취소했습니다.',run_id)).rowcount
             if queued:self.store._event(db,run_id,'run.cancelled',{'status':'cancelled','note':'대기 중인 작업을 취소했습니다.'})
         if queued:
             self._publish_final(run_id)
             with self.server.state_lock:self.server.active_chats.discard(run['chat_id'])
-        self.router.cancel(run_id)
-        with self.lock: upstream=self.upstreams.get(run_id)
-        if upstream: threading.Thread(target=close_upstream,args=(upstream,),daemon=True).start()
+        self._interrupt(run_id)
         return self.store.public(run_id)
 
     def close(self):

@@ -197,7 +197,7 @@ class RunStore:
             self._event(db, run_id, 'run.'+status, dict(status=status, note=note, **values))
             if status=='waiting_approval':
                 self._event(db,run_id,'progress.report',{'phase':'approval','text':'승인 대기 중','kind':'activity'})
-        if self.on_transition:
+        if self.on_transition and not self.get(run_id)['parent_run_id']:
             self.on_transition(run_id, status)
 
     def save_response(self, run_id, step, items, history):
@@ -226,8 +226,8 @@ class RunStore:
         with self.connect() as db:
             db.execute('INSERT OR REPLACE INTO outbox(id,kind,payload,created_at) VALUES(?,?,?,?)', (key, kind, encode(payload), now()))
 
-    def recover(self):
-        interrupted = self.active()
+    def recover(self, preserve=()):
+        interrupted = [run for run in self.active() if run['id'] not in preserve]
         with self.connect() as db:
             db.execute("UPDATE tool_calls SET status='unknown' WHERE status IN ('prepared','started')")
             for run in interrupted:
@@ -256,7 +256,9 @@ class RunStore:
             result['unknown_usage_requests'] = sum(not all(key in row for key in TOKEN_FIELDS) for row in receipts)
             result['unknown_usage_requests'] += db.execute("SELECT COUNT(*) FROM events WHERE run_id=? AND type='usage.unknown'",(run_id,)).fetchone()[0]
             result['projection_pending'] = bool(db.execute('SELECT 1 FROM outbox WHERE id=?',('publish:'+run_id,)).fetchone())
-            result['approvals'] = [dict(r) for r in db.execute("SELECT id,tool,args,status FROM approvals WHERE run_id=? AND status='pending'",(run_id,))]
+            result['approvals'] = [dict(r) for r in db.execute("""SELECT a.id,a.tool,a.args,a.status,r.task_key AS worker
+                FROM approvals a JOIN runs r ON r.id=a.run_id
+                WHERE (r.id=? OR r.parent_run_id=?) AND a.status='pending'""",(run_id,run_id))]
             from .progress import public_reports
             result['progress'] = public_reports(db,run_id)
             plan = db.execute("SELECT payload FROM events WHERE run_id=? AND type='plan.updated' ORDER BY seq DESC LIMIT 1",(run_id,)).fetchone()

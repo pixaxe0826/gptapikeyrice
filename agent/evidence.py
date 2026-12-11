@@ -139,8 +139,11 @@ class Evidence:
         return dict(data,evidence=refs)
 
     def scope(self,run):
-        return """(s.run_id=? OR (r.chat_id=? AND s.project_id=? AND r.created_at<=?))""",(
-            run['id'],run.get('chat_id'),run['project_id'],run.get('created_at',''))
+        if run.get('parent_run_id'):
+            return 's.run_id=?',(run['id'],)
+        return """(s.run_id=? OR r.parent_run_id=? OR
+                   (r.parent_run_id IS NULL AND r.chat_id=? AND s.project_id=? AND r.created_at<=?))""",(
+            run['id'],run['id'],run.get('chat_id'),run['project_id'],run.get('created_at',''))
 
     def get(self,sid,run=None):
         if not isinstance(sid,str) or not re.fullmatch('ev_[a-f0-9]{24}',sid):raise APIError('근거 ID를 확인하세요.',404)
@@ -153,7 +156,7 @@ class Evidence:
 
     def listing(self,run,offset=0,limit=30,*,current_only=False):
         if type(offset) is not int or offset<0 or type(limit) is not int or not 1<=limit<=100:raise APIError('근거 목록 범위를 확인하세요.')
-        clause,params=('s.run_id=?',(run['id'],)) if current_only else self.scope(run)
+        clause,params=('(s.run_id=? OR r.parent_run_id=?)',(run['id'],run['id'])) if current_only else self.scope(run)
         with self.store.connect() as db:
             total=db.execute('SELECT count(*) FROM evidence_sources s JOIN runs r ON r.id=s.run_id WHERE '+clause,params).fetchone()[0]
             rows=db.execute('SELECT s.id,s.kind,s.title,s.metadata,s.created_at FROM evidence_sources s JOIN runs r ON r.id=s.run_id WHERE '+

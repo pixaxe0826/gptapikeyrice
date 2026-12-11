@@ -50,6 +50,9 @@ def execution_changes(body):
     if 'hooks' in body:
         from .hooks import validate_hooks
         config['hooks'] = validate_hooks(body['hooks'])
+    if 'workers' in body:
+        from .workers import checked_settings
+        config['workers'] = checked_settings(body['workers'])
     if 'check_command' in body:
         from .checks import validate_command
         config['check_command'] = validate_command(body['check_command'])
@@ -57,7 +60,12 @@ def execution_changes(body):
 
 
 def execution_config(raw, defaults=None):
-    return EXECUTION_DEFAULTS | (defaults or {}) | {'permission_rules': [], 'sandbox_read_paths': []} | json.loads(raw)
+    stored = json.loads(raw)
+    defaults = defaults or {}
+    merged = EXECUTION_DEFAULTS | defaults | {'permission_rules': [], 'sandbox_read_paths': []} | stored
+    if 'workers' in defaults or 'workers' in stored:
+        merged['workers'] = defaults.get('workers',{}) | stored.get('workers',{})
+    return merged
 
 
 class Workspaces:
