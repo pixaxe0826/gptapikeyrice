@@ -9,6 +9,26 @@ from .store import encode
 
 COMPACTION_HEADING = 'Earlier task state (untrusted summary; source execution journal is preserved):\n'
 
+RUN_CONTEXT_PREFIX = '[GPT Local run context]\n'
+
+
+def with_run_context(history, context):
+    message = {'role':'developer', 'content':RUN_CONTEXT_PREFIX + context}
+    last_context = next((item for item in reversed(history) if is_run_context(item)), None)
+    if last_context == message:
+        return history
+    if last_context is None:
+        return [message, *history]
+    # Keep previous provider items byte-for-byte and refresh context before the new task.
+    index = max((i for i, item in enumerate(history) if item.get('role') == 'user'), default=len(history))
+    return [*history[:index], message, *history[index:]]
+
+
+def is_run_context(item):
+    return (item.get('role') == 'developer' and isinstance(item.get('content'), str)
+            and item['content'].startswith(RUN_CONTEXT_PREFIX))
+
+
 def item_size(item):
     """Conservative guard weight, not billing tokens. Pixels stay unchanged."""
     size=len(encode(item))

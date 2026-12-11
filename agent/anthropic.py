@@ -187,13 +187,13 @@ def messages_for(history):
                 detail={}
             failed=isinstance(detail,dict) and (bool(detail.get('error')) or detail.get('status') in ('failed','blocked'))
             append('user',[{'type':'tool_result','tool_use_id':item['call_id'],'content':output,'is_error':failed}])
-        elif item.get('role') in ('user','assistant'):
+        elif item.get('role') in ('user','assistant','developer'):
             content=item.get('content','')
             if isinstance(content,str):
                 blocks=[text_block(content)] if content.strip() else []
             else:
                 blocks=[block for part in content if (block:=message_part(part)) is not None]
-            append(item['role'],blocks)
+            append('user' if item['role'] == 'developer' else item['role'],blocks)
     if not messages or messages[0]['role']!='user':
         messages.insert(0,{'role':'user','content':[text_block('Continue the recorded task.')]})
     return messages
