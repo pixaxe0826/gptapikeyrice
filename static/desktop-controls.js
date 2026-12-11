@@ -36,6 +36,67 @@
         try { await window.GPTAgent.api('/api/auth/logout', {}); location.replace('/login'); }
         catch (error) { document.getElementById('account-error').textContent=error.message; }
       };form.append(button);
+
+      const sessions = document.getElementById('account-sessions');
+      const list = document.getElementById('account-session-list');
+      const status = document.getElementById('account-session-status');
+      const others = document.getElementById('account-revoke-others');
+      const date = seconds => new Date(seconds * 1000).toLocaleString('ko-KR', {dateStyle:'medium', timeStyle:'short'});
+      sessions.hidden = false;
+      let generation = 0;
+      async function loadSessions() {
+        const ticket = ++generation;
+        status.textContent = '확인 중…';
+        status.dataset.error = 'false';
+        try {
+          const data = await window.GPTAgent.api('/api/auth/sessions');
+          if (ticket !== generation) return;
+          list.replaceChildren(...data.sessions.map(session => {
+            const row = document.createElement('li');
+            const device = document.createElement('div');
+            const name = document.createElement('strong');
+            name.textContent = session.device;
+            device.append(name);
+            if (session.current) {
+              const badge = document.createElement('span');
+              badge.className = 'setting-badge';
+              badge.textContent = '현재 세션';
+              device.append(badge);
+            }
+            const times = document.createElement('small');
+            times.className = 'setting-help';
+            times.textContent = `로그인 ${date(session.created_at)} · 마지막 접속 ${date(session.last_seen)}`;
+            device.append(times);
+            const revoke = window.GPTSettings.button('이 세션 로그아웃',
+              () => revokeSession({id:session.id}, session.current ? '현재 세션에서 로그아웃할까요?' : `${session.device} 세션을 종료할까요?`),
+              'danger');
+            row.append(device, revoke);
+            return row;
+          }));
+          others.hidden = !data.sessions.some(session => !session.current);
+          status.textContent = data.sessions.length ? '' : '로그인 세션이 없습니다.';
+        } catch (error) {
+          if (ticket !== generation) return;
+          status.textContent = error.message;
+          status.dataset.error = 'true';
+        }
+      }
+      async function revokeSession(body, message) {
+        if (!await window.GPTSettings.confirm('로그인 세션 종료', message, '로그아웃')) return;
+        try {
+          const result = await window.GPTAgent.api('/api/auth/sessions/revoke', body);
+          if (result.current) location.replace('/login');
+          else await loadSessions();
+        } catch (error) {
+          status.textContent = error.message;
+          status.dataset.error = 'true';
+        }
+      }
+      others.onclick = () => revokeSession({others:true}, '현재 세션을 제외하고 모두 종료할까요?');
+      window.addEventListener('gpt-settings-page', event => {
+        if (event.detail.section === 'account') loadSessions();
+      });
+      if (!document.getElementById('settings-page-account').hidden) loadSessions();
     }
     if(runtime.desktop_launcher&&!runtime.login_required){
       const button=document.createElement('button');button.type='button';button.textContent='앱 종료';button.dataset.variant='danger';

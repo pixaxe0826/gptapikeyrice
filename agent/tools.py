@@ -28,7 +28,7 @@ from .memory import MemoryService
 from .organizer import MemoryOrganizer
 from .chat_catalog import ChatCatalog
 from runtime_paths import coding_python
-from .context import compact
+from .context import COMPACTION_HEADING, compact
 from .backend import Backends
 from .filelinks import resolve_links
 from .verification import Verification
@@ -288,7 +288,7 @@ class ToolRouter:
     def run_config(self,project_id):
         project=self.projects.get(project_id);settings=project['config']
         return dict({key:settings[key] for key in ('max_steps','auto_continue','max_total_steps','context_chars','unattended')},
-                    evidence_required=True,project_instructions=project['instructions'],project_description=project['description'])
+                    evidence_level=settings['evidence_level'],project_instructions=project['instructions'],project_description=project['description'])
 
     def context(self,run):
         project=self.projects.get(run['project_id'])
@@ -301,7 +301,33 @@ class ToolRouter:
                 '\nShared project instructions (apply to this run):\n'+run.get('config',{}).get('project_instructions',project['instructions'])+repository_context+
                 '\nUse repository_rules for the target path before editing or running a command in a nested directory. The nearest file of each name takes precedence within its directory.'+
                 '\nWhen asked to remember/update/forget, use memory tools and report success only after saving. Stable user preferences and confirmed decisions may be stored with exact user evidence.'+
-                '\nRelevant original messages from this chat and other chats in the SAME project are retrieved automatically, including compressed history. Use their evidence IDs when relying on them so the answer links to the exact source conversation/message. A summary is incomplete; search_chats/read_chat can retrieve more. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.\n'+DECISION_POLICY+'\n'+self.memory.context(run))
+                '\nUse search_chats or read_chat when you need earlier context that is missing. When using a retrieved excerpt, use its evidence ID to link to the exact source conversation/message. Similarity is not proof: verify the original quote, speaker and date, and distinguish changed decisions.\n'+DECISION_POLICY+'\n'+self.memory.context(run))
+
+    def recall_decision(self, run):
+        config = run['config']
+        if not config.get('use_knowledge', True) or not self.projects.get(run['project_id'])['config']['memory']:
+            return False, '기억 사용 꺼짐'
+        assignments = self.projects.assignments()
+        project_id = run['project_id']
+        peers = (assignments.get(run['chat_id']) == project_id
+                 and any(pid == project_id for cid, pid in assignments.items() if cid != run['chat_id']))
+        archived = config.get('history_message_offset', config.get('message_offset', 0))
+        compacted = archived or run.get('compacted') or any(isinstance(item.get('content'), str)
+                                   and item['content'].startswith(COMPACTION_HEADING) for item in run['history'])
+        if compacted:
+            return True, '앞선 대화가 문맥에서 빠짐'
+        if not peers:
+            return False, '이 대화 기록이 문맥에 있음'
+        prompt = config.get('prompt', '')
+        if re.search(r'지난번|저번|지난\s*(?:대화|채팅|결정)|아까|이전|우리가\s*(?:정한|합의한)|전에\s*(?:말|정|했)|'
+                     r'\b(?:last time|earlier|previous(?:ly)?|we (?:agreed|decided))\b', prompt, re.I):
+            return True, '과거 대화 언급'
+        topic = re.search(r'결정|합의|설정|무엇으로\s*정|\b(?:decision|settings|configuration|agreed|decided)\b', prompt, re.I)
+        question = re.search(r'\?|뭐|무엇|어떻|알려|보여|정리|찾아|기억|확인|정했|정해졌|'
+                             r'\b(?:what|how|which|show|list|summarize|check|recall)\b', prompt, re.I)
+        if topic and question:
+            return True, '프로젝트 결정·설정 질문'
+        return False, '과거 언급 없음'
 
     def history_context(self,run):
         if not run['config'].get('use_knowledge',True) or not self.projects.get(run['project_id'])['config']['memory']:return ''
@@ -310,16 +336,22 @@ class ToolRouter:
         members={cid for cid,pid in assignments.items() if pid==run['project_id']} if assignments.get(run['chat_id'])==run['project_id'] else set()
         members.add(run['chat_id'])
         query=run['config'].get('prompt','')
-        visible=[item.get('content','') for item in run['history'] if isinstance(item.get('content'),str)]
+        visible=[]
+        for item in run['history']:
+            content=item.get('content')
+            if isinstance(content,str):
+                visible.append(content)
+            elif isinstance(content,list):
+                visible.extend(part['text'] for part in content if part.get('type') in ('output_text','input_text') and 'text' in part)
         chat=self.manager.server.vault.get(run['chat_id'])
         excluded={run['config']['source_message_id'],run['answer_id']}|{m['id'] for m in chat['messages'] if m['content'] and m['content'] in visible}
         self.manager.progress.report(run['id'],'history','프로젝트의 이전 대화 검색 중')
-        sources=self.manager.server.vault.search(query,chat_ids=members,limit=6,budget=9000,per_chat=3 if len(members-blocked)>1 else 6,
+        sources=self.manager.server.vault.search(query,chat_ids=members,limit=6,budget=4800,per_chat=3 if len(members-blocked)>1 else 6,
             exclude_messages=excluded,excluded_chats=blocked,cancelled=lambda:self.manager.cancelled(run['id']))
         times=self.decisions.clock.times(members-blocked)
         recent={key:row['submitted_at'] for key,row in times.items() if row['decisive']}
         if recent:
-            newer=self.manager.server.vault.search(query,chat_ids=members,limit=2,budget=2800,per_chat=2,
+            newer=self.manager.server.vault.search(query,chat_ids=members,limit=2,budget=1400,per_chat=2,
                 exclude_messages=excluded,excluded_chats=blocked,cancelled=lambda:self.manager.cancelled(run['id']),recent=recent)
             seen={(s['chat_id'],s['message_id']) for s in newer}
             sources=newer+[s for s in sources if (s['chat_id'],s['message_id']) not in seen]
@@ -337,7 +369,7 @@ class ToolRouter:
         verified=[];seen=set();used=0
         for source in sources:
             identity=(source['chat_id'],source['message_id'])
-            if identity in seen or used>=11800:continue
+            if identity in seen or used>=6200:continue
             if source['chat_id'] in blocked or (source.get('retrieval')!='current_decision' and any(source['excerpt'] in text for text in visible)):continue
             if source['chat_id']!=run['chat_id'] and (assignments.get(run['chat_id'])!=run['project_id'] or assignments.get(source['chat_id'])!=run['project_id']):continue
             try:current,message,_=self.manager.server.vault.message(source['chat_id'],source['message_id'])
@@ -346,7 +378,7 @@ class ToolRouter:
                 raise
             if not current['shared'] or message['status']!='complete' or hashlib.sha256(message['content'].encode()).hexdigest()!=source['source_hash']:continue
             source=self.decisions.clock.annotate(dict(source,title=self.catalog.apply(current)['title'],project_id=assignments.get(source['chat_id'])),times)
-            source['excerpt']=source['excerpt'][:12000-used]
+            source['excerpt']=source['excerpt'][:6200-used]
             verified.append(source);seen.add(identity);used+=len(source['excerpt'])
         sources=verified
         if not sources:return ''
@@ -360,8 +392,9 @@ class ToolRouter:
     def compact(self,history,run,manager):return compact(history,run,manager,self.processes)
     def record_evidence(self,name,args,result,run,call_id,status):
         return self.evidence.capture(name,args,result,run,call_id,status)
-    def final_required(self,run):
-        return run['config'].get('evidence_required',self.evidence.required(run))
+    def finish_plain(self, run, text, cancelled):
+        return self.with_hooks('finish_answer', {}, run, cancelled,
+                               lambda: {'text': self.evidence.attach(run, text)})
     def final_answer(self,name,result):
         return result['answer'] if name in ('finish_answer','finish_with_decisions') and result.get('status')=='grounded' else None
     def maintenance(self):
@@ -634,7 +667,7 @@ class ToolRouter:
         if path=='/api/evidence':
             data=self.evidence.audit(query.get('chat_id',[''])[0],query.get('message_id',[''])[0])
             if query.get('offset'):
-                run=self.store.get(data['run_id']);page=self.evidence.listing(run,int(query['offset'][0]),100)
+                run=self.store.get(data['run_id']);page=self.evidence.listing(run,int(query['offset'][0]),100,current_only=data['level']=='auto')
                 data.update(page)
             handler.json(data);return True
         if path.startswith('/api/evidence/'):

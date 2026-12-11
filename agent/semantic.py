@@ -57,7 +57,7 @@ class OpenAIEmbeddings:
             # Record a successful billed response before interpreting its vectors.
             usage=data.get('usage',{});tokens=usage.get('total_tokens')
             if type(tokens) is not int or tokens<0:raise ValueError('Missing usage')
-            self.usage.record('embedding-'+str(uuid4()),MODEL,dict(input_tokens=tokens,output_tokens=0,total_tokens=tokens))
+            self.usage.record('embedding-'+str(uuid4()),MODEL,dict(input_tokens=tokens,output_tokens=0,total_tokens=tokens),'embeddings')
             rows=data['data']
             if not isinstance(rows,list) or len(rows)!=len(texts) or sorted(r['index'] for r in rows)!=list(range(len(texts))):raise ValueError('Embedding count')
             return [vector(row['embedding']) for row in sorted(rows,key=lambda row:row['index'])]

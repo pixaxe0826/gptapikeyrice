@@ -237,6 +237,9 @@ class RunStore:
             result['progress'] = public_reports(db,run_id)
             plan = db.execute("SELECT payload FROM events WHERE run_id=? AND type='plan.updated' ORDER BY seq DESC LIMIT 1",(run_id,)).fetchone()
             if plan:result['plan']=json.loads(plan['payload'])['steps']
+            decision = db.execute("SELECT payload FROM events WHERE run_id=? AND type='run.decisions' ORDER BY seq DESC LIMIT 1", (run_id,)).fetchone()
+            if decision:
+                result['decisions'] = json.loads(decision['payload'])
             rules = db.execute("SELECT payload FROM events WHERE run_id=? AND type='repository_rules.loaded' ORDER BY seq LIMIT 100",(run_id,))
             result['repository_rules']=[item for row in rules for item in json.loads(row['payload'])['paths']]
         return result

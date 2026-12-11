@@ -70,6 +70,7 @@
     audit=data;nextOffset=data.next_offset??null;more.hidden=nextOffset===null;
     summary.textContent="근거 기록 · "+data.total+"개";
     status.textContent=!data.recorded?"이 답변에는 구조화된 근거 연결 기록이 없습니다.":
+      data.level === "auto" ? (data.answer_current ? "이 작업의 근거를 자동으로 연결했습니다." : "답변이 변경되었습니다.") :
       (data.answer_current?"답변 연결 확인":"답변 변경됨")+" · 인용 대조 "+data.items.filter(i=>i.quote_matches_snapshot).length+"개"+
       (data.quote_mismatches?" · 인용 불일치 "+data.quote_mismatches+"개":"")+
       (data.stale_files?" · 원문 변경 "+data.stale_files+"개":"")+

@@ -1,13 +1,13 @@
 """Live model discovery, optional organization reports, and local token receipts."""
 from copy import deepcopy
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import sqlite3
 import threading
 import time
-from config import validate_model
+from config import provider_for, validate_model
 from provider import APIError, openai_get
 
 
@@ -138,6 +138,11 @@ class AccountService:
             return deepcopy(value)
 
 
+USAGE_PURPOSES = {'chat', 'compaction', 'memory_organization', 'web_search', 'verification', 'embeddings', 'other'}
+BACKGROUND_PURPOSES = {'compaction', 'memory_organization', 'embeddings'}
+USAGE_COUNTERS = ('requests', 'input_tokens', 'output_tokens', 'total_tokens')
+
+
 class UsageLedger:
     """Provider-returned tokens only. No prompts, keys, prices or inferred balance."""
     def __init__(self, directory):
@@ -153,36 +158,61 @@ class UsageLedger:
                 db.execute("INSERT OR IGNORE INTO meta VALUES ('started_at', ?)", (utc_now().isoformat(),))
                 db.execute("""CREATE TABLE IF NOT EXISTS receipts (
                     id TEXT PRIMARY KEY, recorded_at TEXT NOT NULL, model TEXT NOT NULL,
-                    input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL)""")
+                    input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
+                    purpose TEXT NOT NULL DEFAULT 'unclassified')""")
+                if 'purpose' not in {column[1] for column in db.execute("PRAGMA table_info(receipts)")}:
+                    db.execute("ALTER TABLE receipts ADD COLUMN purpose TEXT NOT NULL DEFAULT 'unclassified'")
                 yield db
         finally:
             db.close()
 
-    def record(self, receipt_id, model, usage):
+    def record(self, receipt_id, model, usage, purpose=None):
         if not all(name in usage for name in ("input_tokens", "output_tokens", "total_tokens")):
             return  # Missing usage is unknown, not a zero-token request.
         values = [count(usage[name]) for name in ("input_tokens", "output_tokens", "total_tokens")]
+        if purpose is None:
+            purpose = 'unclassified'
+        else:
+            purpose = purpose.split('.', 1)[0]
+            if purpose == 'tool_loop':
+                purpose = 'chat'
+            if purpose not in USAGE_PURPOSES:
+                purpose = 'other'
         with self.connect() as db:
-            db.execute("INSERT OR IGNORE INTO receipts VALUES (?, ?, ?, ?, ?, ?)",
-                       (receipt_id, utc_now().isoformat(), model, *values))
+            db.execute("""INSERT OR IGNORE INTO receipts
+                (id, recorded_at, model, input_tokens, output_tokens, total_tokens, purpose)
+                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (receipt_id, utc_now().isoformat(), model, *values, purpose))
 
-    def summary(self):
+    def summary(self, period='current'):
         now = utc_now()
-        start, _ = month_window(now)
-        since = datetime.fromtimestamp(start, timezone.utc).isoformat()
+        current = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        if period == 'previous':
+            start = (current - timedelta(days=1)).replace(day=1)
+            end = current
+        elif period == 'current':
+            start = current
+            end = (current + timedelta(days=32)).replace(day=1)
+        else:
+            raise APIError('사용량 조회 기간을 확인하세요.')
         try:
             with self.connect() as db:
-                row = db.execute("""SELECT COUNT(*), COALESCE(SUM(input_tokens),0),
-                    COALESCE(SUM(output_tokens),0), COALESCE(SUM(total_tokens),0)
-                    FROM receipts WHERE recorded_at >= ?""", (since,)).fetchone()
-                started = db.execute("SELECT value FROM meta WHERE name = 'started_at'").fetchone()[0]
-                grouped=db.execute("SELECT model,COUNT(*),SUM(input_tokens),SUM(output_tokens),SUM(total_tokens) "
-                    "FROM receipts WHERE recorded_at >= ? GROUP BY model ORDER BY SUM(total_tokens) DESC LIMIT 100",(since,)).fetchall()
-            from config import provider_for
-            by_model=[{'model':model,'provider':provider_for(model),'requests':requests,
-                       'input_tokens':input_count,'output_tokens':output_count,'total_tokens':total}
-                      for model,requests,input_count,output_count,total in grouped]
-            return dict(zip(("requests", "input_tokens", "output_tokens", "total_tokens"), row),
-                        period=now.strftime("%Y-%m"), started_at=started,by_model=by_model)
+                started = db.execute("SELECT value FROM meta WHERE name='started_at'").fetchone()[0]
+                rows = db.execute("""SELECT model, purpose, COUNT(*), SUM(input_tokens),
+                      SUM(output_tokens), SUM(total_tokens) FROM receipts
+                      WHERE recorded_at >= ? AND recorded_at < ? GROUP BY model, purpose""",
+                      (start.isoformat(), end.isoformat())).fetchall()
         except sqlite3.Error:
             raise APIError("로컬 사용량 기록을 읽지 못했습니다.", 500) from None
+        total = dict.fromkeys(USAGE_COUNTERS, 0)
+        models, purposes = {}, {}
+        for model, purpose, *counts in rows:
+            model_row = models.setdefault(model, dict(model=model, provider=provider_for(model)))
+            purpose_row = purposes.setdefault(purpose, dict(purpose=purpose, background=purpose in BACKGROUND_PURPOSES))
+            for key, count in zip(USAGE_COUNTERS, counts):
+                total[key] += count
+                model_row[key] = model_row.get(key, 0) + count
+                purpose_row[key] = purpose_row.get(key, 0) + count
+        return dict(total, period=start.strftime('%Y-%m'), started_at=started,
+                    by_model=sorted(models.values(), key=lambda row: (-row['total_tokens'], row['model'])),
+                    by_purpose=sorted(purposes.values(), key=lambda row: (-row['total_tokens'], row['purpose'])))

@@ -369,6 +369,8 @@
     } catch (error) { $("reasoning-hint").textContent = error.message; }
   }
 
+  const nonChatModel = /(?:^|[-_:])(?:tts|transcrib\w*|transcription|whisper|audio|realtime|embedding\w*|image\w*|moderation|dall-e|sora|speech|voice|instruct|rerank)(?:$|[-_.:])/i;
+  let otherModelsOpen = false;
   function drawModels() {
     const selected = $("model-id").value;
     const query = $("model-search").value.trim().toLowerCase();
@@ -376,29 +378,48 @@
     const focused = list.contains(document.activeElement) ? document.activeElement.value : null;
     const all = modelData?.models || [];
     const names = [...new Set([selected, ...all.map(model => model.id)])].filter(model => model.toLowerCase().includes(query));
-    const recent = [...new Set([selected, ...prefs.recentModels])].filter(model => names.includes(model));
+    const chat = names.filter(model => !nonChatModel.test(model));
+    const other = names.filter(model => nonChatModel.test(model));
+    const recent = [...new Set([selected, ...prefs.recentModels])].filter(model => chat.includes(model));
     list.replaceChildren();
-    const groups = [
-      ["최근 사용", recent],
-      ["OpenAI", names.filter(model => providerFor(model) === "openai" && !recent.includes(model))],
-      ["Anthropic", names.filter(model => providerFor(model) === "anthropic" && !recent.includes(model))],
-    ];
-    for (const [title, models] of groups) {
-      if (!models.length) continue;
-      const group = document.createElement("div"), heading = document.createElement("span");
-      group.className = "settings-model-group";
-      group.setAttribute("role", "group"); group.setAttribute("aria-label", title);
+    function group(title, models) {
+      const options = document.createElement("div"), heading = document.createElement("span");
+      options.className = "settings-model-group";
+      options.setAttribute("role", "group"); options.setAttribute("aria-label", title);
       heading.textContent = title;
-      group.append(heading);
+      options.append(heading);
       for (const model of models) {
         const label = document.createElement("label"), radio = document.createElement("input");
         label.className = "settings-model-option";
         radio.type = "radio"; radio.name = "account-model"; radio.value = model; radio.checked = model === selected;
         radio.disabled = modelSaving;
         label.append(radio, document.createTextNode(model));
-        group.append(label);
+        options.append(label);
       }
-      list.append(group);
+      return options;
+    }
+    const groups = [
+      ["최근 사용", recent],
+      ["OpenAI", chat.filter(model => providerFor(model) === "openai" && !recent.includes(model))],
+      ["Anthropic", chat.filter(model => providerFor(model) === "anthropic" && !recent.includes(model))],
+    ];
+    for (const [title, models] of groups) if (models.length) list.append(group(title, models));
+    if (other.length) {
+      const options = group("기타 모델", other);
+      options.id = "other-model-options";
+      options.firstElementChild.remove();
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "settings-other-models";
+      button.setAttribute("aria-controls", options.id);
+      button.textContent = `기타 모델 · ${other.length}`;
+      const reveal = open => {
+        options.hidden = !open;
+        button.setAttribute("aria-expanded", String(open));
+      };
+      reveal(otherModelsOpen || !!query || other.includes(selected));
+      button.onclick = () => { otherModelsOpen = options.hidden; reveal(otherModelsOpen); };
+      list.append(button, options);
     }
     if (!names.length) list.textContent = "검색 결과가 없습니다.";
     if (focused) [...list.querySelectorAll("input")].find(input => input.value === focused)?.focus({preventScroll:true});
@@ -499,19 +520,42 @@
   });
 
   const number = value => Number(value).toLocaleString("ko-KR");
+  const purposeLabels = {chat:"대화·도구 실행", compaction:"문맥 정리", memory_organization:"메모리 정리",
+    web_search:"웹 검색", verification:"검증", embeddings:"임베딩", other:"기타", unclassified:"미분류"};
+  let usageTicket = 0;
+  function usageRow(row, title) {
+    const item = document.createElement("li"), name = document.createElement("div"), details = document.createElement("small");
+    name.textContent = title;
+    if (row.background) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = "자동 처리";
+      name.append(" ", badge);
+    }
+    details.textContent = `입력 ${number(row.input_tokens)} · 출력 ${number(row.output_tokens)} · 요청 ${number(row.requests)}건`;
+    item.append(name, details);
+    return item;
+  }
   async function loadLocalUsage() {
-    const usage = await readJSON("/api/usage/local");
-    $("usage-badge").textContent = number(usage.total_tokens) + " 토큰";
-    $("usage-badge").title = usage.period + " · 이 PC에 기록된 토큰";
+    const ticket = ++usageTicket, period = $("usage-window").value;
+    const current = await readJSON("/api/usage/local");
+    const usage = period === "current" ? current : await readJSON("/api/usage/local?period=previous");
+    if (ticket !== usageTicket) return;
+    $("usage-badge").textContent = number(current.total_tokens) + " 토큰";
+    $("usage-badge").title = current.period + " · 이 인스턴스에 기록된 토큰";
     for (const [id, key] of [["local-input","input_tokens"],["local-output","output_tokens"],["local-total","total_tokens"],["local-requests","requests"]]) $(id).textContent = number(usage[key]);
     $("usage-period").textContent = usage.period + " · UTC";
-    const modelRows=(usage.by_model||[]).map(row=>{
-      const item=document.createElement("li");
-      item.textContent=providerLabel(row.model)+" · "+row.model+" · "+number(row.total_tokens)+" 토큰";
-      return item;
-    });
-    $("usage-by-model").replaceChildren(...modelRows);
-    $("local-usage-note").textContent = `${new Date(usage.started_at).toLocaleDateString("ko-KR")} 기록 시작 · 수신한 완료 응답 기준 · 중단 시 누락 가능`;
+    function draw(id, rows) {
+      if (!rows.length) {
+        const empty = document.createElement("li");
+        empty.textContent = "이 기간에 기록된 요청이 없습니다.";
+        rows.push(empty);
+      }
+      $(id).replaceChildren(...rows);
+    }
+    draw("usage-by-purpose", (usage.by_purpose || []).map(row => usageRow(row, purposeLabels[row.purpose] || "기타")));
+    draw("usage-by-model", (usage.by_model || []).map(row => usageRow(row, providerLabel(row.model) + " · " + row.model)));
+    $("local-usage-note").textContent = `${new Date(usage.started_at).toLocaleDateString("ko-KR")} 기록 시작 · 공급자가 토큰 사용량을 반환한 요청 기준`;
   }
   function drawOrganization(data) {
     const saved = data.status !== "admin_required";
@@ -550,6 +594,15 @@
   $("usage").addEventListener("click", () => { closeSidebar(); $("usage-dialog").showModal(); refreshUsage(); });
   $("close-usage").addEventListener("click", () => $("usage-dialog").close());
   $("refresh-usage").addEventListener("click", () => refreshUsage(true));
+  $("usage-window").addEventListener("change", async () => {
+    try {
+      await loadLocalUsage();
+      $("usage-error").hidden = true;
+    } catch (error) {
+      $("usage-error").textContent = error.message;
+      $("usage-error").hidden = false;
+    }
+  });
   const adminKeyDraft = settingsUI.track($("admin-key-form"));
   function setAdminState(saved, message) {
     settingsUI.checked($("admin-key-checked"), $("admin-key-status"), saved, message);

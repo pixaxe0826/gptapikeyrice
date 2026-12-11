@@ -184,6 +184,11 @@
         <section id="settings-page-account" class="settings-page" data-settings-panel="account" aria-labelledby="heading-account" hidden>
           <h3 id="heading-account">계정</h3>
           <div class="setting-card"><div class="setting-fact"><span>접속 방식</span><strong id="account-status">확인 중</strong></div><div id="account-actions" class="setting-actions"></div><p id="account-error" class="settings-error" role="alert"></p></div>
+          <section id="account-sessions" class="setting-card" hidden>
+            <div class="setting-heading"><h3>로그인 세션</h3><button type="button" id="account-revoke-others" data-variant="danger" hidden>다른 기기 모두 로그아웃</button></div>
+            <ul id="account-session-list" class="account-session-list"></ul>
+            <p id="account-session-status" class="setting-status" role="status"></p>
+          </section>
         </section>
         <section id="settings-page-data" class="settings-page" data-settings-panel="data" aria-labelledby="heading-data" hidden>
           <h3 id="heading-data">데이터</h3>
@@ -202,11 +207,12 @@
   </dialog>
   <dialog id="usage-dialog" class="usage-dialog" aria-labelledby="usage-title">
     <div class="dialog-heading"><h2 id="usage-title">사용량</h2><div class="dialog-tools"><button id="refresh-usage" class="icon-button" title="사용량 새로고침" aria-label="사용량 새로고침">↻</button><button id="close-usage" class="icon-button" aria-label="사용량 닫기">×</button></div></div>
-    <div class="usage-heading"><h3>이 GPT Local 인스턴스</h3><span id="usage-period" class="badge"></span></div>
+    <div class="usage-heading"><h3>이 GPT Local 인스턴스</h3><label class="usage-period-control">조회 기간 <select id="usage-window"><option value="current">이번 달</option><option value="previous">지난달</option></select></label><span id="usage-period" class="badge"></span></div>
     <div class="usage-grid">
-      <div class="usage-metric"><span>입력 토큰</span><strong id="local-input">—</strong></div><div class="usage-metric"><span>출력 토큰</span><strong id="local-output">—</strong></div><div class="usage-metric"><span>합계 토큰</span><strong id="local-total">—</strong></div><div class="usage-metric"><span>응답</span><strong id="local-requests">—</strong></div>
+      <div class="usage-metric"><span>입력 토큰</span><strong id="local-input">—</strong></div><div class="usage-metric"><span>출력 토큰</span><strong id="local-output">—</strong></div><div class="usage-metric"><span>합계 토큰</span><strong id="local-total">—</strong></div><div class="usage-metric"><span>요청</span><strong id="local-requests">—</strong></div>
     </div>
-    <ul id="usage-by-model" aria-label="Provider and model usage"></ul>
+    <section class="local-usage-breakdown" aria-labelledby="usage-purpose-heading"><h4 id="usage-purpose-heading">용도별</h4><ul id="usage-by-purpose"></ul></section>
+    <section class="local-usage-breakdown" aria-labelledby="usage-model-heading"><h4 id="usage-model-heading">모델별</h4><ul id="usage-by-model"></ul></section>
     <p id="local-usage-note" class="field-hint">API가 반환한 토큰 기록</p>
     <section class="organization-usage">
       <div class="usage-heading"><h3>조직 전체</h3><span id="organization-status" class="badge">관리자 키 필요</span></div>

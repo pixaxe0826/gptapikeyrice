@@ -127,3 +127,6 @@
 #verification-settings-form input, #verification-settings-form select { width: 100%; box-sizing: border-box; }
 #verification-dynamic { width: auto !important; }
 #verification-model-fields { display: grid; gap: 10px; }
+
+.agent-progress-decisions { list-style: none; padding: 0; margin: 5px 0; color: var(--muted); font-size: var(--font-sm); }
+.agent-progress-decisions:empty { display: none; }

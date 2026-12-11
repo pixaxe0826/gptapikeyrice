@@ -29,6 +29,7 @@
         <div class="setting-heading"><h4>실행 환경</h4><span class="setting-badge">${global ? "전역 기본값" : "프로젝트"}</span></div>
         <p class="setting-help">${global ? "프로젝트에서 따로 설정한 항목은 그 값을 우선합니다." : "이 프로젝트에서 지정한 값은 전역 기본값보다 우선합니다."}</p>
         <label class="setting-field"><span>환경 선택</span><select id="policy-backend"><option value="local">로컬</option><option value="container">컨테이너</option></select></label>
+        ${global ? "" : `<label class="setting-field"><span>근거 수준</span><select id="policy-evidence-level"><option value="auto">자동</option><option value="strict">항상 엄격</option></select><small class="setting-help">자동은 작업 기록을 연결합니다. 항상 엄격은 출처나 인용을 확인하고 답변을 완료합니다.</small></label>`}
         <div id="policy-flags"></div>
         <p id="policy-immediate-status" class="setting-status" role="status"></p>
       </div>
@@ -37,7 +38,8 @@
           <section class="setting-card">
             <div class="setting-heading"><h4>권한 규칙</h4><button type="button" id="policy-add-rule">규칙 추가</button></div>
             <p class="setting-help">위에서부터 먼저 일치하는 규칙을 적용합니다.</p>
-            <div class="policy-rule-scroll" tabindex="0" role="region" aria-label="권한 규칙 표">
+            <p id="policy-rules-empty" class="setting-help" hidden>등록된 권한 규칙이 없습니다.</p>
+            <div id="policy-rule-table" class="policy-rule-scroll" hidden tabindex="0" role="region" aria-label="권한 규칙 표">
               <table><thead><tr><th scope="col">도구</th><th scope="col">명령 패턴</th><th scope="col">인자 패턴</th><th scope="col">결정</th><th scope="col">순서</th></tr></thead><tbody id="policy-rules"></tbody></table>
             </div>
           </section>
@@ -78,6 +80,11 @@
         button.setAttribute("aria-label", name);
         return button;
       }
+      function updateRules() {
+        const empty = !$("policy-rules").rows.length;
+        $("policy-rules-empty").hidden = !empty;
+        $("policy-rule-table").hidden = empty;
+      }
       function addRule(rule = {}) {
         const row = document.createElement("tr");
         const inputs = [
@@ -93,8 +100,9 @@
         const controls = row.insertCell(); controls.className = "policy-order";
         controls.append(action("↑","규칙 위로", () => {row.previousElementSibling?.before(row); draft.update();}),
           action("↓","규칙 아래로", () => {row.nextElementSibling?.after(row); draft.update();}),
-          action("×","규칙 삭제", () => {row.remove(); draft.update();}, "danger"));
+          action("×","규칙 삭제", () => {row.remove(); updateRules(); draft.update();}, "danger"));
         $("policy-rules").append(row);
+        updateRules();
         return inputs[0];
       }
       function addHook(phase = "pre_tool", hook = {}) {
@@ -120,6 +128,7 @@
       function fill(data) {
         $("policy-rules").replaceChildren();
         for (const rule of data.rules || []) addRule(rule);
+        updateRules();
         const execution = data.execution || {}, check = execution.check_command || [];
         $("policy-check-executable").value = check[0] || "";
         $("policy-check-args").value = check.slice(1).join("\n");
@@ -134,6 +143,7 @@
       }
       function immediate(data) {
         $("policy-backend").value = data.execution.backend;
+        if (!global) $("policy-evidence-level").value = data.execution.evidence_level || "auto";
         for (const input of $("policy-flags").querySelectorAll("input")) input.checked = !!data.execution[input.value];
       }
       function structured() {
@@ -182,6 +192,7 @@
         busy = true;
         status(statusId, "저장 중…");
         const controls = [$("policy-save"), $("policy-backend"), ...$("policy-flags").querySelectorAll("input")];
+        if (!global) controls.push($("policy-evidence-level"));
         for (const input of controls) input.disabled = true;
         try {
           const id = projectId;
@@ -217,6 +228,7 @@
         row.append(label,input); $("policy-flags").append(row);
       }
       $("policy-backend").onchange = event => apply("backend", event.target.value);
+      if (!global) $("policy-evidence-level").onchange = event => apply("evidence_level", event.target.value);
       form.onsubmit = async event => {
         event.preventDefault();
         try {

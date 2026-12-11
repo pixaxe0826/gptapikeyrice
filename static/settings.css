@@ -133,3 +133,15 @@
   .settings-surface .policy-rule-scroll :is(input,select) { min-width: 0; }
   .settings-surface .policy-rule-scroll td.policy-order { display: flex; grid-column: 1 / -1; }
 }
+
+.account-session-list { list-style: none; margin: 0; padding: 0; }
+.account-session-list li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 10px 0; }
+.account-session-list li + li { border-top: 1px solid var(--setting-line); }
+.account-session-list .setting-badge { margin-inline-start: 8px; }
+.account-session-list small { display: block; margin-top: 4px; }
+
+.settings-surface .settings-other-models { width: 100%; margin-block: 5px; text-align: start; }
+.settings-other-models::after { content: "＋"; float: inline-end; }
+.settings-other-models[aria-expanded="true"]::after { content: "−"; }
+.settings-surface .policy-rule-scroll table { width: 100%; border-collapse: separate; border-spacing: 8px 5px; }
+.settings-surface .policy-rule-scroll th { text-align: start; padding-inline: 4px; font-size: var(--font-ui); white-space: nowrap; }

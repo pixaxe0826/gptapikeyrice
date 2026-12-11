@@ -165,8 +165,9 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(self.router.evidence.listing(later)['total'])
 
     def test_unobserved_new_task_still_requires_explicit_unverified_finish(self):
-        self.run['config']['evidence_required']=True
-        self.server.agent.store.update(self.run['id'],config=self.run['config'])
+        self.router.projects.configure(self.project['id'], {'evidence_level': 'strict'})
+        self.run['config'].update(self.router.run_config(self.project['id']))
+        self.server.agent.store.update(self.run['id'], config=self.run['config'])
         calls=[]
         def generate(history,config,*args,**kwargs):
             calls.append(1)
@@ -179,13 +180,39 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(result['status'],'completed',result['note']);self.assertIn('미확인',result['content'])
         self.assertEqual(len(calls),2)
 
+    def test_plain_greeting_finishes_without_retry(self):
+        calls = []
+        def generate(history, config, *args, **kwargs):
+            calls.append(history[:])
+            return {'id':str(uuid4()), 'items':[], 'calls':[], 'text':'안녕하세요!', 'usage':{}}
+        self.server.agent.transport = NS(generate=generate)
+        self.server.agent.execute(self.run['id'])
+        final = self.server.agent.store.public(self.run['id'])
+        self.assertEqual((final['status'], final['content'], final['step']), ('completed', '안녕하세요!', 1))
+        self.assertEqual(final['decisions']['evidence_level'], 'none')
+        self.assertEqual(len(calls), 1)
+
+    def test_research_and_verification_requests_select_strict(self):
+        from agent.evidence import evidence_level
+        for prompt in ('이 주장을 검증해 줘.', '원문과 출처를 보여 줘.', 'Verify this claim.'):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(evidence_level({'prompt': prompt, 'evidence_level': 'auto'}), 'strict')
+        self.assertEqual(evidence_level({'prompt': 'hello.py를 실행해서 출력이 맞는지 확인해 줘.'}), 'auto')
+
+    def test_auto_links_tool_evidence_without_a_structured_final_round(self):
+        self.run_native('auto')
+
     def run_native(self,mode):
+        if mode != 'auto':
+            self.router.projects.configure(self.project['id'], {'evidence_level': 'strict'})
+            self.run['config'].update(self.router.run_config(self.project['id']))
+            self.server.agent.store.update(self.run['id'], config=self.run['config'])
         seen=[];quality=[]
         def generate(history,config,*args,**kwargs):
             seen.append(history);quality.append((config['model'],config['reasoning_effort'],config['max_output_tokens']))
             outputs=[json.loads(x['output']) for x in history if x.get('type')=='function_call_output']
             if not outputs:spec=('read_file',{'path':'rules.md','offset':2,'limit':1})
-            elif mode=='refuse' or mode=='repair' and len(seen)==2:
+            elif mode in ('auto','refuse') or mode=='repair' and len(seen)==2:
                 return {'id':str(uuid4()),'model':config['model'],'items':[],'calls':[],'text':'Unsupported plain answer','usage':{}}
             else:spec=('finish_answer',{'sections':[self.section(outputs[0]['evidence'][0]['id'])]})
             call={'type':'function_call','name':spec[0],'call_id':str(uuid4()),'arguments':json.dumps(spec[1])}
@@ -197,7 +224,12 @@ class EvidenceTests(unittest.TestCase):
         else:self.assertIn('/api/evidence/',final['content'])
         with self.server.agent.store.connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM tool_calls WHERE run_id=? AND name='read_file'",(self.run['id'],)).fetchone()[0],1)
-        self.assertEqual(len(seen),2 if mode=='grounded' else 3)
+        self.assertEqual(len(seen),2 if mode in ('grounded','auto') else 3)
+        if mode == 'auto':
+            audit = self.router.evidence.audit(self.chat['id'], self.run['answer_id'])
+            self.assertEqual(audit['level'], 'auto')
+            self.assertTrue(audit['answer_current'])
+            self.assertEqual(audit['sources'][0]['kind'], 'local_document')
         self.assertTrue(all(q==('gpt-6.1-sol','xhigh',128000) for q in quality))
 
 
