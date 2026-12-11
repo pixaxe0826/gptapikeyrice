@@ -1,4 +1,5 @@
 """Responses transport preserving replay items; partial calls never execute."""
+import hashlib
 import json
 import socket
 from urllib import error, request
@@ -20,8 +21,14 @@ class ResponsesTransport:
     def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream, purpose='tool_loop'):
         validate_model(config['model'])
         validate_effort(config['reasoning_effort'], config['model'])
-        body = {'model':config['model'], 'input':history, 'stream':True, 'store':False,
+        replay = [item for item in history
+                  if item.get('type') != 'reasoning' or item.get('encrypted_content')]
+        body = {'model':config['model'], 'input':replay, 'stream':True, 'store':False,
+                'include':['reasoning.encrypted_content'],
                 'max_output_tokens':config['max_output_tokens'], 'instructions':instructions}
+        if config.get('chat_id'):
+            cache_id = hashlib.sha256(config['chat_id'].encode()).hexdigest()[:32]
+            body['prompt_cache_key'] = 'gpt-local:' + cache_id
         if tools:
             body['tools'] = tools
             if any(t.get('type') in ('function','custom') for t in tools):body['parallel_tool_calls'] = True

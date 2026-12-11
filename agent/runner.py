@@ -250,6 +250,7 @@ class RunManager:
     def execute(self, run_id):
         run=self.store.get(run_id); config=run['config']; history=deepcopy(run['history'])
         if run['status'] in TERMINAL:return
+        config['chat_id'] = run['chat_id']
         final_text='';published=False;grounding_retries=0;completion_retries=0
         decision = {'evidence_level': evidence_level(config)}
         tools_used = False
