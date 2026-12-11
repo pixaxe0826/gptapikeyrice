@@ -13,6 +13,7 @@ from runtime_paths import tls_context
 from .evidence import safe_url
 from .files import redact, register_secret
 from .store import encode
+from .context import RUN_CONTEXT_PREFIX
 from .transport import Cancelled
 
 BASE = 'https://api.anthropic.com/v1'
@@ -215,6 +216,27 @@ def tools_for(tools):
     return output
 
 
+def cached_request(body):
+    """Mark stable Claude prompt boundaries and advance the conversation breakpoint."""
+    payload = deepcopy(body)
+    marker = {'type': 'ephemeral'}
+    if payload.get('tools'):
+        payload['tools'][-1]['cache_control'] = marker
+    if payload.get('system'):
+        payload['system'] = [dict(text_block(payload['system']), cache_control=marker)]
+    messages = payload['messages']
+    blocks = [block for message in messages for block in message['content']]
+    context = next((block for block in blocks if block['type'] == 'text'
+                    and block['text'].startswith(RUN_CONTEXT_PREFIX)), None)
+    if context is not None:
+        context['cache_control'] = marker
+    tail = next((block for block in reversed(blocks)
+                 if block['type'] in ('text', 'tool_result', 'tool_use', 'image')), None)
+    if tail is not None:
+        tail['cache_control'] = marker
+    return payload
+
+
 def usage_for(value):
     usage = {}
     components = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
@@ -354,7 +376,7 @@ class ClaudeTransport:
         try:
             for _ in range(5):
                 if cancelled():raise Cancelled()
-                upstream=open_request(key,'/messages',body,timeout=180)
+                upstream=open_request(key,'/messages',cached_request(body),timeout=180)
                 set_upstream(upstream)
                 try:
                     message=collect(upstream,on_delta,cancelled)
