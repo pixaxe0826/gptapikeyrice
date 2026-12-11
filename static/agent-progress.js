@@ -68,7 +68,7 @@
     actions.append(ui.button("이번만 허용",()=>decide(true,false),"primary"),ui.button("거절",()=>decide(false,false),"danger"));
     if(full&&value.tool==="git_push")actions.append(ui.button("프로젝트에서 허용",()=>decide(true,true)));
     if(!full)actions.append(ui.button("자세히",()=>{
-      workspace.open(true,false);workspace.selectTab("commands");
+      workspace.open(true,false);workspace.selectTab("activity");
       document.querySelector(`#agent-approvals [data-approval="${CSS.escape(value.id)}"] button`)?.focus();
     }));
     card.append(actions,status);return card;
@@ -166,6 +166,19 @@
         state.drawn=state.revision;
       }
     }
+    const activity=document.getElementById("agent-activity-log");
+    if(activity&&window.GPTWorkspace.tab==="activity") {
+      const last=current?[...current.entries.values()].slice(-12).reverse():[];
+      const lines=[current?.lastLabel||"이 대화의 작업 진행과 승인 요청을 확인합니다.",...last.map(entry=>entry.text)];
+      const key=lines.join("\n");
+      if(activity.dataset.lines!==key){
+        activity.dataset.lines=key;
+        const heading=document.createElement("h4");heading.textContent=lines.shift();
+        const list=document.createElement("ul");list.className="setting-list";
+        for(const text of lines){const row=document.createElement("li");row.textContent=text;list.append(row);}
+        activity.replaceChildren(heading,list);
+      }
+    }
     if(detailCards) {
       const ids=pendingDetails.map(([,value])=>value.id).join(",");
       if(detailCards.dataset.ids!==ids) {
@@ -213,5 +226,6 @@
     state.connectionLost=item.type==="connection.error";
     draw();
   });
+  window.addEventListener("gpt-agent-panel-refresh",event=>{if(event.detail.tab==="activity")draw();});
   setInterval(draw,1000);
 })();

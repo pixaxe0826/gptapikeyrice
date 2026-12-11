@@ -699,6 +699,25 @@ class ToolRouter:
             project=self.mcp.scope(query.get('project_id',[None])[0])
             scope='' if query.get('scope',['project'])[0]=='global' else project
             handler.json({'servers':self.mcp.listing(project,scope)});return True
+        if path=='/api/projects/overview':
+            project = self.projects.get(query.get('project_id',[''])[0])
+            project_id = project['id']
+            git = {}
+            if project['config']['commands']:
+                try:
+                    git = self.git.status(project_id, 'manual:overview:'+str(uuid4()))
+                except APIError as exc:
+                    git = {'stderr':exc.message}
+            handler.json({
+                'project':project, 'git':git, 'github_connected':self.github.available(),
+                'mcp_count':sum(config['enabled'] for config, _ in self.mcp.effective(project_id).values()),
+                'plugin_count':len(self.plugins.effective(project_id)),
+            })
+            return True
+        if path=='/api/projects/rules':
+            project_id = query.get('project_id',[''])[0]
+            handler.json({'rules':repository_rules.load(self.files,project_id)})
+            return True
         if path=='/api/projects/backend':
             handler.json(self.backends.status(query.get('project_id',[''])[0]));return True
         if path=='/api/policy':

@@ -105,9 +105,6 @@
   function scopePanels({tab, label, home, page = "integrations", view = tab, mount}) {
     const global = document.getElementById(home);
     const workspace = window.GPTWorkspace;
-    const nav = button(label, null);
-    nav.dataset.tab = tab;
-    document.getElementById("agent-tabs").append(nav);
     const project = document.createElement("section");
     project.id = "agent-" + tab;
     project.className = "agent-section settings-surface";
@@ -115,7 +112,7 @@
     const projectHeading = document.createElement("div");
     projectHeading.className = "setting-heading";
     const title = document.createElement("h3");
-    title.textContent = "프로젝트 · " + label;
+    title.textContent = label;
     const globalLink = button("전역 설정 열기", async () => {
       if (await discard(project)) window.dispatchEvent(new CustomEvent("gpt-settings-open", {detail:{section:page, integration:view}}));
     });
