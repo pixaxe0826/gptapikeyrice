@@ -52,7 +52,7 @@ def execution_changes(body):
 
 
 def execution_config(raw, defaults=None):
-    return EXECUTION_DEFAULTS | (defaults or {}) | {'permission_rules': []} | json.loads(raw)
+    return EXECUTION_DEFAULTS | (defaults or {}) | {'permission_rules': [], 'sandbox_read_paths': []} | json.loads(raw)
 
 
 class Workspaces:
@@ -176,8 +176,13 @@ class Workspaces:
         return self.get(project_id)
 
     def configure(self, project_id, body):
-        project_id = self.get(project_id)['id']
+        project = self.get(project_id)
+        project_id = project['id']
         changes = execution_changes(body)
+        if 'sandbox_read_paths' in body:
+            from .sandbox import read_paths
+            paths = read_paths(body['sandbox_read_paths'], Path(project['root']).resolve(), self.private)
+            changes['sandbox_read_paths'] = [str(path) for path in paths]
         if 'permission_rules' in body:
             changes['permission_rules'] = rules(body['permission_rules'])
         with self.store.connect() as db:

@@ -56,6 +56,7 @@
           <section class="setting-card">
             <h4>실행 한도</h4>
             <label class="setting-field"><span>컨테이너 이미지</span><input id="policy-image" placeholder="python:3.12-bookworm"></label>
+            ${global ? "" : `<label class="setting-field"><span>추가 읽기 경로</span><textarea id="policy-read-paths" rows="2" spellcheck="false"></textarea><small class="setting-help">Linux 샌드박스에서 읽을 호스트 데이터 폴더입니다. 절대 경로를 한 줄에 하나씩 입력하세요. 비워 두면 추가로 허용하는 폴더가 없습니다.</small></label>`}
             <label class="setting-field"><span>저장소 지도 토큰</span><input id="policy-map-tokens" type="number" min="128" max="4096" required><small class="setting-help">작업 시작 시 전송하는 코드 정의의 예상 토큰 한도입니다.</small></label>
             <div class="settings-grid">
               <label class="setting-field"><span>작업 점검 간격</span><input id="policy-steps" type="number" min="1" max="100" required></label>
@@ -136,6 +137,7 @@
         $("policy-hook-rows").replaceChildren();
         for (const [phase,hooks] of Object.entries(execution.hooks || {})) for (const hook of hooks) addHook(phase,hook);
         $("policy-image").value = execution.container_image || "";
+        if (!global) $("policy-read-paths").value = (execution.sandbox_read_paths || []).join("\n");
         $("policy-map-tokens").value = execution.repo_map_tokens ?? 1024;
         $("policy-steps").value = execution.max_steps ?? "";
         $("policy-total").value = execution.max_total_steps ?? "";
@@ -150,7 +152,7 @@
         sandbox.disabled = info && !info.sandbox_available && backend !== "sandbox";
         const isolation = backend === "sandbox"
           ? info?.sandbox_available
-            ? "bubblewrap · 프로젝트에만 쓰기 · 앱 데이터 숨김 · " + (data.execution.internet ? "인터넷 허용" : "네트워크 차단")
+            ? "bubblewrap · 프로젝트 쓰기 · 홈과 호스트 데이터 숨김 · " + (data.execution.internet ? "인터넷 허용" : "네트워크 차단")
             : info?.sandbox_reason
           : info && !info.sandbox_available ? info.sandbox_reason : "";
         $("policy-isolation").textContent = isolation || "";
@@ -171,6 +173,7 @@
         }
         const check = $("policy-check-executable").value;
         return {rules, execution:{
+          ...(!global && {sandbox_read_paths:lines($("policy-read-paths").value).map(path => path.trim()).filter(Boolean)}),
           hooks, check_command:check ? [check, ...lines($("policy-check-args").value)] : [],
           repo_map_tokens:Number($("policy-map-tokens").value), container_image:$("policy-image").value, max_steps:Number($("policy-steps").value), max_total_steps:Number($("policy-total").value),
         }};

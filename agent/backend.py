@@ -74,7 +74,7 @@ class SandboxBackend(LocalBackend):
     def exec(self, project_id, run_id, argv, cwd='.', timeout_seconds=120, background=False, wait_seconds=None):
         from pathlib import Path
         from provider import APIError
-        from .sandbox import availability, command_prefix
+        from .sandbox import availability, command_prefix, layout
 
         project = self.files.projects.get(project_id)
         if not project['config']['commands']:
@@ -84,10 +84,11 @@ class SandboxBackend(LocalBackend):
             raise APIError(reason, 503)
         root = Path(project['root']).resolve()
         workdir = self.files.path(project_id, cwd, directory=True)
-        command = command_prefix(engine, root, self.files.projects.private, workdir,
-                                 internet=project['config']['internet'])
-        return self.processes.start(project_id, run_id, argv, cwd, timeout_seconds, background,
-                                    wait_seconds=wait_seconds, executable_prefix=command)
+        mount_layout = layout(root, self.files.projects.private, project['config']['sandbox_read_paths'])
+        command = command_prefix(engine, workdir, internet=project['config']['internet'], mount_layout=mount_layout)
+        result = self.processes.start(project_id, run_id, argv, cwd, timeout_seconds, background,
+                                      wait_seconds=wait_seconds, executable_prefix=command)
+        return dict(result, sandbox_mounts=[mount.info() for mount in mount_layout[0]])
 
     def shell(self, project_id, run_id, script, **args):
         return self.exec(project_id, run_id, ['bash', '-c', script], **args)
@@ -104,9 +105,25 @@ class Backends:
         return {'local':self.local, 'container':self.container, 'sandbox':self.sandbox}[config['backend']]
 
     def status(self, project_id):
+        from pathlib import Path
+        from provider import APIError
+        from .sandbox import HOME, layout
+
+        projects = self.local.files.projects
+        project = projects.get(project_id)
+        settings = project['config']
         backend = self.for_project(project_id)
-        settings = self.local.files.projects.get(project_id)['config']
-        return dict(self.describe(settings), backend=backend.name, isolation=backend.isolation)
+        result = dict(self.describe(settings), backend=backend.name, isolation=backend.isolation)
+        if backend.name == 'sandbox' and result['available']:
+            try:
+                mounts, search = layout(Path(project['root']).resolve(), projects.private,
+                                        settings['sandbox_read_paths'])
+            except APIError as exc:
+                result.update(available=False, sandbox_reason=exc.message)
+            else:
+                result.update(sandbox_mounts=[mount.info() for mount in mounts],
+                              sandbox_path=search, sandbox_home=str(HOME))
+        return result
 
     def describe(self, settings):
         from .sandbox import availability
