@@ -204,3 +204,35 @@ class WorkersTests(TestCase):
         result=self.batches(parent['history'])[0]['results'][0]['envelope']
         self.assertEqual(result['status'],'partial')
         self.assertIn('unattended',str(result['checks']))
+
+    def test_compaction_retains_task_ledger_and_result_lookup(self):
+        observed=[]
+        original=self.router.compact
+
+        def compact(history, run, manager):
+            if run['step']==3:
+                return [item for item in history
+                        if not str(item.get('content','')).startswith('[Harness worker batch.')]
+            return original(history,run,manager)
+
+        def generate(history,config,tools,*unused,purpose):
+            model=config['model']
+            if purpose=='subagent':
+                return response(model,'report_result',report())
+            observed.append(history[:])
+            if len(observed)==1:
+                return response(model,'spawn_tasks',{'tasks':[contract()]})
+            if len(observed)==2:
+                return response(model,'list_tasks',{})
+            return response(model,text='Kept the task ledger.')
+
+        self.router.compact=compact
+        self.manager.transport.generate=generate
+        parent=self.finish(self.start())
+        self.assertEqual(parent['status'],'completed',parent['note'])
+        self.assertFalse(self.batches(observed[2]))
+        child=self.manager.workers.children(parent['id'])[0]
+        artifact=f"{child['id']}:{child['generation']}"
+        self.assertIn(artifact,str(observed[2]))
+        self.assertEqual(self.manager.workers.call(parent,'read_task_artifact',
+                        {'task_key':child['task_key'],'artifact_id':artifact})['envelope'],report())

@@ -127,3 +127,18 @@ commands and project completion checks run through the configured backend.
 
 This entry point serves a local editor process. A relay from another PC to odyssey
 requires a separate transport and authentication design.
+
+## Delegated headless runs
+
+Use `python app.py run --project /path/to/project --prompt "Review this change" --subagents`.
+The chat toggle and headless flag both start with delegation off. Worker profiles and the
+1–4 per-parent concurrency limit are configurable globally and per project in Settings.
+Workers inherit their parent's execution backend, Internet access and approval policy.
+Include the entire private GPT Local data directory in a stopped-service backup so the
+agent journal and undelivered results are saved together. A restart reports interrupted
+workers and can deliver results that were already saved without replaying provider requests.
+
+Run the disposable synthetic benchmark with the service Python and installed provider
+credentials. For example, from the checkout: `PYTHONPATH=. python scripts/benchmark_workers.py
+/path/to/gpt-local-data`. This makes paid requests through the configured provider.
+The fixture repositories and trial data are removed when the process exits.
