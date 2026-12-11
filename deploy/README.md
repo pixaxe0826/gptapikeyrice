@@ -110,3 +110,20 @@ Docker 없이 소스 실행은 Python 3.10+에서 bash start.sh로 시작합니�
 프로젝트 미리보기는 메인 앱과 분리된 origin의 3001 게이트웨이를 사용합니다. 기본 SSH 터널은 두 포트를 전달하며 HTTPS 구성은 preview 도메인을 사용합니다. 공개 미리보기는 추측하기 어려운 임시 URL을 가진 사람에게 열리므로 URL을 공유하면 해당 결과도 공유됩니다. 이 원격 모드에서는 프로젝트들이 하나의 preview origin을 사용하므로 브라우저 localStorage는 공유됩니다. 데스크톱의 프로젝트별 독립 origin은 유지합니다. 생성한 코드가 메인 앱의 쿠키·API를 읽지 못하도록 두 origin을 합치지 마세요. 서버 내부 Chromium은 계속 프로젝트별 독립 origin에서 DOM·스크린샷을 검사합니다.
 
 Git 인증은 컨테이너/서비스 계정에 별도 설정합니다. 호스트의 SSH 키 전체나 Docker 소켓을 앱에 자동 공유하지 않습니다. 기존 프로젝트 연결이 필요하면 본인이 선택한 디렉터리만 추가 볼륨으로 /workspace/프로젝트에 연결하세요.
+
+## Local editor integration via ACP
+
+Set up the provider key and model in GPT Local, then exit the app so its data directory
+is available to the editor process. Configure the editor's ACP command to launch
+`python app.py acp --data-dir /path/to/gpt-local-data` from the checkout, using the same
+Python environment that runs GPT Local. The data directory must belong to the local
+OS user. ACP uses the selected model and credentials already stored there.
+
+The stdio connection supports ACP v1 text prompts, tool updates, Plan updates, usage
+and per-tool approval. Compatible clients can supply editor buffers and run foreground
+commands where the project uses the local backend and allows internet access. GPT Local
+keeps edits on its normal versioned file path so they produce checkpoints. Sandboxed
+commands and project completion checks run through the configured backend.
+
+This entry point serves a local editor process. A relay from another PC to odyssey
+requires a separate transport and authentication design.

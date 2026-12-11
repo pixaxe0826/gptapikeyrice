@@ -93,7 +93,7 @@ class Evidence:
             with self.store.connect() as db:
                 generated=db.execute('SELECT f.id FROM file_changes f JOIN runs r ON r.id=f.run_id WHERE f.project_id=? AND f.path=? AND f.after_hash=? LIMIT 1',
                     (run['project_id'],data['path'],data.get('content_hash'))).fetchone()
-            meta['origin']='agent_generated' if generated else 'project_document'
+            meta['origin']='editor_buffer' if data.get('editor_buffer') else 'agent_generated' if generated else 'project_document'
             try:s=path.stat();meta['version']=[s.st_size,s.st_mtime_ns]
             except OSError:pass
         elif status=='succeeded' and name in ('fetch_url','browser_open','browser_snapshot') and data.get('text') is not None:
