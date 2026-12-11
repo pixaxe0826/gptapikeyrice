@@ -1,7 +1,7 @@
 "use strict";
 (() => {
   const agent=window.GPTAgent, $=id=>document.getElementById(id);
-  let currentProject=null, chatId=null, openedFile=null, selectedTab="overview";
+  let currentProject=null, chatId=null, selectedTab="overview";
   const automaticLabel="이 대화 전용 폴더 (자동)";
   agent.projectForChat=id=>window.GPTProjects.projectForChat(id);
   const areas={
@@ -30,7 +30,10 @@
     <section id="agent-rules" class="agent-section" hidden></section>
     <section id="agent-activity" class="agent-section" hidden><div id="agent-activity-log" class="setting-card"></div><div id="agent-approvals"></div></section>
     <section id="agent-checkpoints" class="agent-section" hidden></section>
-    <section id="agent-files" class="agent-section"><div class="agent-actions"><button id="agent-new-file">새 파일</button><button id="agent-upload">업로드</button><button id="agent-download-project">ZIP</button></div><input id="agent-upload-input" type="file" multiple hidden><div id="agent-file-tree" class="agent-file-tree"></div><div id="agent-editor-wrap" hidden><div class="agent-editor-heading"><strong id="agent-file-name"></strong><button id="agent-save-file">저장</button><button id="agent-download-file">다운로드</button></div><textarea id="agent-editor" spellcheck="false" aria-label="파일 편집기"></textarea></div></section>
+    <section id="agent-files" class="agent-section"><div class="agent-actions"><button id="agent-new-file">새 파일</button><button id="agent-upload">업로드</button><button id="agent-download-project">ZIP</button></div><input id="agent-upload-input" type="file" multiple hidden><div id="agent-file-tree" class="agent-file-tree"></div><div id="agent-editor-wrap" hidden><div class="agent-editor-heading"><strong id="agent-file-name"></strong><span id="agent-editor-dirty" class="setting-badge" hidden>미저장</span><span id="agent-editor-language" class="setting-badge"></span></div>
+      <div class="setting-actions editor-actions"><button id="agent-save-file" data-variant="primary">저장</button><button id="agent-editor-search">찾기·바꾸기</button><button id="agent-editor-format" disabled>정리</button><button id="agent-download-file">다운로드</button></div>
+      <p id="agent-editor-status" class="setting-status" role="status"></p><div id="agent-editor"></div>
+      <section class="setting-card editor-problems"><h4>문제</h4><p id="agent-editor-checkers" class="setting-help" role="status"></p><ul id="agent-editor-problems" class="setting-list"></ul></section></div></section>
     <section id="agent-changes" class="agent-section" hidden><div id="agent-change-list"></div><pre id="agent-diff"></pre></section>
   `;
   document.body.append(panel);
@@ -80,12 +83,18 @@
   }
   function notice(text){$("agent-alert").textContent=text;$("agent-alert").hidden=!text;}
   async function action(work){try{notice("");return await work();}catch(error){notice(error.message);return null;}}
-  function open(value=true,refreshPanel=true){panel.hidden=!value;document.body.classList.toggle("agent-panel-open",value);if(value&&refreshPanel)return refresh();}
+  function open(value=true,refreshPanel=true,confirmed=false){
+    if(!value&&!panel.hidden&&selectedTab==="files"&&!confirmed&&window.GPTFileEditor?.dirty())
+      return window.GPTFileEditor.leave().then(ok=>ok?open(false,refreshPanel,true):false);
+    panel.hidden=!value;document.body.classList.toggle("agent-panel-open",value);if(value&&refreshPanel)return refresh();}
   button.onclick=()=>open(panel.hidden);$("agent-close").onclick=()=>open(false);
   $("agent-refresh").onclick=()=>refresh();
   $("agent-new-project").onclick=()=>window.GPTProjects.openSettings();
   $("agent-project").onchange=()=>action(async()=>{
     const chosen=$("agent-project").value||null, chat=chatId;
+    if(window.GPTFileEditor?.dirty()&&!await window.GPTFileEditor.leave()){
+      await projects();return;
+    }
     if(chat){
       try{const project=await window.GPTProjects.assign(chat,chosen);if(chatId===chat)setViewProject(project.id);}
       finally{if(chatId===chat)await refresh();}
@@ -120,26 +129,13 @@
     }
     if(next_cursor){const more=document.createElement('button');more.textContent='더 보기';more.onclick=()=>action(async()=>{more.remove();await files(next_cursor);});tree.append(more);}
   }
-  async function readFile(path){
-    const projectId=currentProject;
-    const file=await agent.api(`/api/files/read?project_id=${projectId}&path=${encodeURIComponent(path)}&limit=2000`);
-    if(projectId!==currentProject)return;
-    openedFile=file;$("agent-file-name").textContent=path;$("agent-editor").value=file.content;
-    $("agent-editor-wrap").hidden=false;$("agent-save-file").disabled=file.truncated||file.redacted;
-    if(file.redacted)notice("비밀값을 가린 읽기 전용 보기입니다.");
-    if(file.truncated)notice("일부 내용만 표시 중입니다. 전체 파일은 다운로드할 수 있습니다.");
+  function readFile(path){
+    return window.GPTFileEditor.open(currentProject,path);
   }
-  $("agent-new-file").onclick=()=>{
+  $("agent-new-file").onclick=()=>action(async()=>{
     if(!currentProject){notice("작업 공간 상단에서 프로젝트를 선택하거나 ＋로 만드세요.");return;}
-    const path=prompt("새 파일 경로");if(!path)return;
-    openedFile={path,content_hash:null};$("agent-file-name").textContent=path;$("agent-editor").value="";$("agent-editor-wrap").hidden=false;$("agent-save-file").disabled=false;
-  };
-  $("agent-save-file").onclick=()=>action(async()=>{
-    if(!openedFile)return;
-    const projectId=currentProject,file=openedFile;
-    const value=await agent.api("/api/files/write",{project_id:projectId,path:file.path,content:$("agent-editor").value,expected_hash:file.content_hash});
-    if(projectId!==currentProject||openedFile!==file)return;
-    file.content_hash=value.content_hash;notice("저장됨");await files();
+    const path=prompt("새 파일 경로");
+    if(path)await window.GPTFileEditor.open(currentProject,path,true);
   });
   $("agent-upload").onclick=()=>{if(currentProject)$("agent-upload-input").click();else notice("작업 공간 상단에서 프로젝트를 선택하거나 ＋로 만드세요.");};
   async function uploadFiles(files){return action(async()=>{
@@ -155,7 +151,6 @@
   $("agent-upload-input").onchange=async event=>{await uploadFiles(event.target.files);event.target.value="";};
   $("agent-files").ondragover=event=>{if(event.dataTransfer.types.includes('Files')){event.preventDefault();event.stopPropagation();}};
   $("agent-files").ondrop=event=>{if(event.dataTransfer.files.length){event.preventDefault();event.stopPropagation();uploadFiles(event.dataTransfer.files);}};
-  $("agent-download-file").onclick=()=>{if(openedFile)location.href=`/api/files/download?project_id=${currentProject}&path=${encodeURIComponent(openedFile.path)}`;};
   $("agent-download-project").onclick=()=>{if(currentProject)location.href="/api/projects/download?project_id="+currentProject;};
   async function changes(){
     const list=$("agent-change-list");list.replaceChildren();$("agent-diff").textContent="";
@@ -196,7 +191,11 @@
     for(const button of $("agent-connections-nav").children)
       button.setAttribute("aria-current",String(button.dataset.connectionView===connection));
   }
-  function selectTab(tab, refreshPanel=true){
+  function selectTab(tab, refreshPanel=true, confirmed=false){
+    if(!panel.hidden&&selectedTab==="files"&&tab!=="files"&&!confirmed&&window.GPTFileEditor?.dirty()){
+      picker.value="files";
+      return window.GPTFileEditor.leave().then(ok=>ok?selectTab(tab,refreshPanel,true):false);
+    }
     if(tab==="connections")tab=connection;
     if(connectionTabs.has(tab))connection=tab;
     const key=connectionTabs.has(tab)?"connections":tab;
@@ -219,13 +218,16 @@
   selectTab("overview",false);
   async function refresh(){return action(async()=>{await projects();if(selectedTab==="files")await files();if(selectedTab==="changes")await changes();window.dispatchEvent(new CustomEvent("gpt-agent-panel-refresh",{detail:{projectId:currentProject,tab:selectedTab}}));});}
   function setViewProject(projectId){
-    if(currentProject!==projectId){openedFile=null;$("agent-editor-wrap").hidden=true;}
+    if(currentProject!==projectId)window.GPTFileEditor?.showProject(projectId);
     currentProject=projectId;
     if(!panel.hidden)refresh();
   }
   window.GPTWorkspace={get projectId(){return currentProject;},get chatId(){return chatId;},get tab(){return selectedTab;},panel,notice,action,refresh,selectTab,open,setViewProject,shortPath,readFile,showDiff,automaticLabel};
   panel.addEventListener("keydown",event=>{
-    if(event.key==="Escape"&&!event.defaultPrevented){event.preventDefault();open(false);button.focus();}
+    if(event.key==="Escape"&&!event.defaultPrevented){
+      event.preventDefault();
+      Promise.resolve(open(false)).then(ok=>{if(ok!==false)button.focus();});
+    }
   });
   window.addEventListener("gpt-agent-chat",event=>{
     chatId=event.detail.chatId;

@@ -207,6 +207,8 @@ class ToolRouter:
         self.previews=Previews(self.files,self.processes)
         self.browser=Browser(self.store,self.previews,self.projects)
         self.backends=Backends(self.files,self.processes,self.browser)
+        from .editor import EditorTools
+        self.editor = EditorTools(self.files, self.backends)
         self.backend=self.backends.local
         self.git.backends=self.backends
         self.github=GitHub(getattr(manager.server,'github_store',None))
@@ -959,6 +961,9 @@ class ToolRouter:
                 project=self.projects.assign(chat_id,body.get('project_id'),body['expected_project_id'],chat['title'])
             handler.json({'project':project,'chat_id':chat_id});return True
         if path=='/api/projects/config':handler.json({'project':self.projects.configure(body.get('project_id'),body)});return True
+        if path in ('/api/files/editor/check', '/api/files/editor/format', '/api/files/editor/compare'):
+            handler.json(self.editor.execute(path.rsplit('/',1)[-1],body))
+            return True
         if path=='/api/files/write':
             handler.json(self.files.write(body.get('project_id'),body.get('path'),body.get('content'),body.get('expected_hash')));return True
         if path=='/api/files/upload':
