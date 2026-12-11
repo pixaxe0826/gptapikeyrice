@@ -3,15 +3,13 @@
   const agent = window.GPTAgent, workspace = window.GPTWorkspace, ui = window.GPTSettings;
   const $ = id => document.getElementById(id);
   let selectedCommand = null, project = null, gitState = null;
-  function tab(name, label, html) {
-    const button = document.createElement("button");
-    button.dataset.tab = name; button.textContent = label; $("agent-tabs").append(button);
+  function tab(name, html) {
     const section = document.createElement("section");
     section.id = "agent-" + name; section.className = "agent-section settings-surface";
     section.hidden = true; section.innerHTML = html; workspace.panel.append(section);
   }
-  tab("commands","명령",`<div id="agent-approvals"></div><form id="agent-command-form" class="agent-command-form"><input id="agent-command-input" placeholder="셸 명령" aria-label="실행할 명령"><button type="submit">실행</button></form><div id="agent-command-list"></div><div class="agent-actions"><button id="agent-stop-command">선택 명령 중단</button><button id="agent-command-log">전체 로그</button></div><pre id="agent-command-output" class="agent-log"></pre><details><summary>도구 실행 기록</summary><div id="agent-tool-events"></div></details>`);
-  tab("git","Git",`
+  tab("commands",`<form id="agent-command-form" class="agent-command-form"><input id="agent-command-input" placeholder="셸 명령" aria-label="실행할 명령"><button type="submit">실행</button></form><div id="agent-command-list"></div><div class="agent-actions"><button id="agent-stop-command">선택 명령 중단</button><button id="agent-command-log">전체 로그</button></div><pre id="agent-command-output" class="agent-log"></pre><details><summary>도구 실행 기록</summary><div id="agent-tool-events"></div></details>`);
+  tab("git",`
     <section class="setting-card">
       <h4>저장소 상태</h4>
       <p id="agent-git-state" class="setting-status" role="status">프로젝트를 선택하면 Git 상태를 표시합니다.</p>

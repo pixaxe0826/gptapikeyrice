@@ -1,7 +1,6 @@
 "use strict";
 (() => {
   const w=window.GPTWorkspace,a=window.GPTAgent;
-  const tab=document.createElement('button');tab.dataset.tab='preview';tab.textContent='미리보기';document.getElementById('agent-tabs').append(tab);
   const section=document.createElement('section');section.id='agent-preview';section.className='agent-section';section.hidden=true;
   section.innerHTML=`<div class="agent-actions"><input id="preview-path" aria-label="미리보기 파일" value="index.html"><button id="preview-start">열기</button><button id="preview-check">검사</button><a id="preview-external" target="_blank" rel="noopener">새 창</a></div><iframe id="preview-frame" title="프로젝트 미리보기" sandbox="allow-scripts allow-forms allow-same-origin allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe><div id="preview-status" role="status"></div><details><summary>DOM·콘솔 기록</summary><pre id="preview-result"></pre></details><img id="preview-shot" alt="브라우저 검사 화면" hidden>`;
   w.panel.append(section);let current=null;

@@ -1,7 +1,6 @@
 "use strict";
 (() => {
   const w=window.GPTWorkspace,a=window.GPTAgent,$=id=>document.getElementById(id);
-  const tab=document.createElement('button');tab.dataset.tab='memory';tab.textContent='메모리';$('agent-tabs').append(tab);
   const section=document.createElement('section');section.id='agent-memory';section.className='agent-section';section.hidden=true;
   section.innerHTML=`<div class="agent-actions"><input id="memory-query" aria-label="메모리 검색" placeholder="메모리 검색"><button id="memory-new">추가</button></div><div id="memory-list"></div>`;w.panel.append(section);
   const dialog=document.createElement('dialog');dialog.className='agent-project-dialog';dialog.innerHTML=`<form id="memory-form"><div class="dialog-heading"><h2>메모리</h2><button type="button" id="memory-close">×</button></div><label>범위<select id="memory-scope"><option value="project">프로젝트</option><option value="global">모든 프로젝트</option></select></label><label>키<input id="memory-key" required maxlength="160"></label><label>내용<textarea id="memory-content" required maxlength="4000" rows="6"></textarea></label><button type="submit">저장</button></form>`;document.body.append(dialog);let editing=null,rows=[];

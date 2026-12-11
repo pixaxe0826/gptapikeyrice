@@ -1,23 +1,67 @@
 "use strict";
 (() => {
   const agent=window.GPTAgent, $=id=>document.getElementById(id);
-  let currentProject=null, chatId=null, openedFile=null, selectedTab="files", pendingProject=null;
+  let currentProject=null, chatId=null, openedFile=null, selectedTab="overview", pendingProject=null;
   let mapping={};
   try { mapping=JSON.parse(localStorage.getItem("gpt-local.projects.v1")||"{}"); } catch { mapping={}; }
   const remember=()=>{try{localStorage.setItem("gpt-local.projects.v1",JSON.stringify(mapping));}catch{}};
   agent.projectForChat=id=>window.GPTProjects?window.GPTProjects.projectForChat(id):(mapping[id]||(!id?pendingProject:null)||null);
+  const areas={
+    results:{label:"결과",views:{files:"파일",changes:"변경",preview:"미리보기",checkpoints:"체크포인트"}},
+    execution:{label:"실행",views:{activity:"진행·승인",commands:"명령",git:"Git·PR"}},
+    project:{label:"프로젝트",views:{overview:"개요",rules:"지침·저장소 규칙",policy:"권한·실행 환경",connections:"MCP·플러그인",memory:"메모리",verification:"검증"}},
+  };
+  const groupFor=tab=>Object.keys(areas).find(key=>tab in areas[key].views)||"project";
   const panel=document.createElement("aside");
-  panel.id="agent-panel"; panel.className="agent-panel"; panel.hidden=true;
+  panel.id="agent-panel"; panel.className="agent-panel settings-surface"; panel.hidden=true;
+  panel.setAttribute("aria-label","작업 공간");
   panel.innerHTML=`
+    <div id="agent-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label="작업 공간 너비 조절"></div>
     <div class="agent-heading"><strong>작업 공간</strong><button id="agent-close" class="icon-button" aria-label="작업 공간 닫기">×</button></div>
     <div class="agent-project-row"><select id="agent-project" aria-label="프로젝트"><option value="">대화별 자동 생성</option></select><button id="agent-new-project" class="icon-button" title="프로젝트 추가">＋</button><button id="agent-refresh" class="icon-button" title="새로고침">↻</button></div>
     <div class="agent-root"><span id="agent-root"></span><button id="agent-copy-root" type="button" hidden>경로 복사</button></div>
-    <nav id="agent-tabs" class="agent-tabs"><button data-tab="files" class="active">파일</button><button data-tab="changes">변경</button></nav>
+    <nav id="agent-areas" class="agent-areas" aria-label="작업 공간 영역"></nav>
+    <nav id="agent-tabs" class="agent-tabs" aria-label="작업 공간 보기"></nav>
+    <label class="agent-view-picker"><span class="sr-only">작업 공간 보기</span><select id="agent-view-select"></select></label>
+    <nav id="agent-connections-nav" class="agent-connections-nav setting-actions" aria-label="연동 보기" hidden>
+      <button data-connection-view="mcp">MCP 서버</button><button data-connection-view="plugins">플러그인</button>
+    </nav>
     <div id="agent-alert" class="agent-alert" role="status" hidden></div>
+    <section id="agent-overview" class="agent-section"></section>
+    <section id="agent-rules" class="agent-section" hidden></section>
+    <section id="agent-activity" class="agent-section" hidden><div id="agent-activity-log" class="setting-card"></div><div id="agent-approvals"></div></section>
+    <section id="agent-checkpoints" class="agent-section" hidden></section>
     <section id="agent-files" class="agent-section"><div class="agent-actions"><button id="agent-new-file">새 파일</button><button id="agent-upload">업로드</button><button id="agent-download-project">ZIP</button></div><input id="agent-upload-input" type="file" multiple hidden><div id="agent-file-tree" class="agent-file-tree"></div><div id="agent-editor-wrap" hidden><div class="agent-editor-heading"><strong id="agent-file-name"></strong><button id="agent-save-file">저장</button><button id="agent-download-file">다운로드</button></div><textarea id="agent-editor" spellcheck="false" aria-label="파일 편집기"></textarea></div></section>
     <section id="agent-changes" class="agent-section" hidden><div id="agent-change-list"></div><pre id="agent-diff"></pre></section>
   `;
   document.body.append(panel);
+  let width=460;
+  try{width=Number(localStorage.getItem("gpt-local.workspace-width"))||width;}catch{}
+  const grip=$("agent-resize");
+  let drag=null;
+  function resize(value, save=false){
+    const min=336,max=Math.max(min,Math.min(720,window.innerWidth-745));
+    const resolved=Math.round(Math.max(min,Math.min(max,value)));
+    document.documentElement.style.setProperty("--workspace-width",resolved+"px");
+    grip.setAttribute("aria-valuenow",String(resolved));grip.setAttribute("aria-valuemin",String(min));grip.setAttribute("aria-valuemax",String(max));
+    if(save){width=resolved;try{localStorage.setItem("gpt-local.workspace-width",String(width));}catch{}}
+  }
+  grip.onpointerdown=event=>{
+    if(event.button!==0)return;
+    drag={pointer:event.pointerId,start:event.clientX,width:panel.offsetWidth};
+    grip.setPointerCapture(event.pointerId);
+    document.body.classList.add("workspace-resizing");
+  };
+  grip.onpointermove=event=>{if(drag?.pointer===event.pointerId)resize(drag.width+drag.start-event.clientX,true);};
+  grip.onlostpointercapture=()=>{drag=null;document.body.classList.remove("workspace-resizing");};
+  grip.onkeydown=event=>{
+    const current=panel.offsetWidth;
+    const target={ArrowLeft:current+24,ArrowRight:current-24,Home:336,End:720}[event.key];
+    if(target===undefined)return;
+    event.preventDefault();resize(target,true);
+  };
+  window.addEventListener("resize",()=>resize(width));
+  resize(width);
   const button=document.createElement("button");button.className="agent-open-button";button.id="agent-open";button.textContent="작업 공간";button.hidden=true;
   document.querySelector(".topbar-right").prepend(button);
   const dialog=document.createElement("dialog");dialog.id="agent-project-dialog";dialog.className="agent-project-dialog";
@@ -130,19 +174,57 @@
       row.onclick=()=>action(async()=>{$("agent-diff").textContent=(await agent.api("/api/files/diff?id="+change.id)).diff;});list.append(row);
     }
   }
-  function selectTab(tab){
-    selectedTab=tab;panel.querySelectorAll(".agent-tabs button").forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));
-    panel.querySelectorAll(".agent-section").forEach(section=>section.hidden=section.id!=="agent-"+tab);
-    refresh();
+  const connectionTabs=new Set(["mcp","plugins"]);
+  const areaTabs=$("agent-areas"), views=$("agent-tabs"), picker=$("agent-view-select");
+  let currentArea=null, connection="mcp";
+  function renderNavigation(area, key){
+    if(currentArea!==area){
+      views.replaceChildren();
+      picker.replaceChildren();
+      for(const [name,label] of Object.entries(areas[area].views)){
+        const button=document.createElement("button");button.type="button";button.dataset.tab=name;button.textContent=label;
+        views.append(button);picker.add(new Option(label,name));
+      }
+      currentArea=area;
+    }
+    for(const button of areaTabs.children)button.setAttribute("aria-current",String(button.dataset.workspaceArea===area));
+    for(const button of views.children)button.setAttribute("aria-current",String(button.dataset.tab===key));
+    picker.value=key;
+    $("agent-connections-nav").hidden=key!=="connections";
+    for(const button of $("agent-connections-nav").children)
+      button.setAttribute("aria-current",String(button.dataset.connectionView===connection));
   }
-  $("agent-tabs").onclick=event=>{const tab=event.target.closest("[data-tab]")?.dataset.tab;if(tab)selectTab(tab);};
+  function selectTab(tab, refreshPanel=true){
+    if(tab==="connections")tab=connection;
+    if(connectionTabs.has(tab))connection=tab;
+    const key=connectionTabs.has(tab)?"connections":tab;
+    const area=groupFor(key);
+    if(!(key in areas[area].views))return;
+    selectedTab=tab;
+    renderNavigation(area,key);
+    panel.querySelectorAll(".agent-section").forEach(section=>{section.hidden=section.id!=="agent-"+tab;});
+    if(refreshPanel)return refresh();
+  }
+  for(const [area,config] of Object.entries(areas)){
+    const button=document.createElement("button");button.type="button";button.dataset.workspaceArea=area;
+    button.textContent=config.label;
+    button.onclick=()=>selectTab(Object.keys(config.views)[0]);
+    areaTabs.append(button);
+  }
+  views.onclick=event=>{const name=event.target.closest("[data-tab]")?.dataset.tab;if(name)selectTab(name);};
+  picker.onchange=()=>selectTab(picker.value);
+  $("agent-connections-nav").onclick=event=>{const tab=event.target.closest("[data-connection-view]")?.dataset.connectionView;if(tab)selectTab(tab);};
+  selectTab("overview",false);
   async function refresh(){return action(async()=>{await projects();if(selectedTab==="files")await files();if(selectedTab==="changes")await changes();window.dispatchEvent(new CustomEvent("gpt-agent-panel-refresh",{detail:{projectId:currentProject,tab:selectedTab}}));});}
   function setViewProject(projectId){
     if(currentProject!==projectId){openedFile=null;$("agent-editor-wrap").hidden=true;}
     currentProject=projectId;if(!chatId)pendingProject=projectId;
     if(!panel.hidden)refresh();
   }
-  window.GPTWorkspace={get projectId(){return currentProject;},get chatId(){return chatId;},panel,notice,action,refresh,selectTab,open,setViewProject,shortPath};
+  window.GPTWorkspace={get projectId(){return currentProject;},get chatId(){return chatId;},get tab(){return selectedTab;},panel,notice,action,refresh,selectTab,open,setViewProject,shortPath,readFile};
+  panel.addEventListener("keydown",event=>{
+    if(event.key==="Escape"&&!event.defaultPrevented){event.preventDefault();open(false);button.focus();}
+  });
   window.addEventListener("gpt-agent-chat",event=>{
     chatId=event.detail.chatId;
     const next=window.GPTProjects?window.GPTProjects.projectForChat(chatId):(chatId?(mapping[chatId]||null):pendingProject);

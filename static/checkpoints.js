@@ -33,6 +33,7 @@
       element.hidden = !checkpoints.has(element.dataset.checkpointAnswer);
     }
     listButton.hidden = !checkpoints.size;
+    workspaceList();
   }
 
   async function preview(item) {
@@ -63,6 +64,20 @@
     content.append(restore);
   }
 
+  function workspaceList() {
+    const into = document.getElementById("agent-checkpoints");
+    if (!into) return;
+    const card = document.createElement("div");card.className="setting-card";
+    const help = document.createElement("p");help.className="setting-help";
+    help.textContent = checkpoints.size ? "파일 변경을 확인하고 필요한 경우 되돌릴 수 있습니다." : "에이전트가 이 대화에서 파일을 수정하면 되돌리기 지점이 여기에 표시됩니다.";
+    card.append(help);
+    for (const item of checkpoints.values()) {
+      const label = new Date(item.created_at).toLocaleString() + " · 파일 " + item.file_count + "개" + (item.restored_at ? " · 복원됨" : "");
+      card.append(button(label, () => preview(item)));
+    }
+    into.replaceChildren(card);
+  }
+  window.addEventListener("gpt-agent-panel-refresh", event => { if(event.detail.tab==="checkpoints")workspaceList(); });
   listButton.onclick = () => {
     status.textContent = "";
     content.replaceChildren();
@@ -86,6 +101,7 @@
   window.addEventListener("gpt-agent-chat", event => {
     current = event.detail.chatId;
     checkpoints.clear();
+    workspaceList();
     listButton.hidden = true;
     refresh(current).catch(() => {});
   });
