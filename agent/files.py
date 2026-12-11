@@ -184,7 +184,7 @@ class Files:
             self.path(project_id,path)  # Re-resolve after creating parents.
             temp=None
             try:
-                temp = stage_file(target, data)
+                temp = stage_file(target, data, before_version[-1] if before_version else None)
                 if version(target) != before_version or (digest(target.read_bytes()) if target.is_file() else None)!=actual:
                     raise APIError('쓰기 전에 파일이 변경됐습니다. 다시 읽으세요.',409)
                 os.replace(temp,target)
@@ -192,15 +192,21 @@ class Files:
             finally:
                 if temp and temp.exists():temp.unlink()
             before_text=self._text(before or b'');after_text=self._text(data)
-            change_id=str(uuid4());rel=target.relative_to(Path(self.projects.get(project_id)['root'])).as_posix()
+            rel=target.relative_to(Path(self.projects.get(project_id)['root'])).as_posix()
             with self.store.connect() as db:
-                db.execute('INSERT INTO file_changes VALUES(?,?,?,?,?,?,?,?,?)',
-                    (change_id,run_id,project_id,rel,actual,digest(data),before_text,after_text,now()))
-                if run_id and not run_id.startswith('manual:'):
-                    db.execute('INSERT INTO checkpoint_changes VALUES(?,?,?,?)',
-                               (change_id,json.dumps(before_version),json.dumps(after_version),before))
+                change_id=self.record_change(db,project_id,rel,run_id,before,data,before_version,after_version)
             diff=''.join(difflib.unified_diff(before_text.splitlines(True),after_text.splitlines(True),fromfile='a/'+rel,tofile='b/'+rel))
             return {'path':rel,'content_hash':digest(data),'bytes':len(data),'change_id':change_id,'diff':redact(diff[:24000]),'truncated':len(diff)>24000}
+
+    def record_change(self, db, project_id, path, run_id, before, after, before_version, after_version):
+        change_id=str(uuid4())
+        db.execute('INSERT INTO file_changes VALUES(?,?,?,?,?,?,?,?,?)',
+                   (change_id,run_id,project_id,path,digest(before) if before is not None else None,
+                    digest(after),self._text(before or b''),self._text(after),now()))
+        if run_id and not run_id.startswith('manual:'):
+            db.execute('INSERT INTO checkpoint_changes VALUES(?,?,?,?)',
+                       (change_id,json.dumps(before_version),json.dumps(after_version),before))
+        return change_id
 
     @staticmethod
     def _text(data):

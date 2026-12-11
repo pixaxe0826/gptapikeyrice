@@ -38,3 +38,26 @@ answers after all four workers failed. The other two delegated trials completed 
 per-package scopes. Two single-agent repository trials failed with a generic runtime error.
 The guidance now tells the parent to reuse available worker evidence and independently recover
 only unresolved findings after a partially failed batch.
+
+## Phase 2 write tier
+
+The selected production model had changed to `gpt-6.3-astra` at `xhigh`. Both profiles inherited
+that selection and passed 2 of 2 scripted calls. The two-module fixture checks both changes
+and confirms the check script remained unchanged.
+
+The first opt-in comparison gave both modes the same goal. The model handled these small
+edits itself in all six trials. Three additional trials explicitly requested one write worker
+per module to exercise worktree commits, serialized integration and cleanup. The harness
+recorded two applied and cleaned branches in each of those trials.
+
+| Mode | Trial | Seconds | Score | Parent | Workers | Branches applied |
+| --- | ---: | ---: | ---: | --- | --- | ---: |
+| Single | 1 | 13.95 | 1/1 | 4/13373/8407/479 | — | 0 |
+| Single | 2 | 13.73 | 1/1 | 4/12630/7943/410 | — | 0 |
+| Single | 3 | 14.97 | 1/1 | 4/13400/8427/484 | — | 0 |
+| Opt-in | 1 | 14.06 | 1/1 | 4/15354/9324/437 | — | 0 |
+| Opt-in | 2 | 11.81 | 1/1 | 4/15302/9284/434 | — | 0 |
+| Opt-in | 3 | 13.47 | 1/1 | 4/15371/9324/436 | — | 0 |
+| Explicit delegation | 1 | 40.13 | 1/1 | 7/40119/30183/1039 | shipping 6/9787/5930/606<br>discount 6/9674/5854/520 | 2 |
+| Explicit delegation | 2 | 40.80 | 1/1 | 8/43874/33407/1030 | shipping 6/9730/5893/557<br>discount 6/9806/6971/549 | 2 |
+| Explicit delegation | 3 | 43.75 | 1/1 | 8/44229/33742/1077 | shipping_threshold 6/9714/5887/572<br>price_discount 6/9624/5806/572 | 2 |

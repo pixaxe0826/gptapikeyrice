@@ -90,7 +90,7 @@ def main(argv, create_server):
     parser.add_argument('--restore-checkpoint', metavar='PREVIEW_TOKEN', help='Restore the previewed file checkpoint')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--model')
-    parser.add_argument('--subagents',action='store_true',help='Allow the main run to delegate to read-only workers')
+    parser.add_argument('--subagents',action='store_true',help='Allow the main run to delegate to workers under the project policy')
     parser.add_argument('--plan', action='store_true', help='Generate a read-only plan')
     parser.add_argument('--worktree',action='store_true')
     parser.add_argument('--branch',help='Optional branch name for --worktree')

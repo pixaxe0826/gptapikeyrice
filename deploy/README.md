@@ -142,3 +142,17 @@ Run the disposable synthetic benchmark with the service Python and installed pro
 credentials. For example, from the checkout: `PYTHONPATH=. python scripts/benchmark_workers.py
 /path/to/gpt-local-data`. This makes paid requests through the configured provider.
 The fixture repositories and trial data are removed when the process exits.
+
+### Scoped writes
+
+**하위 에이전트의 파일 쓰기 허용** is off by default. Enable it under worker
+settings for a local Git project whose selected directory is the repository root
+and whose policy permits commands. Its write workers can edit and commit files
+within their assigned paths. The parent applies one committed change set at a time
+and the project completion check still gates its answer. File changes become part
+of the parent checkpoint so they can be restored. Paths changed since checkout
+are reported together before any writes. Private worktrees and branches are removed
+after integration or cancellation.
+
+For the disposable Phase 2 comparison add `--cases write --skip-model-check` to the
+synthetic benchmark command above.

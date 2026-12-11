@@ -44,7 +44,8 @@ from .mcp import MCP
 from .plugins import Plugins
 from .hooks import Hooks
 from .github import GitHub
-from .workers import PARENT_TOOLS, PARENT_NAMES, REPORT_TOOL, PROFILES, checked_settings, resolve as resolve_workers
+from .workers import INTEGRATE_TOOL, PARENT_TOOLS, PARENT_NAMES, REPORT_TOOL, PROFILES, checked_settings, resolve as resolve_workers
+from .worker_worktrees import WRITE_TOOLS
 from .pull_requests import PullRequests
 from .repo_map import RepoMap
 from config import provider_for, supports_tool_search
@@ -256,6 +257,7 @@ class ToolRouter:
                         if name in catalog and re.search(signal, prompt, re.I))
         strict = evidence_level(config) == 'strict'
         child = bool(run.get('parent_run_id'))
+        write_child = child and run.get('permission_tier')=='write'
         core, optional = [], []
         for tool in self.definitions:
             name = tool['name']
@@ -265,10 +267,12 @@ class ToolRouter:
                 continue
             if not strict and name in ('finish_answer', 'finish_with_decisions'):
                 continue
-            if config.get('mode') == 'plan' and not self.policy.plan_allows(name):
+            if config.get('mode') == 'plan' and not self.policy.plan_allows(name) and not (write_child and name in WRITE_TOOLS):
                 continue
             group = TOOL_GROUP.get(name)
-            if name in ('search_chats', 'read_chat'):
+            if write_child and name in WRITE_TOOLS:
+                core.append(tool)
+            elif name in ('search_chats', 'read_chat'):
                 if 'recall' in catalog:
                     core.append(tool)
             elif group is None:
@@ -279,6 +283,8 @@ class ToolRouter:
             core.append(REPORT_TOOL)
         elif config.get('workers',{}).get('enabled'):
             core.extend(PARENT_TOOLS)
+            if config.get('mode')=='act' and config['workers'].get('write_enabled'):
+                core.append(INTEGRATE_TOOL)
         if 'mcp' in selected:
             optional.extend(self.mcp.schemas(run, 127 - len(core) - len(optional)))
         deferral = [{'type':'tool_search', 'execution':'server'}] if native and optional else []
@@ -469,13 +475,19 @@ class ToolRouter:
                 raise PermissionDenied('하위 에이전트를 제어할 권한이 없습니다.')
             self.authorize(name,args,run,cancelled)
             return self.manager.workers.call(run,name,args)
+        write_child = run.get('parent_run_id') and run.get('permission_tier')=='write' and name in WRITE_TOOLS
         if run.get('parent_run_id'):
+            if write_child:
+                paths = args.get('paths') if name=='git_commit' else [args.get('path')]
+                if not isinstance(paths,list) or any(not isinstance(path,str) for path in paths):
+                    raise APIError('쓰기 파일 경로를 확인하세요.')
+                self.manager.workers.branches.check_paths(run,paths)
             if name in ('search_chats','read_chat','memory_search','update_plan','finish_answer','finish_with_decisions'):
                 raise PermissionDenied('하위 에이전트에는 이 도구를 제공하지 않습니다.')
             frozen=run['config']['worker_policy']
             if not frozen['internet'] and (name in ('web_search','fetch_url') or name.startswith(('github_','mcp__'))):
                 raise PermissionDenied('상위 작업의 인터넷 권한을 초과할 수 없습니다.')
-        if run.get('config', {}).get('mode') == 'plan' and not self.policy.plan_allows(name):
+        if run.get('config', {}).get('mode') == 'plan' and not self.policy.plan_allows(name) and not write_child:
             raise PermissionDenied('계획 모드에서는 파일 또는 외부 상태를 변경할 수 없습니다.')
         if 'offered_tools' in run and name not in run['offered_tools']:
             raise APIError('이 작업에 제공된 도구 목록을 확인하세요.')
@@ -518,7 +530,10 @@ class ToolRouter:
             if looks_like_push('run_command',policy_args) and not project['git_push']:
                 default='ask'
         self.authorize(name,policy_args,run,cancelled,default)
-        return self.with_hooks(name,args,run,cancelled,lambda:self.dispatch(name,args,run,cancelled,policy_args))
+        operation = lambda:self.dispatch(name,args,run,cancelled,policy_args)
+        if run.get('parent_run_id') and run.get('permission_tier')=='write' and name in WRITE_TOOLS:
+            return self.manager.workers.branches.operate(run,name,args,operation)
+        return self.with_hooks(name,args,run,cancelled,operation)
 
     def with_hooks(self,name,args,run,cancelled,operation):
         if run.get('config', {}).get('mode') == 'plan':

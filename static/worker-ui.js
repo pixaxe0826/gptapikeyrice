@@ -25,7 +25,7 @@
       for(const task of data.tasks){
         const card=node(state.list,"article",undefined,"worker-entry");
         const seconds=Math.round((Date.parse(terminal.has(task.status)?task.updated_at:new Date().toISOString())-Date.parse(task.created_at))/1000);
-        const label=(task.role||task.task_key)+" · "+task.profile+" · "+task.model;
+        const label=(task.role||task.task_key)+" · "+task.profile+" · "+task.model+(task.permission_tier==="write"?" · 쓰기":"");
         node(card,"strong",label);
         node(card,"p",(statusLabel[task.status]||task.status)+" · "+Math.max(0,seconds)+"초 · "+task.usage.total_tokens+" 토큰","setting-help");
         const actions=node(card,"div",undefined,"setting-actions");
@@ -77,6 +77,8 @@
   settings.innerHTML=`<form id="worker-settings-form" class="setting-card">
     <label class="setting-field">설정 범위<select id="worker-scope"></select></label>
     <label class="setting-switch-row"><span>새 대화에서 기본 사용</span><input id="worker-default-enabled" type="checkbox" role="switch"></label>
+    <label class="setting-switch-row"><span>하위 에이전트의 파일 쓰기 허용</span><input id="worker-write-enabled" type="checkbox" role="switch"></label>
+    <p class="setting-help">파일 쓰기는 로컬 Git 프로젝트의 실행 모드에서만 가능합니다. 작업별 전용 worktree에 커밋한 후 주 에이전트가 변경을 통합합니다.</p>
     <label class="setting-field">동시에 실행할 하위 에이전트<input id="worker-concurrency" type="number" min="1" max="4" required></label>
     <datalist id="worker-model-options"></datalist><div id="worker-profiles"></div>
     <div class="setting-save" data-save-bar hidden><span>저장하지 않은 변경</span><button type="submit" data-variant="primary">저장</button></div>
@@ -96,7 +98,7 @@
   let data=null, serial=0, polling=null;
   const draft=ui.track(form,{snapshot:()=>values(),reset:()=>{if(data)fill(data);}});
   function values(){
-    return Object.assign({enabled:$("worker-default-enabled").checked,concurrency:Number($("worker-concurrency").value)},
+    return Object.assign({enabled:$("worker-default-enabled").checked,write_enabled:$("worker-write-enabled").checked,concurrency:Number($("worker-concurrency").value)},
       ...names.map(name=>({[name]:{model:$("worker-model-"+name).value.trim(),reasoning_effort:$("worker-effort-"+name).value}})));
   }
   function checks(value){
@@ -116,6 +118,7 @@
   }
   function fill(value){
     $("worker-default-enabled").checked=value.effective.enabled;
+    $("worker-write-enabled").checked=value.effective.write_enabled;
     $("worker-concurrency").value=value.effective.concurrency;
     for(const name of names){
       const profile=value.settings[name];

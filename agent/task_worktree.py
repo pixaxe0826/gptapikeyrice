@@ -1,4 +1,5 @@
 """Create a durable isolated project for an explicitly requested headless task."""
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -7,7 +8,7 @@ from .files import SECRET_FILENAMES, SECRET_SUFFIXES, redact
 from .store import encode
 
 
-def create(router, source, branch):
+def create(router, source, branch, *, private_id=None):
     source_id=source['id']
     if source['config']['backend']!='local':
         raise APIError('작업 worktree를 만들려면 로컬 Git 프로젝트를 선택하세요.',409)
@@ -19,8 +20,11 @@ def create(router, source, branch):
         if head['exit_code']!=0:
             raise APIError('커밋이 있는 Git 저장소에서 worktree를 만드세요.',409)
         project=router.projects.create(source['name'][:70]+' · '+branch[:45],
-                                       description=source['description'],instructions=source['instructions'])
-        created=git.call(source_id,run_id,['worktree','add','-b',branch,project['root'],head['stdout'].strip()])
+                                       description=source['description'],instructions=source['instructions'],
+                                       project_id=private_id,listed=private_id is None)
+        options=['-c','core.hooksPath='+os.devnull,'-c','core.fsmonitor=false'] if private_id else []
+        created=git.call(source_id,run_id,[*options,'worktree','add','-b',branch,project['root'],head['stdout'].strip()],
+                         internal=private_id is not None)
         if created['exit_code']!=0:
             path=Path(project['root'])
             if path.is_dir() and not any(path.iterdir()):

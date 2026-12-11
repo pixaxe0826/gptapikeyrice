@@ -28,7 +28,7 @@ class Checkpoints:
                 COUNT(DISTINCT f.path) AS file_count, u.restored_at
                 FROM runs r JOIN file_changes f ON f.run_id=r.id
                 JOIN checkpoint_changes c ON c.change_id=f.id
-                LEFT JOIN checkpoint_restores u ON u.run_id=r.id WHERE r.chat_id=?
+                LEFT JOIN checkpoint_restores u ON u.run_id=r.id WHERE r.chat_id=? AND r.parent_run_id IS NULL
                 GROUP BY r.id ORDER BY r.created_at DESC LIMIT 100''', (chat_id,)).fetchall()
         return [dict(row) for row in rows if row['status'] in TERMINAL]
 
@@ -39,7 +39,7 @@ class Checkpoints:
                 WHERE f.run_id=? AND f.project_id=? ORDER BY f.rowid''',
                               (run['id'], run['project_id'])).fetchall()
             restored = db.execute('SELECT 1 FROM checkpoint_restores WHERE run_id=?', (run['id'],)).fetchone()
-        if run['status'] not in TERMINAL or restored:
+        if run['parent_run_id'] or run['status'] not in TERMINAL or restored:
             raise APIError('완료된 미복원 작업만 되돌릴 수 있습니다.', 409)
         if not rows:
             raise APIError('이 작업에 기록된 파일 변경이 없습니다.', 404)
