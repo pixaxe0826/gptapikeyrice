@@ -183,7 +183,7 @@ class ClaudeTests(unittest.TestCase):
                     compacted=compact(history,run,server.agent,server.agent.router.processes)
                 sent=request.call_args.args[2]
                 self.assertEqual(sent['model'],MODEL)
-                self.assertEqual(sent['output_config']['effort'],'low')
+                self.assertEqual(sent['output_config']['effort'],'high')
                 self.assertEqual(config['reasoning_effort'],'high')
                 self.assertIn('Earlier task summary',compacted[0]['content'])
                 self.assertEqual(compacted[-1]['content'],'Do the task')

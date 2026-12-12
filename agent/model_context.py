@@ -8,7 +8,7 @@ from config import DEFAULT_OUTPUT_LIMIT
 # OpenAI model pages publish combined context and, for current flagships,
 # an independent input limit. Unknown OpenAI IDs use a conservative fallback.
 # https://developers.openai.com/api/docs/models
-OPENAI_LONG = {
+OPENAI_LONG_PRICED = {
     'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-6.1-sol', 'gpt-6.1-terra',
     'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-5.5',
 }
@@ -24,15 +24,27 @@ CLAUDE_LONG = {
 }
 
 
+# The OpenAI IDs above each document a higher rate past 272k input tokens.
+# https://developers.openai.com/api/docs/models
+# https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing
+PRICING_THRESHOLDS = dict.fromkeys(OPENAI_LONG_PRICED, 272_000) | {'claude-haiku-5-5': 100_000}
+PRICING_MARGIN = 16_000
+
+
+def model_base(model):
+    base = re.sub(r'-(?:\d{4}-\d{2}-\d{2}|\d{8}|latest)$', '', model.lower())
+    return base.replace('.', '-') if base.startswith('claude-') else base
+
+
 def model_window(model):
     """Return (total context, maximum output, independent input ceiling)."""
-    base = re.sub(r'-(?:\d{4}-\d{2}-\d{2}|\d{8}|latest)$', '', model.lower())
+    base = model_base(model)
     if base.startswith('claude-'):
-        if base.replace('.', '-') in CLAUDE_LONG:
+        if base in CLAUDE_LONG:
             return 1_000_000, 128_000, None
         # The Claude API documents 200k for the other Claude models.
         return 200_000, 64_000, None
-    if base in OPENAI_LONG:
+    if base in OPENAI_LONG_PRICED:
         return 1_050_000, 128_000, 922_000 if base in OPENAI_SEPARATE_INPUT else None
     if base in OPENAI_400K:
         return 400_000, 128_000, None
@@ -42,7 +54,10 @@ def model_window(model):
 
 
 def context_input_limit(config):
-    """Keep room for a reply and some growth since the last measured request."""
-    window, max_output, max_input = model_window(config.get('model', ''))
+    """Keep reply space and leave room below any long-context price threshold."""
+    model = config.get('model', '')
+    window, max_output, max_input = model_window(model)
     output = min(config.get('max_output_tokens', DEFAULT_OUTPUT_LIMIT), max_output)
-    return min(window - max(16_000, output), (max_input or window) - 8_000)
+    window_limit = min(window - max(16_000, output), (max_input or window) - 8_000)
+    threshold = PRICING_THRESHOLDS.get(model_base(model))
+    return min(window_limit, threshold - PRICING_MARGIN) if threshold else window_limit
