@@ -65,9 +65,25 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(model_window('claude-sonnet-4-5-20250929')[0],200_000)
         self.assertEqual(model_window('claude-haiku-4-5-20251001')[0],200_000)
         self.assertEqual(model_window('unlisted-model')[0],64_000)
-        self.assertEqual(context_input_limit({'model':'gpt-6.3-astra','max_output_tokens':16_384}),914_000)
+        self.assertEqual(context_input_limit({'model':'gpt-6.3-astra','max_output_tokens':16_384}),256_000)
         self.assertEqual(context_input_limit({'model':'claude-sonnet-4-6','max_output_tokens':128_000}),872_000)
         self.assertEqual(context_input_limit({'model':'gpt-5.2','max_output_tokens':1024}),384_000)
+
+    def test_pricing_margin_applies_only_to_models_with_a_long_context_tier(self):
+        for model, limit in (
+            ('gpt-6.3-astra-2026-12-01',256_000),
+            ('gpt-6.1-sol',256_000),
+            ('gpt-6-luna',256_000),
+            ('gpt-5.5-2026-04-23',256_000),
+            ('claude-haiku-5.5-20261007',84_000),
+            ('claude-opus-5-5',872_000),
+            ('claude-haiku-4-5-20251001',136_000),
+            ('gpt-5.1',272_000),
+            ('o3',100_000),
+            ('unknown',32_000),
+        ):
+            with self.subTest(model=model):
+                self.assertEqual(context_input_limit({'model':model,'max_output_tokens':128_000}),limit)
 
     def test_compaction_uses_latest_input_receipt_plus_only_new_items(self):
         config=self.run['config']
