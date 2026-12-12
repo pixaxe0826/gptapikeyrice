@@ -188,10 +188,11 @@ class RunnerTests(unittest.TestCase):
         self.manager.router = ReadingRouter()
         for worker_enabled in (False, True):
             with self.subTest(workers=worker_enabled):
-                rounds = []
+                rounds, instructions_seen = [], []
 
                 def generate(history, config, tools, instructions, *args, **kwargs):
-                    rounds.append(instructions)
+                    instructions_seen.append(instructions)
+                    rounds.append(any(item.get('content') == FINISH_WITH_FINDINGS for item in history))
                     calls = []
                     if len(rounds) < 4:
                         for index in range(4):
@@ -210,11 +211,40 @@ class RunnerTests(unittest.TestCase):
                 run, _ = self.manager.store.create(str(uuid4()), str(uuid4()), str(uuid4()), args,
                                                    [{'role':'user', 'content':'Trace a source file.'}])
                 self.manager.execute(run['id'])
-                self.assertEqual([FINISH_WITH_FINDINGS in text for text in rounds], [False, False, False, True])
+                self.assertEqual(rounds, [False, False, False, True])
+                self.assertTrue(all(text == instructions_seen[0] for text in instructions_seen))
                 self.assertEqual(self.manager.store.get(run['id'])['status'], 'completed')
                 notices = [e['data'] for e in self.manager.store.events(run['id'])
                            if e['type'] == 'context.read_stalled']
                 self.assertEqual([entry['step'] for entry in notices], [4])
+
+    def test_repeated_reads_still_get_a_finish_hint_without_compaction(self):
+        histories = []
+        self.manager.router = EchoRouter()
+
+        def generate(history, config, tools, instructions, *args, **kwargs):
+            histories.append(list(history))
+            hint = any(item.get('content') == FINISH_WITH_FINDINGS for item in history)
+            step = len(histories)
+            calls = [] if hint else [{'type':'function_call','call_id':f'{step}_{index}',
+                                      'name':'get_evidence','arguments':json.dumps(
+                                          {'value':'quoted source','evidence_id':f'ev_{index}'})}
+                                     for index in range(4)]
+            return {'id':str(uuid4()),'items':calls,'calls':calls,'text':'' if calls else 'Finished.','usage':{}}
+
+        self.transport.generate = generate
+        run, _ = self.manager.store.create(str(uuid4()), str(uuid4()), str(uuid4()),
+            {'model':'gpt-6.3-astra','reasoning_effort':'xhigh','max_steps':15},
+            [{'role':'user','content':'Trace the source.'}])
+        self.manager.execute(run['id'])
+        final=self.manager.store.get(run['id'])
+        self.assertEqual(final['status'],'completed')
+        self.assertEqual(final['step'],9)
+        for previous,current in zip(histories,histories[1:]):
+            self.assertEqual(current[:len(previous)],previous)
+        events=self.manager.store.events(run['id'],limit=500)
+        self.assertFalse(any(e['type']=='context.compacted' for e in events))
+        self.assertEqual([e['data']['step'] for e in events if e['type']=='context.read_stalled'],[9])
 
     def test_read_stall_distinguishes_evidence_reuse_from_new_sources_and_work(self):
         store = self.manager.store

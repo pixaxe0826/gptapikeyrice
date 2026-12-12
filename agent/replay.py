@@ -3,11 +3,11 @@ from .files import redact
 from .store import encode
 
 
-def model_result(name,args,result,call_id,context_chars=180000):
+def model_result(name,args,result,call_id,context_chars=None):
     if not isinstance(result,dict) or result.get('error'):return result
     output=dict(result)
     if name.startswith(('mcp__','github_')) or name in ('get_evidence','run_project_check','search_files','glob_files','load_skill'):
-        cap=min(16000,context_chars//2)
+        cap=min(16000,(context_chars or 32000)//2)
         serialized=encode(output)
         if len(encode(serialized))>cap:
             preview=serialized[:cap//2]

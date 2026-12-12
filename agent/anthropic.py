@@ -370,7 +370,12 @@ class ClaudeTransport:
         max_tokens=details.get('max_tokens')
         if type(max_tokens) is int and max_tokens>0:limit=min(limit,max_tokens)
         body={'model':model,'messages':messages_for(history),'max_tokens':limit,'stream':True,'system':instructions}
-        body.update(thinking_config(details,config['reasoning_effort'],limit))
+        effort=config['reasoning_effort']
+        if purpose=='compaction' and effort=='low':
+            available,_,native=profile(details)
+            if 'low' not in available['levels'] or (limit<=1024 and not (native.get('low') or {}).get('supported')):
+                effort='default'
+        body.update(thinking_config(details,effort,limit))
         if tools:body['tools']=tools_for(tools)
         receipts=[]
         try:

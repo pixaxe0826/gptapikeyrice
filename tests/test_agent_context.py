@@ -11,7 +11,9 @@ import unittest
 from uuid import uuid4
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from agent.context import compact,context_size
+from agent.context import ContextLoad, compact,context_size,with_run_context
+from agent.model_context import context_input_limit,model_window
+from agent.workspaces import execution_changes,execution_config
 from agent.store import encode
 from provider import APIError
 
@@ -57,6 +59,72 @@ class ContextTests(unittest.TestCase):
                 self.assertIn(item['call_id'],calls);calls.remove(item['call_id'])
         self.assertEqual(calls,set(pending))
 
+    def test_documented_windows_and_output_reserve(self):
+        self.assertEqual(model_window('gpt-6.3-astra'), (1_050_000,128_000,922_000))
+        self.assertEqual(model_window('claude-sonnet-4-6'), (1_000_000,128_000,None))
+        self.assertEqual(model_window('claude-sonnet-4-5-20250929')[0],200_000)
+        self.assertEqual(model_window('claude-haiku-4-5-20251001')[0],200_000)
+        self.assertEqual(model_window('unlisted-model')[0],64_000)
+        self.assertEqual(context_input_limit({'model':'gpt-6.3-astra','max_output_tokens':16_384}),914_000)
+        self.assertEqual(context_input_limit({'model':'claude-sonnet-4-6','max_output_tokens':128_000}),872_000)
+        self.assertEqual(context_input_limit({'model':'gpt-5.2','max_output_tokens':1024}),384_000)
+
+    def test_compaction_uses_latest_input_receipt_plus_only_new_items(self):
+        config=self.run['config']
+        config.update(model='gpt-6.3-astra',context_chars=None)
+        load=self.run['context_load']=ContextLoad(config)
+        history=self.history()
+        self.assertIs(compact(history,self.run,self.manager,self.processes),history)
+
+        sent=history[:-3]
+        load.observe(len(sent),{'usage':{'input_tokens':load.limit-900,'output_tokens':100,
+                     'input_tokens_details':{'cached_tokens':load.limit-1_000}},'items':history[-3:-1]})
+        load.observe(len(history),{'usage':{}})
+        self.assertGreaterEqual(load.measure(history),load.limit)
+        compacted=compact(history,self.run,self.manager,self.processes)
+        self.assert_pairs(compacted)
+        self.assertEqual(self.events[0][2]['reported_input_tokens'],load.limit-900)
+        self.assertEqual(self.requests[0][1]['reasoning_effort'],'low')
+        self.assertEqual(self.requests[0][1]['model'],'gpt-6.3-astra')
+
+        load.compacted()
+        load.observe(len(compacted),{'usage':{'input_tokens':20_000,'output_tokens':100},'items':[]})
+        self.assertEqual(load.measure(compacted),20_100)
+        self.assertIs(compact(compacted,self.run,self.manager,self.processes),compacted)
+
+    def test_large_supported_model_can_summarize_more_than_the_old_character_cap(self):
+        config=self.run['config']
+        config.update(model='gpt-6.3-astra',context_chars=None)
+        load=self.run['context_load']=ContextLoad(config)
+        history=[{'role':'user','content':'Inspect the repository.'}]
+        for index in range(240):
+            history.extend(round_items(index,10_000))
+        load.observe(len(history),{'usage':{'input_tokens':load.limit+2_000}})
+        result=compact(history,self.run,self.manager,self.processes)
+        self.assert_pairs(result)
+        self.assertGreater(len(self.requests[0][0][0]['content']),500_000)
+        self.assertLess(context_size(result),context_size(history))
+
+    def test_optional_character_override_can_be_cleared(self):
+        self.assertIsNone(execution_config('{}')['context_chars'])
+        self.assertEqual(execution_config('{"context_chars":18000}')['context_chars'],18_000)
+        self.assertIsNone(execution_config('{"context_chars":null}',{'context_chars':18_000})['context_chars'])
+        self.assertEqual(execution_changes({'context_chars':None}),{'context_chars':None})
+        with self.assertRaises(APIError):
+            execution_changes({'context_chars':True})
+        history=self.history()
+        self.assertIsNot(compact(history,self.run,self.manager,self.processes),history)
+        self.run['config']['context_chars']=None
+        self.assertIs(compact(history,self.run,self.manager,self.processes),history)
+
+    def test_worker_ledger_updates_only_append(self):
+        history=with_run_context(self.history(),'Project context')
+        first=with_run_context(history,'[Worker ledger] started',append=True)
+        self.assertEqual(first[:-1],history)
+        last=with_run_context(first,'[Worker ledger] completed',append=True)
+        self.assertEqual(last[:-1],first)
+        self.assertIs(with_run_context(last,'[Worker ledger] completed',append=True),last)
+
     def test_oversized_nonfirst_user_turn_compacts_inside_completed_rounds(self):
         history=self.history();original=deepcopy(history)
         result=compact(history,self.run,self.manager,self.processes)
@@ -70,7 +138,8 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(len(self.receipts),1)
         self.assertEqual(self.events[0][1],'context.compacted')
         self.assertEqual(self.requests[0][1]['model'],self.run['config']['model'])
-        self.assertEqual(self.requests[0][1]['reasoning_effort'],'xhigh')
+        self.assertEqual(self.requests[0][1]['reasoning_effort'],'low')
+        self.assertEqual(self.run['config']['reasoning_effort'],'xhigh')
 
     def test_compaction_preserves_run_context_before_appending_summary(self):
         from agent.context import COMPACTION_HEADING, with_run_context

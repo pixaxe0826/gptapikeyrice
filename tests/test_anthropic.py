@@ -179,8 +179,12 @@ class ClaudeTests(unittest.TestCase):
                          {'role':'user','content':'Do the task'}]
                 run,_=server.agent.store.create('compaction','answer','test',config,history,project['id'])
                 with patch('agent.anthropic.open_request',
-                           return_value=stream([{'type':'text','text':'Earlier task summary'}],response_id='msg_compact')):
+                           return_value=stream([{'type':'text','text':'Earlier task summary'}],response_id='msg_compact')) as request:
                     compacted=compact(history,run,server.agent,server.agent.router.processes)
+                sent=request.call_args.args[2]
+                self.assertEqual(sent['model'],MODEL)
+                self.assertEqual(sent['output_config']['effort'],'low')
+                self.assertEqual(config['reasoning_effort'],'high')
                 self.assertIn('Earlier task summary',compacted[0]['content'])
                 self.assertEqual(compacted[-1]['content'],'Do the task')
                 user_id,chat_id=str(uuid4()),str(uuid4())

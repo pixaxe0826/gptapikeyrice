@@ -34,6 +34,9 @@ def reasoning_profile(model):
     base = model.split(":")[1] if model.startswith("ft:") and ":" in model[3:] else model
     base = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", base)
     profiles = {
+        "gpt-6.3-astra": ["low", "medium", "high", "xhigh", "max"],
+        "gpt-6.2-astra": ["low", "medium", "high", "xhigh", "max"],
+        "gpt-6.2-sol": ["low", "medium", "high", "xhigh", "max"],
         "gpt-6-astra": ["low", "medium", "high", "xhigh", "max"],
         "gpt-6.1-sol": ["low", "medium", "high", "xhigh", "max"],
         "gpt-6.1-terra": ["none", "low", "medium", "high", "xhigh", "max"],

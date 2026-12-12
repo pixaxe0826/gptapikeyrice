@@ -223,7 +223,7 @@ class Workers:
                 identifier, stamp = str(uuid4()), now()
                 config = (options[task['profile']] | {'mode':'plan','unattended':parent['config'].get('unattended',False),
                           'prompt':task['objective'],'max_output_tokens':min(8192,parent['config'].get('max_output_tokens',8192)),
-                          'context_chars':parent['config'].get('context_chars',180000),'chat_id':parent['chat_id'],
+                          'context_chars':parent['config'].get('context_chars'),'chat_id':parent['chat_id'],
                           'worker_policy':policy,'worker_round':parent['step'],'use_knowledge':False})
                 db.execute('''INSERT INTO runs(id,chat_id,answer_id,request_id,project_id,status,config,history,
                     created_at,updated_at,parent_run_id,depth,task_key,profile,permission_tier,contract,deadline)
