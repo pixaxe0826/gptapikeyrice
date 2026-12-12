@@ -36,7 +36,7 @@ class WorkerUITests(TestCase):
                         raise RuntimeError('The browser did not open the running worker.')
                     return response(config['model'], 'report_result', report())
                 if any(str(item.get('content', '')).startswith('[Harness worker batch.') for item in history):
-                    return response(config['model'], text='Integrated.')
+                    return response(config['model'], text='Integrated. See src/black/__init__.py:1089. This remains __bold__.')
                 return response(config['model'], 'spawn_tasks', {'tasks':[contract(seconds=45)]})
 
             manager.transport.generate = generate
@@ -72,6 +72,8 @@ class WorkerUITests(TestCase):
                 page.get_by_role('button',name='작업 공간 닫기').click()
                 finish_worker.set()
                 expect(card.locator('.worker-detail')).to_contain_text('Reviewed notes.', timeout=10000)
+                expect(page.locator('.message-content code').get_by_text('src/black/__init__.py',exact=True)).to_be_visible()
+                expect(page.locator('.message-content strong').get_by_text('bold',exact=True)).to_be_visible()
                 expect(toggle).to_have_attribute('aria-expanded','true')
                 expect(card.get_by_role('button', name='하위 작업 중단')).to_be_hidden()
                 expect(card).to_contain_text('완료')

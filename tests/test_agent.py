@@ -13,6 +13,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from agent.runner import RunManager, EmptyRouter
+from agent.read_progress import FINISH_WITH_FINDINGS, stalled_read_windows
 from agent.store import RunStore, TERMINAL, OwnerLock
 from agent.transport import collect_response
 from config import Settings
@@ -149,6 +150,99 @@ class RunnerTests(unittest.TestCase):
         self.manager.cancel(held['id'])
         self.assertEqual(self.wait(held)['status'],'cancelled')
         self.assertEqual(self.manager.store.get(other['id'])['status'],'completed')
+
+    def test_cancelled_provider_connection_is_not_an_internal_error(self):
+        def broken_pipe(history, config, tools, instructions, on_delta, cancelled, set_upstream, **kwargs):
+            self.transport.entered.set()
+            while not cancelled():
+                time.sleep(.01)
+            raise BrokenPipeError('closed on stop')
+
+        self.transport.generate = broken_pipe
+        held, _ = self.create('hold')
+        self.assertTrue(self.transport.entered.wait(2))
+        self.manager.cancel(held['id'])
+        self.assertEqual(self.wait(held)['status'], 'cancelled')
+        self.assertFalse(any(e['type'] == 'run.internal_error' for e in self.manager.store.events(held['id'])))
+
+        def unsolicited_disconnect(*args, **kwargs):
+            raise BrokenPipeError('closed before stop')
+
+        self.transport.generate = unsolicited_disconnect
+        failed, _ = self.create('disconnect')
+        self.assertEqual(self.wait(failed)['status'], 'failed')
+        errors = [e['data'] for e in self.manager.store.events(failed['id']) if e['type'] == 'run.internal_error']
+        self.assertEqual(errors, [{'exception_class': 'BrokenPipeError'}])
+
+    def test_stalled_reads_prompt_both_parent_modes_to_finish(self):
+        class ReadingRouter(EmptyRouter):
+            def compact(self, history, run, manager):
+                if run['step'] > 1:
+                    manager.store.event(run['id'], 'context.compacted', {'step': run['step']})
+                    return history[:1]
+                return history
+
+            def execute(self, name, args, run, cancelled):
+                return args
+
+        self.manager.router = ReadingRouter()
+        for worker_enabled in (False, True):
+            with self.subTest(workers=worker_enabled):
+                rounds = []
+
+                def generate(history, config, tools, instructions, *args, **kwargs):
+                    rounds.append(instructions)
+                    calls = []
+                    if len(rounds) < 4:
+                        for index in range(4):
+                            first = 1 if len(rounds) == 1 else index + 2
+                            call = {'type':'function_call', 'name':'read_file',
+                                    'call_id':f'{len(rounds)}_{index}',
+                                    'arguments':json.dumps({'path':'src/example.py', 'offset':first,
+                                                            'end_line':10, 'content_hash':'v1'})}
+                            calls.append(call)
+                    return {'id':str(uuid4()), 'items':calls, 'calls':calls,
+                            'text':'' if calls else 'Findings and open questions.', 'usage':{}}
+
+                self.transport.generate = generate
+                args = {'model':'gpt-6.1-sol', 'reasoning_effort':'xhigh', 'max_steps':8,
+                        'workers':{'enabled':worker_enabled}}
+                run, _ = self.manager.store.create(str(uuid4()), str(uuid4()), str(uuid4()), args,
+                                                   [{'role':'user', 'content':'Trace a source file.'}])
+                self.manager.execute(run['id'])
+                self.assertEqual([FINISH_WITH_FINDINGS in text for text in rounds], [False, False, False, True])
+                self.assertEqual(self.manager.store.get(run['id'])['status'], 'completed')
+                notices = [e['data'] for e in self.manager.store.events(run['id'])
+                           if e['type'] == 'context.read_stalled']
+                self.assertEqual([entry['step'] for entry in notices], [4])
+
+    def test_read_stall_distinguishes_evidence_reuse_from_new_sources_and_work(self):
+        store = self.manager.store
+        run, _ = store.create('reads', 'answer', 'request',
+                              {'model':'gpt-6.1-sol', 'reasoning_effort':'xhigh'}, [])
+        run_id = run['id']
+
+        def call(step, index, name, args, result):
+            call_id = f'{step}_{index}'
+            store.prepare_calls(run_id, step, [{'call_id':call_id, 'name':name, 'arguments':json.dumps(args)}])
+            store.tool_result(run_id, step, call_id, 'succeeded', result)
+
+        for step in (2, 3, 4):
+            store.event(run_id, 'context.compacted', {'step':step})
+        for index in range(4):
+            for step in (1, 2, 3):
+                call(step, index, 'get_evidence', {'evidence_id':f'ev_{index}'}, {})
+        self.assertEqual([w['repeated'] for w in stalled_read_windows(store, run_id, 4)], [4, 4])
+
+        call(1, 4, 'read_file', {}, {'path':'a.py','content_hash':'old-hash','offset':1,'end_line':20})
+        call(3, 4, 'get_evidence', {'evidence_id':'new-id'}, {})
+        call(3, 5, 'read_file', {}, {'path':'a.py','content_hash':'new-hash','offset':1,'end_line':20})
+        self.assertEqual(stalled_read_windows(store, run_id, 4), [])
+        for index in range(6, 10):
+            call(3, index, 'get_evidence', {'evidence_id':'ev_0'}, {})
+        self.assertTrue(stalled_read_windows(store, run_id, 4))
+        call(3, 10, 'apply_patch', {}, {})
+        self.assertEqual(stalled_read_windows(store, run_id, 4), [])
 
     def test_queued_cancel_does_not_wait_for_busy_workers(self):
         held=[self.create('hold')[0] for _ in range(3)];end=time.monotonic()+3

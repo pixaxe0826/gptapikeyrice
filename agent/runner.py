@@ -20,6 +20,7 @@ from .replay import model_result
 from .policy import PermissionDenied
 from .evidence import clean, evidence_level
 from .context import with_run_context
+from .read_progress import FINISH_WITH_FINDINGS, stalled_read_windows
 from . import task_worktree
 
 INSTRUCTIONS = '''Work in the selected GPT Local project with the selected model and reasoning.
@@ -30,6 +31,7 @@ Use tool_search when available to find optional tools.
 Poll long commands with the returned command_id and wait_seconds=30. Use background=true
 for development servers. diff_source/argv_source refer to retained call arguments.
 Deliver the requested files and checks. Link confirmed project paths with relative Markdown.
+Use inline code for literal file paths and file:line references.
 Do not create unrequested reports or archives.
 
 Ground claims in actual evidence. Read original local lines, document pages or web sources.
@@ -330,6 +332,7 @@ class RunManager:
         decision = {'evidence_level': evidence_level(config)}
         tools_used = any(item.get('type')=='function_call' for item in history) if run['step'] else False
         parked = False
+        finish_hint = ''
         worker_enabled=config.get('workers',{}).get('enabled',False)
         if config.get('worker_tool_schemas') is not None:
             run['tool_schemas']=config['worker_tool_schemas']
@@ -357,6 +360,11 @@ class RunManager:
                 before_compaction = history
                 if hasattr(self.router,'compact'):
                     history=self.router.compact(history,run,self)
+                    if history is not before_compaction:
+                        stalled = stalled_read_windows(self.store, run_id, step)
+                        finish_hint = FINISH_WITH_FINDINGS if stalled else ''
+                        if stalled:
+                            self.store.event(run_id, 'context.read_stalled', {'step': step, 'windows': stalled})
                 if worker_enabled and step>1:
                     ledger=[{'id':c['id'],'task_key':c['task_key'],'status':c['status'],
                              'envelope_id':f"{c['id']}:{c['generation']}" if c['envelope'] else None}
@@ -383,7 +391,7 @@ class RunManager:
                         history = with_run_context(history, (context + recall).lstrip())
                 def delta(text):
                     self.store.event(run_id,'text.delta',{'text':text})
-                response=self.generate(run,history,config,self.router.schemas(run),instructions,delta)
+                response=self.generate(run,history,config,self.router.schemas(run),instructions+finish_hint,delta)
                 response_id=response['id']
                 if self.store.receipt(run_id,step,response_id,response.get('model') or config['model'],response.get('usage',{})):
                     self._record_usage(run_id,response_id,response.get('model') or config['model'],response.get('usage',{}))
@@ -519,6 +527,8 @@ class RunManager:
             receipt=getattr(exc,'receipt',None)
             if receipt:self.record_aux(run,receipt,purpose)
             else:self.store.event(run['id'],'usage.unknown',{'purpose':purpose,'note':'공급자 사용량을 받지 못했습니다.'})
+            if isinstance(exc, ConnectionError) and self.cancelled(run['id']):
+                raise Cancelled() from exc
             raise
 
     def _record_usage(self, run_id, response_id, model, usage, purpose='tool_loop'):
