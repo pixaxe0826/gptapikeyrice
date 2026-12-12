@@ -35,6 +35,10 @@ def main():
              '--exclude-module','pymupdf','--exclude-module','fitz','--exclude-module','tkinter']
     for module in ('openai','pypdf','playwright','psutil','cryptography','certifi','mcp_types'):
         command+=['--collect-all',module]
+    ruff=Path(sysconfig.get_path('scripts'))/('ruff.exe' if sys.platform=='win32' else 'ruff')
+    if not ruff.is_file():
+        raise RuntimeError('Install requirements.txt in the build environment to bundle Ruff.')
+    command+=['--add-binary',str(ruff)+':bin']
     # MCP's optional server CLI exits when its extras are absent. Collect client data/metadata without importing it.
     command+=['--collect-data','mcp','--copy-metadata','mcp','--exclude-module','mcp.cli']
     # SDK 2.x and 3.x have different HTTP client dependencies. Collect the installed one.

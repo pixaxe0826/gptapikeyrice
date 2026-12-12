@@ -6,7 +6,13 @@
   const problemNote=$("agent-editor-checkers"), problems=$("agent-editor-problems");
   const saveButton=$("agent-save-file"), formatButton=$("agent-editor-format");
   const drafts=new Map();
-  let current=null, surface=null, library=null, version=0, lintVersion=0, timer=null;
+  const prettierParsers={
+    ".js":"babel",".jsx":"babel",".mjs":"babel",".cjs":"babel",
+    ".ts":"typescript",".tsx":"typescript",".mts":"typescript",".cts":"typescript",
+    ".json":"json",".html":"html",".htm":"html",".css":"css",".scss":"scss",".less":"less",
+    ".md":"markdown",".markdown":"markdown",".yaml":"yaml",".yml":"yaml",
+  };
+  let current=null, surface=null, library=null, prettierLibrary=null, version=0, lintVersion=0, timer=null;
   const dirty=(draft=current)=>!!draft&&!draft.readOnly&&(draft.isNew||draft.text!==draft.base);
 
   const dialog=document.createElement("dialog");
@@ -35,7 +41,7 @@
   }
   const inspect=(op,draft,text)=>api("/api/files/editor/"+op,payload(draft,text));
   function readiness(draft,data){
-    draft.formatter=data.formatter;
+    if(!draft.parser)draft.formatter=data.formatter;
     const names=data.checkers.length ? data.checkers.join(", ") : "사용 가능한 검사 도구 없음";
     problemNote.textContent=names+" · "+(data.diagnostics.length?"문제 "+data.diagnostics.length+"개":"문제가 발견되지 않았습니다.");
     if(!data.checkers.length)problemNote.textContent=names;
@@ -57,7 +63,7 @@
       if(ticket===lintVersion&&current===draft&&draft.text===text)readiness(draft,data);
     }catch(error){
       if(ticket!==lintVersion||current!==draft||draft.text!==text)return;
-      draft.formatter=null;problemNote.textContent=error.message;controls();
+      problemNote.textContent=error.message;controls();
     }
   }
   function queueLint(){
@@ -116,13 +122,23 @@
       if(current===draft)controls();
     }
   }
+  async function formatBrowser(draft,text){
+    prettierLibrary ||= import("/static/vendor/prettier.js");
+    let module;
+    try{module=await prettierLibrary;}
+    catch{
+      prettierLibrary=null;
+      throw Error("브라우저 정리 도구를 불러오지 못했습니다.");
+    }
+    return module.formatEditor(text,draft.parser,draft.path);
+  }
   async function format(){
     const draft=current;
     if(!draft?.formatter||draft.readOnly||draft.formatting||draft.saving)return;
     const text=draft.text;
     draft.formatting=true;controls();report("정리 미리보기 준비 중…");
     try{
-      const data=await inspect("format",draft,text);
+      const data=draft.parser?await formatBrowser(draft,text):await inspect("format",draft,text);
       if(current!==draft||draft.text!==text)return;
       if(data.content===text){report("정리할 변경 사항이 없습니다.");return;}
       report(data.formatter+" · 정리 미리보기");
@@ -192,7 +208,10 @@
     if(file.truncated)reasons.push("일부만 표시됩니다. 전체 파일은 다운로드할 수 있습니다.");
     if(file.redacted)reasons.push("비밀값을 가렸습니다.");
     const text=file.content.replace(/\r\n?/g,"\n");
-    const draft={project,path:file.path,text,base:text,isNew,hash:file.content_hash,formatter:null,
+    const suffix=file.path.toLowerCase().match(/\.[a-z]+$/)?.[0];
+    const parser=prettierParsers[suffix];
+    const formatter=parser?"prettier":([".py",".pyw",".pyi"].includes(suffix)?"ruff format":null);
+    const draft={project,path:file.path,text,base:text,isNew,hash:file.content_hash,parser,formatter,
       readOnly:reasons.length>0,reason:reasons.length?"읽기 전용 · "+reasons.join(" "):""};
     drafts.set(project,draft);
     await display(draft,true);
