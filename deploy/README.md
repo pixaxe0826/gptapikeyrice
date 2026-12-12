@@ -156,3 +156,17 @@ after integration or cancellation.
 
 For the disposable Phase 2 comparison add `--cases write --skip-model-check` to the
 synthetic benchmark command above.
+
+## Workspace editor formatters
+
+Install the updated `requirements.txt` in the service's Python environment when
+upgrading a source deployment. It includes the pinned native Ruff for Python
+formatting and linting. Native releases bundle the corresponding binary. With
+project commands enabled, the host Ruff processes the editor buffer through stdin
+even when the project uses a container or Linux sandbox. The editor can fall back
+to a Ruff executable on the selected backend's PATH when the bundled one is absent.
+ShellCheck is optional for shell diagnostics.
+
+The first **정리** click on a Prettier-supported file loads the bundled browser
+formatter. Review the diff, apply it to the buffer, and save when ready. The
+existing Content Security Policy covers both editor bundles.

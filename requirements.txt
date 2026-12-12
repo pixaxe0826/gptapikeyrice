@@ -5,3 +5,4 @@ cryptography>=43,<51
 certifi>=2024.8.30
 mcp>=2.3,<3
 tomli>=2,<3; python_version < "3.11"
+ruff==0.17.7

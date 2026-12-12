@@ -8,7 +8,7 @@ from threading import BoundedSemaphore
 from time import monotonic
 
 from provider import APIError
-from runtime_paths import coding_python
+from runtime_paths import bundled_ruff, coding_python
 from .files import redact
 
 LIMIT = 128_000
@@ -67,6 +67,15 @@ def diff(before, after, path, *, original='원본'):
                          fromfile=f'{original}/{path}', tofile=f'편집기/{path}', n=3)
     return ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n'
                    for line in lines)[:200_000]
+
+
+def formatted_result(code, out, text, path, formatter):
+    if code or (text.strip() and not out.strip()):
+        raise APIError('정리 도구가 파일을 처리하지 못했습니다. 문법을 확인하세요.', 422)
+    if len(out) > LIMIT:
+        raise APIError('정리 결과가 편집기 분석 한도를 초과했습니다.', 413)
+    formatted = out.decode('utf-8').replace('\r\n','\n')
+    return {'formatter':formatter, 'content':formatted, 'diff':diff(text, formatted, path)}
 
 
 def diagnostic(line, column, severity, message, checker):
@@ -142,13 +151,19 @@ class EditorTools:
         backend = self.backends.for_project(project_id)
         deadline = monotonic() + TIMEOUT
 
-        def run(argv, source=data):
+        def run(argv, *, executor=backend):
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise TimeoutExpired(argv, TIMEOUT)
-            return backend.capture(project_id, argv, source, timeout=remaining)
+            return executor.capture(project_id, argv, data, timeout=remaining)
 
         kind = 'python' if suffix in PYTHON else 'json' if suffix=='.json' else ''
+        native_ruff = bundled_ruff() if kind=='python' else None
+        if action=='format' and native_ruff:
+            argv = [native_ruff, 'format', '--isolated', '--no-cache', '--stdin-filename', 'editor'+suffix, '-']
+            code, out, _ = run(argv, executor=self.backends.local)
+            return formatted_result(code, out, text, path, 'ruff format')
+
         python = (coding_python() or 'python3') if backend.name=='local' else 'python3'
         root = '/workspace' if backend.name=='container' else self.files.projects.get(project_id)['root']
         code, out, _ = run([python, '-I', '-c', INSPECT, kind if action=='check' else '', root])
@@ -156,7 +171,7 @@ class EditorTools:
             raise APIError('선택한 실행 환경에서 Python 검사 도구를 시작할 수 없습니다.', 503)
         result = json.loads(out)
         tools = result['tools']
-        formatter = 'ruff format' if kind=='python' and 'ruff' in tools else (
+        formatter = 'ruff format' if kind=='python' and (native_ruff or 'ruff' in tools) else (
             'prettier' if suffix in PRETTIER and 'prettier' in tools else None)
         if action == 'format':
             if not formatter:
@@ -166,19 +181,17 @@ class EditorTools:
             else:
                 argv = [tools['prettier'], '--no-config', '--no-editorconfig', '--parser', PRETTIER[suffix]]
             code, out, _ = run(argv)
-            if code or (text.strip() and not out.strip()):
-                raise APIError('정리 도구가 파일을 처리하지 못했습니다. 문법을 확인하세요.', 422)
-            if len(out) > LIMIT:
-                raise APIError('정리 결과가 편집기 분석 한도를 초과했습니다.', 413)
-            formatted = out.decode('utf-8').replace('\r\n','\n')
-            return {'formatter':formatter, 'content':formatted, 'diff':diff(text, formatted, path)}
+            return formatted_result(code, out, text, path, formatter)
 
         checker = {'python':'Python compile', 'json':'JSON parse'}.get(kind)
         checkers = [checker] if checker else []
         problems = [diagnostic(**item, checker=checker) for item in result['diagnostics']]
         extra = None
-        if kind=='python' and 'ruff' in tools and not problems:
-            extra = ('ruff', [tools['ruff'], 'check', '--isolated', '--output-format', 'json', '--stdin-filename', 'editor'+suffix, '-'])
+        ruff = native_ruff or tools.get('ruff')
+        if kind=='python' and ruff and not problems:
+            flags = ['--no-cache'] if native_ruff else []
+            extra = ('ruff', [ruff, 'check', '--isolated', *flags, '--output-format', 'json',
+                             '--stdin-filename', 'editor'+suffix, '-'])
         if suffix in JAVASCRIPT- {'.jsx'} and 'node' in tools:
             mode = 'commonjs' if suffix=='.cjs' else 'module'
             extra = ('node --check', [tools['node'], '--input-type='+mode, '--check', '-'])
@@ -187,6 +200,7 @@ class EditorTools:
         if extra:
             name, argv = extra
             checkers.append(name)
-            code, out, err = run(argv)
+            executor = self.backends.local if name=='ruff' and native_ruff else backend
+            code, out, err = run(argv, executor=executor)
             problems.extend(optional_diagnostics(name,code,out,err))
         return {'backend':backend.name, 'checkers':checkers, 'diagnostics':problems, 'formatter':formatter}

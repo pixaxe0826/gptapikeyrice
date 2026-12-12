@@ -12,6 +12,7 @@ from agent.store import RunStore
 from agent.tools import ToolRouter
 from knowledge import KnowledgeVault
 from provider import APIError
+from runtime_paths import bundled_ruff
 
 
 class EditorTests(unittest.TestCase):
@@ -51,7 +52,8 @@ class EditorTests(unittest.TestCase):
         self.router.projects.configure(self.project, {'backend':'sandbox'})
         backend = self.router.backends.sandbox
         output = json.dumps({'tools':{'ruff':'/usr/bin/ruff'},'diagnostics':[]}).encode()
-        with patch.object(backend,'capture',side_effect=[(0,output,b''),(0,b'x = 1\n',b'')]) as capture:
+        with patch('agent.editor.bundled_ruff',return_value=None), \
+             patch.object(backend,'capture',side_effect=[(0,output,b''),(0,b'x = 1\n',b'')]) as capture:
             result = self.run_editor('format','fixture.py','x=1')
         commands = capture.call_args_list
         self.assertEqual(commands[0].args[1][:5], ['python3','-I','-c',INSPECT,''])
@@ -61,6 +63,36 @@ class EditorTests(unittest.TestCase):
         self.assertIn('+x = 1\n',result['diff'])
         with self.assertRaisesRegex(APIError,'파일을 찾을 수 없습니다.'):
             self.router.files.read(self.project,'fixture.py')
+
+    def test_format_in_each_backend_uses_the_bundled_host_ruff(self):
+        original = 'value=[1,2]'
+        expected = 'value = [1, 2]\n'
+        for backend_name in ('local','sandbox','container'):
+            with self.subTest(backend=backend_name):
+                self.router.projects.configure(self.project, {'backend':backend_name})
+                local = self.router.backends.local
+                with patch('agent.editor.bundled_ruff',return_value='/service/bin/ruff'), \
+                     patch.object(local,'capture',return_value=(0,expected.encode(),b'')) as capture:
+                    result = self.run_editor('format','fixture.py',original)
+                self.assertEqual(result['content'],expected)
+                self.assertIn('-value=[1,2]\n',result['diff'])
+                capture.assert_called_once()
+                project,argv,source = capture.call_args.args
+                self.assertEqual(project,self.project)
+                self.assertEqual(source,original.encode())
+                self.assertEqual(argv,['/service/bin/ruff','format','--isolated','--no-cache',
+                                       '--stdin-filename','editor.py','-'])
+                self.assertLessEqual(capture.call_args.kwargs['timeout'],5)
+
+    @unittest.skipUnless(bundled_ruff(),'Ruff is not installed in the test environment')
+    def test_installed_ruff_formats_without_available_project_backend(self):
+        self.router.projects.configure(self.project, {'backend':'container'})
+        saved = self.router.files.write(self.project,'fixture.py','x=0\n')
+        with patch.object(self.router.backends.container,'capture',
+                          side_effect=AssertionError('The formatter must use the host')):
+            result = self.run_editor('format','fixture.py','x=[1,2]')
+        self.assertEqual(result['content'],'x = [1, 2]\n')
+        self.assertEqual(self.router.files.read(self.project,'fixture.py')['content_hash'],saved['content_hash'])
 
     def test_checker_timeout_and_project_command_policy(self):
         backend = self.router.backends.local
@@ -74,3 +106,7 @@ class EditorTests(unittest.TestCase):
         with self.assertRaises(APIError) as blocked:
             self.run_editor('check','fixture.py','pass')
         self.assertEqual(blocked.exception.status,403)
+        with patch('agent.editor.bundled_ruff',return_value='/service/bin/ruff'):
+            with self.assertRaises(APIError) as format_blocked:
+                self.run_editor('format','fixture.py','x=1')
+        self.assertEqual(format_blocked.exception.status,403)

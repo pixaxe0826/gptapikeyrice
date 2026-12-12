@@ -53,6 +53,8 @@ class EditorUITests(unittest.TestCase):
         file = page.locator('#agent-editor .cm-content')
         errors = []
         requests = []
+        loaded_prettier = []
+        remote_formats = []
         captures = os.environ.get('GPT_EDITOR_SCREENSHOTS')
 
         def shot(label):
@@ -76,8 +78,14 @@ class EditorUITests(unittest.TestCase):
         page.on('pageerror',lambda error: errors.append(str(error)))
         page.on('console',lambda message: errors.append(message.text)
                 if message.type=='error' and 'content security policy' in message.text.lower() else None)
-        page.on('request',lambda request: requests.append(request.post_data_json)
-                if request.method=='POST' and request.url.endswith('/api/files/write') else None)
+        def track(request):
+            if request.method=='POST' and request.url.endswith('/api/files/write'):
+                requests.append(request.post_data_json)
+            if request.url.endswith('/static/vendor/prettier.js'):
+                loaded_prettier.append(request.url)
+            if request.url.endswith('/api/files/editor/format'):
+                remote_formats.append(request.url)
+        page.on('request',track)
         page.add_init_script('''window.policyViolations=[];
           document.addEventListener("securitypolicyviolation", event=>window.policyViolations.push(event.effectiveDirective));
           localStorage.setItem("gpt-local.preferences.v1",'''+json.dumps(json.dumps({'theme':theme}))+''');''')
@@ -136,25 +144,23 @@ class EditorUITests(unittest.TestCase):
             expect(page.locator('#agent-editor-checkers')).to_contain_text('JSON parse')
             expect(page.locator('.cm-lint-marker-error').first).to_be_visible()
 
-            # Exercise format preview and apply without requiring a developer to
-            # install an optional formatter. The backend path is tested separately.
-            def inspect(route):
-                if route.request.url.endswith('/format'):
-                    route.fulfill(json={'formatter':'prettier','content':'const count: number = 2;\n',
-                                        'diff':'-const count: number=2;\n+const count: number = 2;\n'})
-                else:
-                    route.fulfill(json={'checkers':[],'diagnostics':[],'formatter':'prettier'})
-            page.route('**/api/files/editor/*',inspect)
             open_file('client.ts')
             expect(page.locator('#agent-editor-language')).to_have_text('TypeScript')
             file.fill('const count: number=2;\n')
+            self.assertEqual(loaded_prettier,[])
             page.locator('#agent-editor-format').click()
             expect(page.locator('#editor-diff-dialog')).to_be_visible()
+            expect(page.locator('#editor-diff')).to_contain_text('+const count: number = 2;')
             expect(file).to_contain_text('number=2')
             shot('format-preview')
+            page.locator('#editor-diff-dialog').get_by_role('button',name='계속 편집').click()
+            expect(file).to_contain_text('number=2')
+            page.locator('#agent-editor-format').click()
             page.locator('#editor-diff-dialog').get_by_role('button',name='정리 적용').click()
             expect(file).to_contain_text('number = 2')
             self.assertIn('= 1',router.files.read(project,'client.ts')['content'])
+            self.assertEqual(len(loaded_prettier),1)
+            self.assertEqual(remote_formats,[])
 
             open_file('partial.py',discard=True)
             expect(page.locator('#agent-editor-status')).to_contain_text('일부만')

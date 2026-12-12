@@ -35,6 +35,15 @@ def coding_python():
         if path and 'windowsapps' not in path.lower() and Path(path).resolve()!=Path(sys.executable).resolve() and not Path(path).resolve().is_relative_to(resource_root().resolve()):
             return path
     return None
+def bundled_ruff():
+    if frozen():
+        directory = resource_root() / 'bin'
+    else:
+        from sysconfig import get_path
+        directory = Path(get_path('scripts'))
+    program = directory / ('ruff.exe' if os.name == 'nt' else 'ruff')
+    return str(program) if program.is_file() and os.access(program,os.X_OK) else None
+
 def shell_prefix():
     return ['powershell.exe','-NoProfile','-NonInteractive','-Command'] if os.name=='nt' else ['/bin/zsh' if sys.platform=='darwin' else '/bin/bash','-lc']
 def browser_executable():

@@ -294,5 +294,27 @@
     "integrity": "sha512-dpojBhNsCNN7T82Tm7k26A6G9ML3NkhDsnw9n/eoxSRlVBB4CEtIQ/KTCLI2Fwf3ataSXRhYFkQi3SlnFwPvPQ==",
     "license": "MIT",
     "bundle": "codemirror.js"
+  },
+  {
+    "name": "gpt-local-prettier",
+    "version": "1.0.0",
+    "bundle": "prettier.js",
+    "integrity": "sha512-bhzJ4XIdxsJadewqio+YUgcYqcNcyKOnQa8IfEPvUO35RmDU1WKsJdQYj5NhbBRnmreaW0R8fwgXlK1BR+3FeA=="
+  },
+  {
+    "name": "diff",
+    "version": "9.0.0",
+    "tarball": "https://registry.npmjs.org/diff/-/diff-9.0.0.tgz",
+    "integrity": "sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==",
+    "license": "BSD-3-Clause",
+    "bundle": "prettier.js"
+  },
+  {
+    "name": "prettier",
+    "version": "3.10.2",
+    "tarball": "https://registry.npmjs.org/prettier/-/prettier-3.10.2.tgz",
+    "integrity": "sha512-VQGIFOC0JNYLvfT57+Tre9wvgpc1Njx0JcnTDwRD6IFQGPTfPMghvi2A7gSwa/I0emKTK4KpBIN4mWYHyCDNDQ==",
+    "license": "MIT",
+    "bundle": "prettier.js"
   }
 ]
