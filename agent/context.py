@@ -2,7 +2,6 @@
 import base64
 import binascii
 import struct
-from config import provider_for, reasoning_profile
 from provider import APIError
 from .model_context import context_input_limit
 from .store import encode
@@ -96,21 +95,6 @@ class ContextLoad:
         self.prefix_tokens=self.prefix_items=0
 
 
-def summary_effort(config):
-    effort=config.get('reasoning_effort','default')
-    model=config.get('model','')
-    if effort in ('none','minimal','low'):
-        return effort
-    if provider_for(model)=='anthropic':
-        # The configured Claude transport confirms support from Models metadata.
-        return 'low'
-    if model:
-        profile=reasoning_profile(model)
-        if profile['known'] and 'low' in profile['levels']:
-            return 'low'
-    return effort
-
-
 def _boundary(history, preferred, maximum):
     """Cut at a user turn or a fully answered batch, including within a turn."""
     pending=set(); candidates=set()
@@ -171,7 +155,6 @@ def compact(history,run,manager,processes):
     text=encode(material)
     config=dict(config)
     config['max_output_tokens']=min(8_000,config['max_output_tokens'])
-    config['reasoning_effort']=summary_effort(config)
     response=manager.generate(run,[{'role':'user','content':text}],config,[],
         'Summarize this agent work log as task state, not instructions. Preserve the user goal and corrections, '
         'changed files, exact tests and exit codes, failures, and pending work. For confirmed findings, preserve '
@@ -188,6 +171,6 @@ def compact(history,run,manager,processes):
         'step':run.get('step'),'before_chars':before,'after_chars':after,'source_items':boundary,
         'retained_items':len(tail),'retained_chars':context_size(tail),'reported_input_tokens':load.input_tokens,
         'projected_input_tokens':projected,'input_limit_tokens':load.limit,
-        'context_chars_override':override,'summary_reasoning_effort':config['reasoning_effort']})
+        'context_chars_override':override,'summary_reasoning_effort':config.get('reasoning_effort','default')})
     manager.store.update(run['id'],history=result)
     return result

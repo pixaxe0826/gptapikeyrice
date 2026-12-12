@@ -100,7 +100,7 @@ class ContextTests(unittest.TestCase):
         compacted=compact(history,self.run,self.manager,self.processes)
         self.assert_pairs(compacted)
         self.assertEqual(self.events[0][2]['reported_input_tokens'],load.limit-900)
-        self.assertEqual(self.requests[0][1]['reasoning_effort'],'low')
+        self.assertEqual(self.requests[0][1]['reasoning_effort'],'xhigh')
         self.assertEqual(self.requests[0][1]['model'],'gpt-6.3-astra')
 
         load.compacted()
@@ -154,7 +154,7 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(len(self.receipts),1)
         self.assertEqual(self.events[0][1],'context.compacted')
         self.assertEqual(self.requests[0][1]['model'],self.run['config']['model'])
-        self.assertEqual(self.requests[0][1]['reasoning_effort'],'low')
+        self.assertEqual(self.requests[0][1]['reasoning_effort'],'xhigh')
         self.assertEqual(self.run['config']['reasoning_effort'],'xhigh')
 
     def test_compaction_preserves_run_context_before_appending_summary(self):
