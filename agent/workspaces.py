@@ -11,7 +11,7 @@ from .policy import Policy, rules
 
 EXECUTION_DEFAULTS = {
     'commands': True, 'internet': True, 'git_push': False, 'memory': True,
-    'max_steps': 40, 'auto_continue': True, 'max_total_steps': 200, 'context_chars': 180000,
+    'max_steps': 40, 'auto_continue': True, 'max_total_steps': 200, 'context_chars': None,
     'unattended': False, 'check_command': [], 'backend': 'local',
     'container_image': 'python:3.12-bookworm', 'hooks': {}, 'evidence_level': 'auto', 'repo_map_tokens': 1024,
 }
@@ -33,9 +33,13 @@ def execution_changes(body):
             config[key] = body[key]
     for key, low, high in [('max_steps', 1, 100), ('max_total_steps', 1, 1000), ('context_chars', 10000, 800000), ('repo_map_tokens', 128, 4096)]:
         if key in body:
-            if type(body[key]) is not int or not low <= body[key] <= high:
+            value=body[key]
+            if key == 'context_chars' and value is None:
+                config[key] = None
+                continue
+            if type(value) is not int or not low <= value <= high:
                 raise APIError('작업 한도를 확인하세요.')
-            config[key] = body[key]
+            config[key] = value
     if 'evidence_level' in body:
         if body['evidence_level'] not in ('auto', 'strict'):
             raise APIError('근거 수준을 확인하세요.')

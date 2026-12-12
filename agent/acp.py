@@ -12,7 +12,8 @@ from uuid import uuid4
 from knowledge import VaultError
 from provider import APIError
 from runtime_paths import default_data_dir
-from .context import context_size
+from .context import estimated_tokens
+from .model_context import context_input_limit
 from .evidence import clean
 from .files import redact
 from .store import TERMINAL
@@ -220,10 +221,12 @@ class ACP:
             self.text(session_id,answer[len(round_text):] if answer.startswith(round_text) else answer)
         usage = self.manager.store.public(run_id)['usage']
         if usage['total_tokens']:
-            # The harness enforces a character budget. Report observed usage
-            # separately from estimated context occupancy.
-            used = context_size(state['history'])//4
-            size = max(used,state['config'].get('context_chars',180000)//4)
+            config = state['config']
+            used = estimated_tokens(state['history'])
+            size = context_input_limit(config)
+            if override := config.get('context_chars'):
+                size = min(size, override//4)
+            size = max(used, size)
             self.notify(session_id,'usage_update',used=used,size=size,
                         _meta={'gpt-local':{'tokens':usage,'estimatedContext':True}})
         if halted in ('failed','recovery_required'):

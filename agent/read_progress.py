@@ -1,11 +1,10 @@
-"""Recognize stalled source investigation across context compactions."""
+"""Recognize stalled source investigations from the tool journal."""
 
 from collections import defaultdict
 
 
 FINISH_WITH_FINDINGS = """
-The harness detected repeated reads across two context compactions with almost no new
-source coverage. Finish the requested answer now from the observed findings and citations
+The harness detected sustained repeated reads with almost no new source coverage. Finish the requested answer now from the observed findings and citations
 in the earlier task state and retained tool results. List any specific gaps as unverified.
 Do not restart the investigation or reread sources just to reconfirm finished work.
 Use the required final-answer tool if this run requires one.
@@ -29,10 +28,10 @@ def _remember(ranges, start, end):
     return False
 
 
-def stalled_read_windows(store, run_id, before_step):
-    """Return counts for two consecutive mostly redundant read windows, if any."""
+def stalled_read_windows(store, run_id, before_step, *, round_windows=False):
+    """Return counts for two mostly redundant read windows, if any."""
     with store.connect() as db:
-        boundaries = [row[0] for row in db.execute("""
+        boundaries = [before_step-4, before_step-8] if round_windows else [row[0] for row in db.execute("""
             SELECT json_extract(payload, '$.step') FROM events
             WHERE run_id=? AND type='context.compacted'
               AND json_extract(payload, '$.step') < ?

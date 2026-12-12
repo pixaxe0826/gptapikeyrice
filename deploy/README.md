@@ -34,6 +34,8 @@ Docker Engine과 Compose 플러그인이 설치된 x86_64/arm64 서버에서 실
 
 권한·실행 설정에서 완료 검사 명령과 프로젝트 및 전역 권한 규칙을 관리합니다. 무인 실행에서 승인 필요 규칙은 즉시 거절됩니다. `python app.py run --server <origin> --project <id> --prompt "..." --json`은 비밀번호를 대화형으로 입력받습니다. 명령에 `--plan`을 추가하면 읽기 전용 계획을 작성합니다.
 
+문맥 정리는 모델의 API 문맥 한도와 공급자가 보고한 입력 토큰을 기준으로 시작합니다. 프로젝트 실행 설정에서 `context_chars`를 10000~800000 사이의 정수로 지정하면 더 작은 문자 한도를 적용할 수 있습니다. `null`로 설정하면 모델 기준을 사용합니다.
+
 `python app.py run --server <origin> --checkpoint <run-id>`로 복원 diff를 확인합니다. 검토한 토큰을 `--restore-checkpoint <preview-token>`에 제공하면 기록된 파일 쓰기와 패치를 되돌립니다. API는 `GET /api/runs/<id>/checkpoint`로 미리보기를 반환하고, 같은 경로의 POST에서 `preview_token`을 받습니다. 이후 변경된 파일이 있으면 복원이 거절됩니다. 셸로 변경한 파일과 설치, 네트워크 요청, push는 복원 범위에서 제외됩니다.
 
 알림 설정에서 브라우저 알림과 웹훅 이벤트를 선택할 수 있습니다. 웹훅은 공개 HTTPS 주소에 대화 제목, 상태, 링크를 보냅니다. 저장한 주소는 키와 같은 암호화 백엔드에서 관리됩니다.

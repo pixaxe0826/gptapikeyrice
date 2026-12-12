@@ -19,7 +19,7 @@ from .worker_checks import WorkerChecks
 from .replay import model_result
 from .policy import PermissionDenied
 from .evidence import clean, evidence_level
-from .context import with_run_context
+from .context import ContextLoad, with_run_context
 from .read_progress import FINISH_WITH_FINDINGS, stalled_read_windows
 from . import task_worktree
 
@@ -332,7 +332,7 @@ class RunManager:
         decision = {'evidence_level': evidence_level(config)}
         tools_used = any(item.get('type')=='function_call' for item in history) if run['step'] else False
         parked = False
-        finish_hint = ''
+        context_load = run['context_load'] = ContextLoad(config)
         worker_enabled=config.get('workers',{}).get('enabled',False)
         if config.get('worker_tool_schemas') is not None:
             run['tool_schemas']=config['worker_tool_schemas']
@@ -357,20 +357,32 @@ class RunManager:
                 run['step']=step
                 self.store.update(run_id,step=step,content='')
                 self.store.event(run_id,'round.start',{'step':step})
+                tools = self.router.schemas(run)
+                context_load.prepare(instructions, tools)
                 before_compaction = history
                 if hasattr(self.router,'compact'):
                     history=self.router.compact(history,run,self)
-                    if history is not before_compaction:
-                        stalled = stalled_read_windows(self.store, run_id, step)
-                        finish_hint = FINISH_WITH_FINDINGS if stalled else ''
-                        if stalled:
-                            self.store.event(run_id, 'context.read_stalled', {'step': step, 'windows': stalled})
+                compacted = history is not before_compaction
+                if compacted:
+                    context_load.compacted()
+                # The stall safeguard still works when the context window is large
+                # enough that the agent does not compact during this task.
+                round_windows = step >= 9 and (step - 1) % 4 == 0
+                if (compacted or round_windows) and not any(
+                    item.get('content') == FINISH_WITH_FINDINGS for item in history
+                ):
+                    stalled = stalled_read_windows(self.store, run_id, step) if compacted else []
+                    if round_windows and not stalled:
+                        stalled = stalled_read_windows(self.store, run_id, step, round_windows=True)
+                    if stalled:
+                        history.append({'role': 'developer', 'content': FINISH_WITH_FINDINGS})
+                        self.store.event(run_id, 'context.read_stalled', {'step': step, 'windows': stalled})
                 if worker_enabled and step>1:
                     ledger=[{'id':c['id'],'task_key':c['task_key'],'status':c['status'],
                              'envelope_id':f"{c['id']}:{c['generation']}" if c['envelope'] else None}
                             for c in self.workers.children(run_id)]
                     if ledger:
-                        history=with_run_context(history,'[Worker ledger]\n'+json.dumps(ledger,ensure_ascii=False))
+                        history=with_run_context(history,'[Worker ledger]\n'+json.dumps(ledger,ensure_ascii=False),append=True)
                 if step == 1:
                     recall = ''
                     if hasattr(self.router, 'recall_decision'):
@@ -391,7 +403,8 @@ class RunManager:
                         history = with_run_context(history, (context + recall).lstrip())
                 def delta(text):
                     self.store.event(run_id,'text.delta',{'text':text})
-                response=self.generate(run,history,config,self.router.schemas(run),instructions+finish_hint,delta)
+                response=self.generate(run,history,config,tools,instructions,delta)
+                context_load.observe(len(history), response)
                 response_id=response['id']
                 if self.store.receipt(run_id,step,response_id,response.get('model') or config['model'],response.get('usage',{})):
                     self._record_usage(run_id,response_id,response.get('model') or config['model'],response.get('usage',{}))
@@ -451,7 +464,7 @@ class RunManager:
                         result=self.router.record_evidence(call['name'],args,result,run,call['call_id'],status)
                     self.store.event(run_id,'tool.result',{'call_id':call['call_id'],'name':call['name'],'status':status,'result':result})
                     self.progress.report(run_id,*activity(call['name'],args,status,result))
-                    projected=model_result(call['name'],args,result,call['call_id'],config.get('context_chars',180000))
+                    projected=model_result(call['name'],args,result,call['call_id'],config.get('context_chars'))
                     history.append({'type':'function_call_output','call_id':call['call_id'],'output':json.dumps(projected,ensure_ascii=False)})
                     if call['name']=='browser_screenshot' and status=='succeeded' and result.get('artifact_id') and hasattr(self.router,'browser'):
                         image_path=Path(self.router.browser.artifact(result['artifact_id'])['path'])
