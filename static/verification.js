@@ -79,6 +79,14 @@
   async function open(context) {
     const version=++generation;source=context;manualProject=null;clear();
     workspace.open(true,false);workspace.selectTab("verification");
+    if(context.pending){
+      $("verification-input").value="";
+      $("verification-input").readOnly=true;
+      $("verification-start").disabled=true;
+      origin(null);
+      window.dispatchEvent(new CustomEvent("gpt-verification-source",{detail:context}));
+      return;
+    }
     const data=await agent.api("/api/verification/source",{chat_id:context.chatId,message_id:context.messageId});
     if(version!==generation)return;
     $("verification-input").value=data.text;$("verification-input").readOnly=true;origin(data.project);

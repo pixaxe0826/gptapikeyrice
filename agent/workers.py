@@ -64,8 +64,9 @@ For independent questions use a single batch of two to four precise, disjoint ta
 Specify the objective, role, already-made decisions, relevant paths, limits, and what proves completion.
 Do not duplicate a worker's task or poll; the harness delivers the batch before your next round.
 For non-trivial changes assign a clean-context review worker with just the diff and the review contract.
-Verify completed findings against the worker's evidence snapshots before repeating any reads.
-If the batch is incomplete, investigate only the unresolved questions or low-confidence findings.
+Verify each finding against a sufficient worker snapshot, then reuse that evidence ID and excerpt.
+Do not reopen an evidence ID already checked unless a required excerpt is missing.
+Investigate only unresolved questions, finish when the criteria are met, and state any gaps.
 Keep check results distinct and run the project completion check before finishing.
 '''
 WORKER_GUIDANCE = '''

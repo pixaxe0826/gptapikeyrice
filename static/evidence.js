@@ -66,6 +66,12 @@
     const version=++generation;context=value;reset();
     permission.textContent=value.project?"작업 폴더 자동 연결 · "+value.project.name:"";
     permission.title=value.project?.root||"";
+    if(value.pending&&focus){
+      const item=focus;focus=null;audit=null;
+      status.textContent="작업 중 기록한 근거입니다.";
+      await showSource(item.id,version,item.quoteKey);
+      return;
+    }
     if(!value.chatId||!value.messageId){status.textContent="직접 입력한 검사입니다.";return;}
     const data=await agent.api("/api/evidence?chat_id="+encodeURIComponent(value.chatId)+"&message_id="+encodeURIComponent(value.messageId));
     if(version!==generation)return;

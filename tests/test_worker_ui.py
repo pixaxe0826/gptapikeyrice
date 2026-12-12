@@ -2,7 +2,7 @@
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from unittest import TestCase
 
 from agent.preview import packages
@@ -23,12 +23,21 @@ class WorkerUITests(TestCase):
             manager.router.organizer.set_enabled(False)
             project = manager.router.projects.create('Worker UI fixture')
 
+            manager.router.files.write(project['id'],'notes.txt','Worker evidence fixture.')
+            finish_worker, read_complete = Event(), Event()
+            cleanup.callback(finish_worker.set)
+
             def generate(history, config, tools, *unused, purpose):
                 if purpose == 'subagent':
+                    if not any(item.get('type')=='function_call_output' for item in history):
+                        return response(config['model'],'read_file',{'path':'notes.txt','offset':1,'limit':20})
+                    read_complete.set()
+                    if not finish_worker.wait(25):
+                        raise RuntimeError('The browser did not open the running worker.')
                     return response(config['model'], 'report_result', report())
                 if any(str(item.get('content', '')).startswith('[Harness worker batch.') for item in history):
                     return response(config['model'], text='Integrated.')
-                return response(config['model'], 'spawn_tasks', {'tasks':[contract()]})
+                return response(config['model'], 'spawn_tasks', {'tasks':[contract(seconds=45)]})
 
             manager.transport.generate = generate
             result = manager.create_headless({'project':project['id'],'prompt':'Review fixture',
@@ -52,9 +61,20 @@ class WorkerUITests(TestCase):
                 page.goto(server.origin+'/?chat_id='+result['chat_id'])
                 card = page.locator('.worker-entry')
                 expect(card).to_contain_text('Reviewer')
-                card.get_by_role('button', name='계약·결과·기록').click()
+                self.assertTrue(read_complete.wait(5))
+                toggle = card.get_by_role('button', name='계약·결과·기록')
+                toggle.click()
                 expect(card.locator('.worker-detail')).to_contain_text('Read notes.txt.')
-                expect(card.locator('.worker-detail')).to_contain_text('Reviewed notes.')
+                expect(card.get_by_role('button', name='하위 작업 중단')).to_be_visible()
+                card.locator('.worker-detail').get_by_role('button',name='notes.txt',exact=True).click()
+                expect(page.locator('.evidence-preview')).to_contain_text('Worker evidence fixture.')
+                expect(page.locator('#verification-start')).to_be_disabled()
+                page.get_by_role('button',name='작업 공간 닫기').click()
+                finish_worker.set()
+                expect(card.locator('.worker-detail')).to_contain_text('Reviewed notes.', timeout=10000)
+                expect(toggle).to_have_attribute('aria-expanded','true')
+                expect(card.get_by_role('button', name='하위 작업 중단')).to_be_hidden()
+                expect(card).to_contain_text('완료')
                 page.locator('#settings').click()
                 page.locator('[data-settings-page="workers"]').click()
                 concurrency = page.locator('#worker-concurrency')
