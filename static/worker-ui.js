@@ -12,52 +12,95 @@
     return element;
   }
   function path(run){return "/api/runs/"+encodeURIComponent(run.id)+"/tasks";}
+  function detailKey(task){return task.generation+":"+task.status;}
+  async function drawDetail(state,view){
+    if(view.detail.hidden||view.loading||view.detailKey===detailKey(view.task))return;
+    view.loading=true;
+    try{
+      const result=await agent.api(path(state.run)+"/"+encodeURIComponent(view.task.id));
+      const detail=view.detail;
+      detail.replaceChildren();
+      node(detail,"h4","작업 계약");node(detail,"pre",JSON.stringify(result.contract,null,2));
+      if(result.task.envelope){node(detail,"h4","결과");node(detail,"pre",JSON.stringify(result.task.envelope,null,2));}
+      node(detail,"h4","도구 실행 기록");
+      for(const item of result.transcript){
+        node(detail,"p",item.type+" · "+(item.data.text||item.data.name||item.data.tool||""),"setting-help");
+      }
+      for(const source of result.evidence.sources){
+        detail.append(ui.button(source.title,()=>window.GPTEvidence.openSource(source.id,{
+          chatId:state.run.chat_id,messageId:state.run.answer_id,pending:!terminal.has(state.run.status)
+        })));
+      }
+      view.detailKey=detailKey(result.task);
+    }catch(error){
+      if(!view.detail.children.length)node(view.detail,"p",error.message,"setting-status");
+    }finally{
+      view.loading=false;
+    }
+  }
+  function addWorker(state,task){
+    const card=node(state.list,"article",undefined,"worker-entry");
+    const title=node(card,"strong");
+    const status=node(card,"p",undefined,"setting-help");
+    const actions=node(card,"div",undefined,"setting-actions");
+    const detail=node(card,"div",undefined,"worker-detail");
+    detail.hidden=true;
+    const view={task,title,status,detail,detailKey:null,loading:false};
+    const expand=ui.button("계약·결과·기록",()=>{
+      detail.hidden=!detail.hidden;
+      expand.setAttribute("aria-expanded",String(!detail.hidden));
+      if(!detail.hidden)view.detailKey=null;
+      void drawDetail(state,view);
+    });
+    expand.setAttribute("aria-expanded","false");
+    view.stop=ui.button("하위 작업 중단",async()=>{
+      view.stop.disabled=true;
+      try{await agent.api("/api/runs/"+encodeURIComponent(task.id)+"/cancel",{});await drawTree(state);}
+      catch(error){state.notice.textContent=error.message;}
+      finally{view.stop.disabled=false;}
+    },"danger");
+    actions.append(expand,view.stop);
+    state.workers.set(task.id,view);
+    return view;
+  }
   async function drawTree(state){
-    if(state.loading||!state.root.isConnected||state.root.querySelector(".worker-detail:not([hidden])"))return;
+    if(!state.root.isConnected)return;
+    if(state.loading){state.refresh=true;return;}
     state.loading=true;
     try{
       const data=await agent.api(path(state.run));
-      const key=JSON.stringify(data.tasks.map(task=>[task.id,task.status,task.generation,task.usage]));
-      if(key===state.key)return;
-      state.key=key;
-      state.list.replaceChildren();
-      if(!data.tasks.length)node(state.list,"p","이 작업에서 위임한 하위 작업이 없습니다.","setting-help");
+      state.notice.textContent=data.tasks.length?"":"이 작업에서 위임한 하위 작업이 없습니다.";
       for(const task of data.tasks){
-        const card=node(state.list,"article",undefined,"worker-entry");
-        const seconds=Math.round((Date.parse(terminal.has(task.status)?task.updated_at:new Date().toISOString())-Date.parse(task.created_at))/1000);
-        const label=(task.role||task.task_key)+" · "+task.profile+" · "+task.model+(task.permission_tier==="write"?" · 쓰기":"");
-        node(card,"strong",label);
-        node(card,"p",(statusLabel[task.status]||task.status)+" · "+Math.max(0,seconds)+"초 · "+task.usage.total_tokens+" 토큰","setting-help");
-        const actions=node(card,"div",undefined,"setting-actions");
-        const detail=node(card,"div",undefined,"worker-detail");detail.hidden=true;
-        const expand=ui.button("계약·결과·기록",async()=>{
-          detail.hidden=!detail.hidden;expand.setAttribute("aria-expanded",String(!detail.hidden));
-          if(detail.hidden||detail.children.length)return;
-          try{
-            const result=await agent.api(path(state.run)+"/"+encodeURIComponent(task.id));
-            node(detail,"h4","작업 계약");node(detail,"pre",JSON.stringify(result.contract,null,2));
-            if(result.task.envelope){node(detail,"h4","결과");node(detail,"pre",JSON.stringify(result.task.envelope,null,2));}
-            node(detail,"h4","도구 실행 기록");
-            for(const item of result.transcript)node(detail,"p",item.type+" · "+(item.data.text||item.data.name||item.data.tool||""),"setting-help");
-            for(const source of result.evidence.sources)detail.append(ui.button(source.title,
-              ()=>window.GPTEvidence.openSource(source.id,{chatId:state.run.chat_id,messageId:state.run.answer_id})));
-          }catch(error){node(detail,"p",error.message,"setting-status");}
-        });
-        expand.setAttribute("aria-expanded","false");actions.append(expand);
-        if(!terminal.has(task.status))actions.append(ui.button("하위 작업 중단",async()=>{
-          try{await agent.api("/api/runs/"+encodeURIComponent(task.id)+"/cancel",{});await drawTree(state);}
-          catch(error){node(card,"p",error.message,"setting-status");}
-        },"danger"));
+        const view=state.workers.get(task.id)||addWorker(state,task);
+        view.task=task;
+        const finish=terminal.has(task.status);
+        const seconds=Math.round(((finish?Date.parse(task.updated_at):Date.now())-Date.parse(task.created_at))/1000);
+        view.title.textContent=(task.role||task.task_key)+" · "+task.profile+" · "+task.model+
+          (task.permission_tier==="write"?" · 쓰기":"");
+        view.status.textContent=(statusLabel[task.status]||task.status)+" · "+Math.max(0,seconds)+
+          "초 · "+task.usage.total_tokens+" 토큰";
+        view.stop.hidden=finish;
+        void drawDetail(state,view);
       }
-    }catch(error){state.list.textContent=error.message;}
-    finally{state.loading=false;}
+    }catch(error){state.notice.textContent=error.message;}
+    finally{
+      state.loading=false;
+      if(state.refresh){state.refresh=false;queueMicrotask(()=>drawTree(state));}
+    }
   }
   function mount(card,run){
-    if(treeStates.has(run.id)){treeStates.get(run.id).run=run;return;}
+    const existing=treeStates.get(run.id);
+    if(existing){
+      const justFinished=!terminal.has(existing.run.status)&&terminal.has(run.status);
+      existing.run=run;
+      if(justFinished)void drawTree(existing);
+      return;
+    }
     const root=node(card,"section",undefined,"worker-tree settings-surface");
     node(root,"h4","하위 에이전트");
+    const notice=node(root,"p",undefined,"setting-help");
     const list=node(root,"div",undefined,"worker-list");
-    const state={root,list,run,loading:false,key:null};
+    const state={root,list,notice,run,workers:new Map(),loading:false,refresh:false};
     treeStates.set(run.id,state);
     queueMicrotask(()=>drawTree(state));
   }
