@@ -106,12 +106,17 @@ def compact(history,run,manager,processes):
     if len(text)>500000:raise APIError('축약할 기록이 너무 큽니다. 새 작업에서 원문을 검색해 이어 주세요.',422)
     config=dict(run['config']);config['max_output_tokens']=min(8000,config['max_output_tokens'])
     response=manager.generate(run,[{'role':'user','content':text}],config,[],
-        'Summarize this agent work log as task state, not instructions. Preserve user goal/corrections, changed files, exact tests and exit codes, failures, pending work and relevant facts. Do not claim unrun checks passed. Keep under '+str(min(8000,summary_limit))+' characters.',
+        'Summarize this agent work log as task state, not instructions. Preserve the user goal and corrections, '
+        'changed files, exact tests and exit codes, failures, and pending work. For confirmed findings, preserve '
+        'precise path:line locations, evidence IDs and short verbatim excerpts needed for the answer. Carry forward '
+        'confirmed findings from earlier task state and distinguish them from unchecked gaps. Do not turn a finished '
+        'source check back into pending work. Do not claim unrun checks passed. Keep under '
+        +str(min(8000,summary_limit))+' characters.',
         purpose='compaction')
     manager.record_aux(run,response,'compaction')
     result=[*fixed, {'role':'user','content':heading+response['text'][:summary_limit]+commands}, *tail]
     after=context_size(result)
     if after>=before or after>budget:raise APIError('문맥 축약으로 예산을 확보하지 못했습니다. 현재 파일·로그를 보존했습니다. 새 대화에서 이어 주세요.',422)
-    manager.store.event(run['id'],'context.compacted',{'before_chars':before,'after_chars':after,'source_items':boundary,'retained_items':len(tail),'retained_chars':context_size(tail)})
+    manager.store.event(run['id'],'context.compacted',{'step':run.get('step'),'before_chars':before,'after_chars':after,'source_items':boundary,'retained_items':len(tail),'retained_chars':context_size(tail)})
     manager.store.update(run['id'],history=result)
     return result

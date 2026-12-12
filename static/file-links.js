@@ -6,9 +6,20 @@
     !/^\/\?chat_id=[a-f0-9-]{36}(?:&message_id=[a-f0-9-]{36})?$/i.test(href)&&
     (!/^[a-z][a-z0-9+.-]*:/i.test(href)||/^file:/i.test(href)||/^[a-z]:[\\/]/i.test(href))&&
     !/^\/api\//.test(href.replace(/^\/api\/files\/download\?/,"local-file?"));
+  // Keep bare paths such as src/black/__init__.py intact before parsing emphasis.
+  const barePath = /(?:[\w.-]+\/)+(?=[\w./-]*__)[\w.-]+\.[a-z0-9]{1,12}(?=$|[\s:),.;\]#])/i;
+  const parser = new marked.Marked({extensions: [{
+    name:"bareProjectPath",level:"inline",
+    start(text) { return text.search(barePath); },
+    tokenizer(text) {
+      const match=barePath.exec(text);
+      if(match?.index===0)return {type:"bareProjectPath",raw:match[0]};
+    },
+    renderer(token) { return "<code>"+token.raw+"</code>"; },
+  }]});
   function parse(source) {
     const references=new Map();
-    const html=marked.parse(source,{gfm:true,breaks:false,walkTokens(token){
+    const html=parser.parse(source,{gfm:true,breaks:false,walkTokens(token){
       if(token.type==="link"&&local(token.href)) {
         const id="#gpt-file-"+crypto.randomUUID();
         references.set(id,token.href);token.href=id;
