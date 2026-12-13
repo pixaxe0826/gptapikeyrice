@@ -186,7 +186,6 @@
 
 @media(min-width:1051px) {
   body.agent-panel-open .main { margin-right: var(--workspace-width, 460px); }
-  body.agent-panel-open :is(.messages,.composer-area) { width: 100%; max-width: none; }
 }
 @media(max-width:1050px) {
   #agent-resize { display: none; }
