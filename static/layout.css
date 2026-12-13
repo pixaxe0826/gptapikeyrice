@@ -17,10 +17,10 @@
 .connection:hover { background: var(--hover); color: var(--text); }
 .storage-status { display: inline-flex; align-items: center; justify-content: center; width: 26px; color: var(--muted); font-size: 14px; }
 .storage-status[data-state="error"] { color: var(--danger); }
-.main.is-empty .scroll-area { flex: 0 0 auto; margin-top: auto; overflow: visible; }
+.main.is-empty:has(.welcome:not([hidden])) .scroll-area { flex: 0 0 auto; margin-top: auto; overflow: visible; }
 .main.is-empty .welcome { padding: 0 32px 24px; text-align: center; }
 .main.is-empty .welcome h1 { font-size: 30px; font-weight: 650; letter-spacing: -0.7px; }
-.main.is-empty .composer-area { margin-bottom: auto; padding-top: 0; }
+.main.is-empty:has(.welcome:not([hidden])) .composer-area { margin-bottom: auto; padding-top: 0; }
 .composer-area { padding: 14px 32px 24px; }
 .composer { border-radius: 16px; padding: 16px 16px 10px; }
 .composer textarea { min-height: 36px; font-size: var(--font-size); padding: 0 4px 8px; }
