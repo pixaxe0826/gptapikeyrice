@@ -118,6 +118,15 @@ class ChatLayoutUITests(unittest.TestCase):
 
                 chats.first.click()
                 expect(page.locator('#messages .message')).to_have_count(2)
+                if state == 'closed' and theme == 'light':
+                    mode = page.locator('#run-mode')
+                    for value in ('plan', 'act', 'plan'):
+                        with page.expect_response('**/api/chats/save') as saving:
+                            mode.select_option(value)
+                        self.assertEqual(saving.value.json()['chat']['run_mode'], value)
+                        expect(mode).to_be_enabled()
+                        expect(mode).to_have_value(value)
+                        expect(page.locator('#messages .message')).to_have_count(2)
                 screenshot(f'{state}-chat')
                 with self.subTest(state=state, view='chat'):
                     check_width('#messages', '#scroll-area')

@@ -1,5 +1,6 @@
 """Claude Messages adapter for the durable Responses-shaped run history."""
 from copy import deepcopy
+from http.client import HTTPException
 import json
 import re
 import threading
@@ -20,6 +21,29 @@ BASE = 'https://api.anthropic.com/v1'
 VERSION = '2026-10-21'
 EFFORTS = ('low','medium','high','xhigh','max')
 BUDGETS = {'low':1024,'medium':4096,'high':8192}
+THINKING_TYPES = ('thinking', 'redacted_thinking')
+
+
+class ThinkingPrefixMismatch(APIError):
+    def __init__(self, message_index, block_index):
+        super().__init__('Claude의 이전 추론 기록이 현재 대화 구성과 일치하지 않습니다.', 400)
+        self.position = message_index, block_index
+
+
+def thinking_mismatch(exc):
+    # Never journal the provider's error body. Only recognize this specific 400.
+    try:
+        detail = json.loads(exc.read(8192))['error']
+        if detail['type'] != 'invalid_request_error':
+            return None
+        match = re.match(
+            r'messages\.(\d{1,8})\.content\.(\d{1,8}): Invalid `signature` in `thinking` block\. '
+            r'The block is bound to a different conversation\.', detail['message'])
+        if match:
+            return ThinkingPrefixMismatch(*map(int, match.groups()))
+    except (OSError, HTTPException, ValueError, KeyError, TypeError):
+        pass
+    return None
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -37,7 +61,12 @@ def open_request(key,path,body=None,timeout=25):
         return opener.open(req,timeout=timeout)
     except error.HTTPError as exc:
         status=exc.code
-        exc.close()
+        try:
+            mismatch = thinking_mismatch(exc) if status == 400 and path == '/messages' else None
+        finally:
+            exc.close()
+        if mismatch:
+            raise mismatch from None
         messages={400:'Claude 모델, 문맥 또는 도구 설정을 확인하세요.',401:'Anthropic API 키를 확인하세요.',
                   403:'이 Claude 모델 또는 도구에 접근할 수 없습니다.',404:'Claude 모델을 찾을 수 없습니다.',
                   429:'Anthropic 요청 한도 또는 크레딧을 확인하세요.',529:'Anthropic 서비스가 혼잡합니다.'}
@@ -200,6 +229,29 @@ def messages_for(history):
     return messages
 
 
+def repaired_history(history, messages, position):
+    # Anthropic's prefix check binds thinking to tools, system and earlier messages.
+    # Keep the valid prefix, omit the rejected block and all subsequent thinking.
+    # https://platform.claude.com/docs/en/api/errors
+    mi, bi = position
+    if mi >= len(messages) or bi >= len(messages[mi]['content']):
+        return None
+    if messages[mi]['content'][bi]['type'] not in THINKING_TYPES:
+        return None
+    # messages_for merges adjacent roles, but preserves thinking order.
+    keep = sum(block['type'] in THINKING_TYPES
+               for i, message in enumerate(messages[:mi+1])
+               for j, block in enumerate(message['content']) if (i, j) < position)
+    result = []
+    for item in history:
+        if (item.get('anthropic_block') or {}).get('type') in THINKING_TYPES:
+            if not keep:
+                continue
+            keep -= 1
+        result.append(item)
+    return result
+
+
 def tools_for(tools):
     output=[]
     for tool in tools:
@@ -347,7 +399,7 @@ def normalize(message):
                          for citation in block.get('citations') or [] if citation.get('type')=='web_search_result_location']
             items.append({'type':'message','role':'assistant','content':[dict(text_block(value),type='output_text',
                 annotations=annotations)],'anthropic_block':block})
-        elif kind in ('thinking','redacted_thinking'):
+        elif kind in THINKING_TYPES:
             items.append({'type':'reasoning','anthropic_block':block})
         elif kind in ('server_tool_use','web_search_tool_result','tool_search_tool_result'):
             items.append({'type':'anthropic_server','anthropic_block':block})
@@ -373,10 +425,21 @@ class ClaudeTransport:
         body.update(thinking_config(details,config['reasoning_effort'],limit))
         if tools:body['tools']=tools_for(tools)
         receipts=[]
+        repaired = None
         try:
             for _ in range(5):
                 if cancelled():raise Cancelled()
-                upstream=open_request(key,'/messages',cached_request(body),timeout=180)
+                try:
+                    upstream=open_request(key,'/messages',cached_request(body),timeout=180)
+                except ThinkingPrefixMismatch as exc:
+                    if receipts:
+                        raise  # Never restart a paused server tool.
+                    repaired = repaired_history(history, body['messages'], exc.position)
+                    if repaired is None:
+                        raise
+                    if cancelled():raise Cancelled()
+                    body['messages'] = messages_for(repaired)
+                    upstream=open_request(key,'/messages',cached_request(body),timeout=180)
                 set_upstream(upstream)
                 try:
                     message=collect(upstream,on_delta,cancelled)
@@ -385,6 +448,10 @@ class ClaudeTransport:
                     upstream.close()
                 if message['stop_reason']!='pause_turn':
                     result=normalize(message)
+                    if repaired is not None:
+                        # The runner persists this active replay for subsequent rounds.
+                        # Earlier runs and original response_items stay untouched.
+                        history[:] = repaired
                     result['additional_receipts']=receipts
                     return result
                 receipts.append(make_receipt(message))

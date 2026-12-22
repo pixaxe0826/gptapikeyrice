@@ -894,6 +894,7 @@
     updateControls();
   }
   let draftRunMode = "act", draftSubagents = null, defaultSubagents = false;
+  const pendingModes = new Map();
   function updateControls() {
     const busy = isBusy();
     const archived=!!current()?.archived;
@@ -902,7 +903,11 @@
     $("send").hidden = busy;
     $("stop").hidden = !busy;
     $("stop").disabled = !runs.has(activeId) && !(window.GPTAgent?.enabled && remoteActive.has(activeId));
-    $("run-mode").value = current()?.run_mode || draftRunMode;
+    const mode = pendingModes.get(activeId) || current()?.run_mode || draftRunMode;
+    if ($("run-mode").value !== mode) {
+      $("run-mode").value = mode;
+      $("run-mode").dispatchEvent(new Event("input"));
+    }
     $("run-mode").disabled = busy || archived;
     $("use-subagents").disabled = busy || archived;
     $("use-subagents").checked = (current() ? current().subagents : draftSubagents) ?? defaultSubagents;
@@ -1320,6 +1325,7 @@
   $("run-mode").onchange = async event => {
     const mode = event.target.value, chat = current();
     if (!chat) { draftRunMode = mode; return; }
+    pendingModes.set(chat.id, mode);
     preparations.add(chat.id); updateControls();
     try {
       await syncChat(chat);
@@ -1328,7 +1334,7 @@
       });
       chat.run_mode = mode;
     } catch (error) { chatError(chat, error.message); }
-    finally { preparations.delete(chat.id); updateControls(); }
+    finally { pendingModes.delete(chat.id); preparations.delete(chat.id); updateControls(); }
   };
   $("plan-close").onclick = () => $("plan-dialog").close();
   $("plan-form").onsubmit = event => {
