@@ -101,7 +101,7 @@
       section.append(button);
     }
   }
-  $("run-mode").addEventListener("change",()=>{
+  $("run-mode").addEventListener("input",()=>{
     const button = overview.querySelector("[data-workspace-mode]");
     if (button) { button.textContent = modeText(); button.setAttribute("aria-label","작업 모드: "+modeText()); }
   });

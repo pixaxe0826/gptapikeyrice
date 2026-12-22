@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import time
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from agent.anthropic import ClaudeModels, ClaudeTransport, cached_request, messages_for, profile, thinking_config
 from agent.store import TERMINAL
@@ -45,7 +46,120 @@ def transport():
     return ClaudeTransport(SimpleNamespace(key=lambda:'sk-ant-mock-token',details=lambda _:MODEL_INFO))
 
 
+def prefix_error(position='1.content.0', reason='The block is bound to a different conversation.'):
+    message = f'messages.{position}: Invalid `signature` in `thinking` block. {reason} private-details'
+    body = json.dumps({'error':{'type':'invalid_request_error','message':message}}).encode()
+    return HTTPError('https://api.anthropic.com/v1/messages',400,'Bad Request',{},io.BytesIO(body))
+
+
 class ClaudeTests(unittest.TestCase):
+    def test_changed_tools_repair_only_rejected_thinking_suffix_once(self):
+        def thought(signature):
+            return {'type':'reasoning','anthropic_block':{
+                'type':'thinking','thinking':'','signature':signature}}
+        history = [
+            {'role':'user','content':'Start'}, thought('valid'),
+            {'role':'assistant','content':'First'}, {'role':'user','content':'Inspect'},
+            thought('stale'), {'type':'function_call','call_id':'one','name':'read_file','arguments':'{}'},
+            {'type':'function_call_output','call_id':'one','output':'result'},
+            {'type':'reasoning','anthropic_block':{'type':'redacted_thinking','data':'opaque'}},
+            {'role':'assistant','content':'Done'}, {'role':'user','content':'Check again'}]
+        config = {'model':MODEL,'reasoning_effort':'high','max_output_tokens':2000}
+        responses = [prefix_error('3.content.0'), stream([thought('new')['anthropic_block'],
+                     {'type':'tool_use','id':'two','name':'fetch_url','input':{}}],'tool_use'),
+                     stream([{'type':'text','text':'OK'}])]
+        def generate():
+            return transport().generate(history,config,[{'type':'function','name':'fetch_url','parameters':{}}],
+                                        'Help',lambda _:None,lambda:False,lambda _:None)
+        with patch('agent.anthropic.request.build_opener') as opener:
+            send = opener.return_value.open
+            send.side_effect = responses
+            result = generate()
+            history.extend(result['items'])
+            history.append({'type':'function_call_output','call_id':'two','output':'200'})
+            self.assertEqual(generate()['text'],'OK')
+        first, retry, following = [json.loads(call.args[0].data) for call in send.call_args_list]
+        self.assertEqual(first['messages'][3]['content'][0]['signature'],'stale')
+        del first['messages'][3]['content'][0]
+        del first['messages'][5]['content'][0]
+        self.assertEqual(retry,first)
+        self.assertEqual([b['signature'] for m in following['messages'] for b in m['content']
+                          if b['type']=='thinking'],['valid','new'])
+
+    def test_thinking_recovery_is_specific_bounded_and_does_not_commit_on_failure(self):
+        history = [{'role':'user','content':'Ask'},
+                   {'type':'reasoning','anthropic_block':{'type':'thinking','thinking':'','signature':'old'}},
+                   {'role':'assistant','content':'Answer'}, {'role':'user','content':'Again'}]
+        original = json.dumps(history)
+        config = {'model':MODEL,'reasoning_effort':'high','max_output_tokens':2000}
+        for failures in ([prefix_error(reason='Another error.')], [prefix_error('1.content.1')],
+                         [prefix_error('99.content.0')], [prefix_error(),prefix_error()]):
+            with patch('agent.anthropic.request.build_opener') as opener:
+                send = opener.return_value.open
+                send.side_effect = failures
+                with self.assertRaises(APIError) as failure:
+                    transport().generate(history,config,[],'Help',lambda _:None,lambda:False,lambda _:None)
+                self.assertEqual(failure.exception.status,400)
+                self.assertNotIn('private-details',failure.exception.message)
+                self.assertEqual(send.call_count,len(failures))
+                self.assertEqual(json.dumps(history),original)
+
+    def test_thinking_retry_respects_cancellation_and_paused_server_tools(self):
+        history = [{'role':'user','content':'Ask'},
+                   {'type':'reasoning','anthropic_block':{'type':'thinking','thinking':'','signature':'old'}},
+                   {'role':'assistant','content':'Answer'}, {'role':'user','content':'Again'}]
+        config = {'model':MODEL,'reasoning_effort':'high','max_output_tokens':2000}
+        with patch('agent.anthropic.request.build_opener') as opener:
+            send = opener.return_value.open
+            send.side_effect = [prefix_error()]
+            cancelled = iter([False, True])
+            with self.assertRaises(Cancelled):
+                transport().generate(history,config,[],'Help',lambda _:None,lambda:next(cancelled),lambda _:None)
+            self.assertEqual(send.call_count,1)
+        with patch('agent.anthropic.request.build_opener') as opener:
+            send = opener.return_value.open
+            send.side_effect = [stream([{'type':'text','text':'Wait'}],'pause_turn'),prefix_error()]
+            with self.assertRaises(APIError) as failure:
+                transport().generate(history,config,[],'Help',lambda _:None,lambda:False,lambda _:None)
+            self.assertEqual(send.call_count,2)
+            self.assertEqual(len(failure.exception.additional_receipts),1)
+
+    def test_same_chat_plan_act_plan_preserves_answers_and_refreshes_tools(self):
+        with TemporaryDirectory() as temp:
+            server = ChatServer(0, Path(temp))
+            try:
+                server.agent.router.organizer.set_enabled(False)
+                server.claude.key = lambda:'sk-ant-disposable-unit'
+                server.claude.details = lambda _:MODEL_INFO
+                project = server.agent.router.projects.create('Mode switches')
+                requests = []
+                def reply(key, path, body, timeout):
+                    requests.append(body)
+                    n = len(requests)
+                    return stream([{'type':'thinking','thinking':'','signature':f'signed-{n}'},
+                                   {'type':'text','text':f'answer-{n}'}],response_id=f'msg_{n}')
+                chat_id = None
+                with patch('agent.anthropic.open_request',side_effect=reply):
+                    for step, plan in enumerate((True,False,True,True),1):
+                        run = server.agent.create_headless({
+                            'project':project['id'],'model':MODEL,'prompt':f'question-{step}',
+                            'reasoning_effort':'high','plan':plan},client_session=chat_id)
+                        chat_id = run['chat_id']
+                        deadline = time.monotonic()+10
+                        while chat_id in server.active_chats and time.monotonic()<deadline:
+                            time.sleep(.02)
+                        self.assertEqual(server.agent.store.get(run['id'])['status'],'completed')
+                        self.assertEqual(len(requests),step)
+                        sent = requests[-1]
+                        self.assertEqual('run_command' in {t['name'] for t in sent['tools']},not plan)
+                        blocks = [b for m in sent['messages'] for b in m['content']]
+                        self.assertEqual([b['signature'] for b in blocks if b['type']=='thinking'],
+                                         ['signed-3'] if step==4 else [])
+                        self.assertEqual([b['text'] for b in blocks if b.get('text','').startswith('answer-')],
+                                         [f'answer-{n}' for n in range(1,step)])
+            finally:
+                server.server_close()
+
     def test_latest_models_and_effort_capabilities(self):
         with TemporaryDirectory() as temporary:
             marker=Path(temporary)/'marker';marker.touch()

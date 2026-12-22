@@ -181,6 +181,10 @@ class RunManager:
                 if old_ids and current_ids[:len(old_ids)]==old_ids and hashes==previous['config'].get('visible_hashes') and answer_matches:
                     config['history_message_offset']=previous['config'].get('history_message_offset',previous['config'].get('message_offset',0))
                     history=previous['history']+[{'role':m['role'],'content':m['content']} for m in visible if m['id'] not in old_ids]
+                    if config['provider'] == 'anthropic' and previous['config'].get('mode','act') != mode:
+                        # Plan and Act have different tool definitions. Claude's signed
+                        # reasoning cannot cross that boundary. Keep messages and tool pairs.
+                        history = [item for item in history if item.get('type') != 'reasoning']
             if hasattr(self.router,'run_config'):
                 config.update(self.router.run_config(project_id))
             options=body.get('worker_options',{})
