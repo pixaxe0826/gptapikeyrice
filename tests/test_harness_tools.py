@@ -84,6 +84,39 @@ class HarnessToolsTests(unittest.TestCase):
         self.assertEqual(public['plan'], steps)
         self.assertEqual([r['path'] for r in public['repository_rules']], ['CLAUDE.md', 'AGENTS.md', 'src/AGENTS.md'])
 
+    def test_web_access_is_visible_without_tool_search_and_respects_internet_policy(self):
+        from agent.anthropic import tools_for
+        data = self.root.parents[1]
+        router = ToolRouter(SimpleNamespace(store=self.store, server=SimpleNamespace(vault=KnowledgeVault(data))),
+                            data, data.parent / 'app')
+        self.addCleanup(router.close)
+        web = {'fetch_url', 'web_search'}
+
+        def definitions(model, mode, prompt, **settings):
+            config = dict(model=model, mode=mode, prompt=prompt, **settings)
+            tools = router.schemas({'project_id': self.project, 'config': config})
+            if model.startswith('claude-'):
+                tools = tools_for(tools)
+            return {tool['name']: tool for tool in tools if 'name' in tool}
+
+        for model in ('claude-opus-5-6', 'gpt-6.3-astra'):
+            for mode in ('plan', 'act'):
+                for prompt in ('인터넷 연결 안돼? 간단히 확인하고 알려줘.', '오늘 날씨는?', '다시 확인해 줘'):
+                    with self.subTest(model=model, mode=mode, prompt=prompt):
+                        tools = definitions(model, mode, prompt)
+                        self.assertTrue(web <= tools.keys())
+                        for name in web:
+                            self.assertFalse(tools[name].get('defer_loading'))
+                        if mode == 'plan':
+                            self.assertNotIn('run_command', tools)
+            restricted = definitions(model, 'act', '웹 검색', worker_policy={'internet': False})
+            self.assertTrue(web.isdisjoint(restricted))
+
+        self.assertTrue(web <= definitions('gpt-5.2', 'plan', '인터넷 연결 확인').keys())
+        self.projects.configure(self.project, {'internet': False})
+        for model in ('claude-opus-5-6', 'gpt-6.3-astra', 'gpt-5.2'):
+            self.assertTrue(web.isdisjoint(definitions(model, 'act', '웹 검색')))
+
     def test_tool_definitions_are_selected_once_and_native_deferred(self):
         data = self.root.parents[1]
         router = ToolRouter(SimpleNamespace(store=self.store, server=SimpleNamespace(vault=KnowledgeVault(data))),

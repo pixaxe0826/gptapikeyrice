@@ -115,7 +115,7 @@ COMMAND_TOOLS=[
     function('git_worktree','Create an isolated branch and project workspace to select in a different chat.',{'branch':S}),
 ]
 WEB_TOOLS=[
-    function('fetch_url','Fetch a public web page as untrusted text, with URL and title.',{'url':S,'max_chars':I}),
+    function('fetch_url','Fetch a public page as untrusted text with URL, title and HTTP status. For internet connectivity checks, fetch https://example.com/ unless the user specifies a site.',{'url':S,'max_chars':I}),
     function('web_search','Search the public web with the selected model. Returns text and source URLs.',{'query':S}),
     function('preview_open','Serve a real project file or a running owned development server. command_id and port are null for static files.',{'path':S,'command_id':H,'port':{'type':['integer','null']}}),
     function('browser_open','Open a public page or this project preview in an isolated headless browser.',{'url':S}),
@@ -174,7 +174,7 @@ FALLBACK_GROUP_SIGNALS = {
     'git': r'\bgit\b|branch|commit|diff|worktree|브랜치|커밋',
     'github': r'github|pull request|\bpr\b|풀 리퀘스트',
     'browser': r'browser|preview|screenshot|브라우저|미리보기|스크린샷',
-    'web': r'https?://|research|web|search online|웹|출처|조사',
+    'web': r'https?://|research|web|internet|online|웹|출처|조사|인터넷|온라인|검색',
     'verification': r'citation|verify|검증|인용',
     'execution': r'shell|runtime|script|명령 환경|스크립트',
     'recall': r'remember|forget|memory|기억|잊어|메모리',
@@ -274,6 +274,10 @@ class ToolRouter:
                 core.append(tool)
             elif name in ('search_chats', 'read_chat'):
                 if 'recall' in catalog:
+                    core.append(tool)
+            elif group == 'web':
+                # Keep web reads directly visible even for implicit questions and follow-ups.
+                if 'web' in catalog and (native or 'web' in selected):
                     core.append(tool)
             elif group is None:
                 core.append(tool)
