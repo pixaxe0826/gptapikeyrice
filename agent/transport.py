@@ -60,28 +60,34 @@ class ResponsesTransport:
 def collect_response(upstream, on_delta, cancelled):
     text_parts, captured = [], {}
     complete = None
-    if 'text/event-stream' in upstream.headers.get('Content-Type',''):
-        for raw in read_events(upstream):
-            if cancelled(): raise Cancelled()
-            if raw == '[DONE]': break
-            event = json.loads(raw); kind = event.get('type')
-            if kind in ('response.output_text.delta','response.refusal.delta'):
-                value=event.get('delta','')
-                if not isinstance(value,str): raise APIError('응답 텍스트 형식 오류입니다.',502)
-                text_parts.append(value)
-                if sum(map(len,text_parts))>2_000_000: raise APIError('응답 크기 제한을 초과했습니다.',502)
-                if value: on_delta(value)
-            elif kind == 'response.output_item.done':
-                captured[event.get('output_index',len(captured))] = event.get('item',{})
-            elif kind in ('response.completed','response.incomplete'):
-                complete=event.get('response',{}); break
-            elif kind in ('error','response.failed'):
-                raise APIError('모델이 실행 중 오류를 반환했습니다.',502)
-    else:
-        data=upstream.read(8_000_001)
-        if len(data)>8_000_000: raise APIError('응답 크기 제한을 초과했습니다.',502)
-        complete=json.loads(data)
-    if not isinstance(complete,dict): raise APIError('모델 연결이 완료 전에 끊겼습니다.',502)
+    try:
+        if 'text/event-stream' in upstream.headers.get('Content-Type',''):
+            for raw in read_events(upstream):
+                if cancelled(): raise Cancelled()
+                if raw == '[DONE]': break
+                event = json.loads(raw); kind = event.get('type')
+                if kind in ('response.output_text.delta','response.refusal.delta'):
+                    value=event.get('delta','')
+                    if not isinstance(value,str): raise APIError('응답 텍스트 형식 오류입니다.',502)
+                    text_parts.append(value)
+                    if sum(map(len,text_parts))>2_000_000: raise APIError('응답 크기 제한을 초과했습니다.',502)
+                    if value: on_delta(value)
+                elif kind == 'response.output_item.done':
+                    captured[event.get('output_index',len(captured))] = event.get('item',{})
+                elif kind in ('response.completed','response.incomplete'):
+                    complete=event.get('response',{}); break
+                elif kind in ('error','response.failed'):
+                    raise APIError('모델이 실행 중 오류를 반환했습니다.',502)
+        else:
+            data=upstream.read(8_000_001)
+            if len(data)>8_000_000: raise APIError('응답 크기 제한을 초과했습니다.',502)
+            complete=json.loads(data)
+    except (OSError, ValueError):
+        if cancelled(): raise Cancelled() from None
+        raise
+    if not isinstance(complete,dict):
+        if cancelled(): raise Cancelled()
+        raise APIError('모델 연결이 완료 전에 끊겼습니다.',502)
     try:
         if cancelled():raise Cancelled()
         return validate_response(complete,captured,text_parts,on_delta)

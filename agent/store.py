@@ -106,6 +106,8 @@ class RunStore:
             db.commit()
             from .chronology import DDL
             db.executescript(DDL)
+            from .persistent import DDL as PERSISTENT_DDL
+            db.executescript(PERSISTENT_DDL)
 
     @contextmanager
     def connect(self):
@@ -271,4 +273,8 @@ class RunStore:
                 result['decisions'] = json.loads(decision['payload'])
             rules = db.execute("SELECT payload FROM events WHERE run_id=? AND type='repository_rules.loaded' ORDER BY seq LIMIT 100",(run_id,))
             result['repository_rules']=[item for row in rules for item in json.loads(row['payload'])['paths']]
+            pstate = db.execute('SELECT state FROM persistent_states WHERE run_id=?', (run_id,)).fetchone()
+            if pstate:
+                from .persistent import public_state
+                result['persistent'] = public_state(json.loads(pstate['state']))
         return result

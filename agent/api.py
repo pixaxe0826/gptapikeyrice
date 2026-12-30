@@ -26,7 +26,10 @@ def get(handler, path, query):
                       'active_verifications':manager.router.verification.active() if hasattr(manager.router,'verification') else 0,
                       'active_memory_jobs':manager.router.organizer.active() if hasattr(manager.router,'organizer') else 0,
                       'active_history_searches':handler.server.vault.semantic.status()['active'] if handler.server.vault.semantic else 0,
-                      'features':['runs','replay','cancellation','progress_reports','auto_continuation']+getattr(manager.router,'capabilities',[])})
+                      'features':['runs','replay','cancellation','progress_reports','auto_continuation','persistent']+getattr(manager.router,'capabilities',[])})
+        return True
+    if path=='/api/persistent/settings':
+        handler.json({'settings':manager.persistent.settings()})
         return True
     if path=='/api/runs':
         chat_id=query.get('chat_id',[None])[0]
@@ -40,6 +43,13 @@ def get(handler, path, query):
         parts=path.split('/')
         run_id=parts[3]
         run=manager.store.get(run_id)
+        if len(parts)==5 and parts[4]=='persistent' and not run['parent_run_id']:
+            handler.json({
+                'run':manager.store.public(run_id),
+                'persistent':manager.persistent_status(run_id),
+                'tasks':[manager.workers.public(child) for child in manager.workers.children(run_id)],
+            })
+            return True
         if len(parts)==5 and parts[4]=='tasks' and not run['parent_run_id']:
             handler.json({'tasks':[manager.workers.public(child) for child in manager.workers.children(run_id)]})
             return True
@@ -108,6 +118,17 @@ def post(handler, path, body):
         if not body.get('cancel') and (manager.store.active() or handler.server.active_chats or checking):raise APIError('진행 중인 작업이 있습니다.',409)
         handler.json({'ok':True})
         threading.Thread(target=handler.server.shutdown,daemon=True).start();return True
+    if path=='/api/persistent/settings':
+        handler.json({'settings':manager.persistent.configure(body)})
+        return True
+    if len(parts) == 6 and parts[1:3] == ['api', 'runs'] and parts[4] == 'persistent':
+        action = parts[5]
+        if action == 'steer':
+            handler.json({'persistent':manager.steer_persistent(parts[3], body)}); return True
+        if action == 'pause':
+            handler.json({'persistent':manager.pause_persistent(parts[3], body)}); return True
+        if action == 'resume':
+            handler.json({'persistent':manager.resume_persistent(parts[3])}); return True
     if path=='/api/runs/headless':
         if not handler.server.auth.authenticated(handler.headers.get('Cookie')):
             raise APIError('로그인이 필요합니다.',401)

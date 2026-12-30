@@ -911,6 +911,7 @@
     $("run-mode").disabled = busy || archived;
     $("use-subagents").disabled = busy || archived;
     $("use-subagents").checked = (current() ? current().subagents : draftSubagents) ?? defaultSubagents;
+    if ($("use-persistent")) $("use-persistent").disabled = busy || archived;
     $("new-chat").disabled = false;
     $("settings").disabled = busy;
     $("open-model-settings").disabled = busy;
@@ -972,6 +973,8 @@
       if (job.controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
       const payload = {chat_id:chat.id, answer_id:answer.id, revision:chat.revision,
           stream: job.stream, use_knowledge:job.useKnowledge};
+      const persistentPayload = window.GPTPersistent?.payloadForSubmit?.();
+      if (persistentPayload) payload.persistent = persistentPayload;
       const useAgent = window.GPTAgent && await window.GPTAgent.ready;
       if (!useAgent && chat.run_mode === "plan") throw new Error("계획 모드를 사용하려면 에이전트 연결을 확인하세요.");
       const response = useAgent ? await window.GPTAgent.submit(payload, job) : await fetch("/api/chat", {

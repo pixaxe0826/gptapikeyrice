@@ -31,7 +31,7 @@
     if(!Number.isInteger(entry.seq)||typeof entry.text!=="string"||!entry.text.trim())return;
     if(state.entries.has(entry.seq))return;
     state.entries.set(entry.seq,entry);state.revision++;
-    if(state.entries.size>40)state.entries.delete(Math.min(...state.entries.keys()));
+    if(state.entries.size>80)state.entries.delete(Math.min(...state.entries.keys()));
   }
   function duration(seconds) {
     seconds=Math.max(0,Math.floor(seconds));
@@ -138,6 +138,7 @@
     const approvals=state.approvalCards=document.createElement("div");
     const links=state.resourceLinks=document.createElement("div");links.className="setting-actions settings-surface agent-progress-links";
     card.append(row,message,plan,rules,decisions,approvals,links,details);
+    if(state.run.persistent)window.GPTPersistent?.mount(card,state.run);
     if(state.run.workers_enabled)window.GPTWorkerUI.mount(card,state.run);
   }
   function draw() {
@@ -154,6 +155,7 @@
       if(!article)continue;
       view(state);
       if(state.card.parentElement!==article)article.querySelector(".message-content").before(state.card);
+      if(state.run.persistent)window.GPTPersistent?.mount(state.card,state.run);
       if(state.run.workers_enabled)window.GPTWorkerUI.mount(state.card,state.run);
       const entries=[...state.entries.values()].sort((a,b)=>a.seq-b.seq),last=entries.at(-1);
       const done=terminal.has(state.run.status);
@@ -256,6 +258,9 @@
       const paths=new Map((state.run.repository_rules||[]).map(rule=>[rule.path,rule]));
       for(const rule of item.data.paths)paths.set(rule.path,rule);
       state.run.repository_rules=[...paths.values()];
+    }
+    if(item.type==="persistent.state"||item.type==="persistent.evaluation"||item.type==="persistent.steered") {
+      state.run.persistent=item.data;
     }
     if(item.type==="progress.report"||item.type==="assistant.commentary") {
       add(state,{...item.data,seq:item.seq,created_at:item.created_at,
