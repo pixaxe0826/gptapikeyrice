@@ -1,4 +1,15 @@
 /* Read-Only Linked Folder button & live explorer dialog (neutral dark/light theme) */
+.agent-open-button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.chat-project {
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .linked-folder-btn {
   display: inline-flex;
   align-items: center;
