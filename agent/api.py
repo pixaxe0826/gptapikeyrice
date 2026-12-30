@@ -34,6 +34,24 @@ def get(handler, path, query):
     if path=='/api/linked-folder':
         handler.json({'folder':manager.router.linked_folder.status()})
         return True
+    if path.startswith('/api/attachments/'):
+        parts=path.split('/')
+        if len(parts)==4:
+            meta, data = manager.router.attachments.read_bytes(parts[3])
+            handler.send_response(200)
+            handler.send_header('Content-Type', meta['mime'])
+            disposition = 'inline' if meta['kind'] == 'image' else 'attachment'
+            from urllib.parse import quote
+            safe_ascii = ''.join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else '_' for ch in meta['name']) or 'file'
+            handler.send_header('Content-Disposition', f'{disposition}; filename="{safe_ascii}"; filename*=UTF-8\'\'{quote(meta["name"])}')
+            handler.send_header('Content-Length', str(len(data)))
+            handler.end_headers()
+            if handler.command != 'HEAD':
+                handler.wfile.write(data)
+            return True
+        if len(parts)==5 and parts[4]=='preview':
+            handler.json(manager.router.attachments.preview(parts[3]))
+            return True
     if path=='/api/linked-folder/stream':
         session_id=query.get('session_id',[''])[0]
         if not session_id:
@@ -163,6 +181,9 @@ def post(handler, path, body):
         return True
     if path=='/api/linked-folder/browse':
         handler.json(manager.router.linked_folder.browse(body))
+        return True
+    if path=='/api/attachments':
+        handler.json({'attachment':manager.router.attachments.save(body)})
         return True
     if len(parts) == 6 and parts[1:3] == ['api', 'runs'] and parts[4] == 'persistent':
         action = parts[5]

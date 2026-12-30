@@ -365,3 +365,33 @@ dialog h2 { font-size: 21px; letter-spacing: -0.4px; font-weight: 650; margin: 0
 .message-heading small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
 .model-version { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media(max-width: 480px) { .model-version { max-width: 150px; } }
+
+/* First-class chat file attachments (composer chips, user message chips, preview modal) */
+.composer.is-dragover { border-color: var(--accent); background: var(--surface-2); }
+.composer-attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 2px 10px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.composer-attachments[hidden] { display: none !important; }
+.message-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-bottom: 8px; max-width: 86%; }
+.attachment-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 260px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-2); color: var(--text); padding: 4px 6px 4px 8px; transition: border-color 0.15s, background 0.15s; }
+.attachment-chip:hover { border-color: var(--accent); background: var(--hover); }
+.attachment-chip.is-uploading { opacity: 0.7; }
+.attachment-chip-main { display: inline-flex; align-items: center; gap: 8px; border: 0; background: transparent; color: inherit; padding: 2px; min-width: 0; text-align: left; }
+.attachment-chip-main:disabled { opacity: 0.8; cursor: default; }
+.attachment-chip-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 28px; padding: 0 6px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); color: var(--text); font-size: 10.5px; font-weight: 700; letter-spacing: 0.03em; flex-shrink: 0; }
+.attachment-chip-thumb { width: 32px; height: 32px; border-radius: 6px; object-fit: cover; border: 1px solid var(--line); flex-shrink: 0; }
+.attachment-chip-info { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.attachment-chip-name { font-size: var(--font-sm); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-chip-size { font-size: 11px; color: var(--muted); }
+.attachment-chip-remove { border: 0; background: transparent; color: var(--muted); width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; line-height: 1; flex-shrink: 0; }
+.attachment-chip-remove:hover { color: var(--danger); background: var(--danger-bg); }
+.attachment-preview-dialog { width: min(760px, calc(100vw - 32px)); max-height: min(820px, calc(100dvh - 32px)); padding: 0; border: 1px solid var(--border-strong); border-radius: 16px; background: var(--dialog-bg); color: var(--text); box-shadow: var(--shadow); overflow: hidden; }
+.attachment-preview-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(6px); }
+.attachment-preview-shell { display: flex; flex-direction: column; max-height: min(820px, calc(100dvh - 32px)); }
+.attachment-preview-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.attachment-preview-header h2 { margin: 0; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+.attachment-preview-header small { color: var(--muted); font-size: 12px; }
+.attachment-preview-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.attachment-preview-actions a { text-decoration: none; padding: 6px 12px; font-size: 12.5px; }
+.attachment-preview-body { flex: 1; min-height: 0; overflow: auto; padding: 18px 20px; background: var(--bg); }
+.attachment-preview-code { margin: 0; padding: 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--code); color: var(--code-text); font-size: 13px; line-height: 1.65; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.attachment-preview-image { display: block; max-width: 100%; max-height: 620px; margin: 0 auto; border-radius: 10px; border: 1px solid var(--line); }
+.attachment-preview-note { margin: 8px 0; color: var(--muted); font-size: var(--font-sm); }

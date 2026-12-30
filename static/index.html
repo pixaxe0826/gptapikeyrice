@@ -88,6 +88,7 @@
         <button id="jump-bottom" class="jump-bottom" title="최신 응답으로" aria-label="최신 응답으로" hidden>↓</button>
         <div id="error-banner" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" aria-label="오류 알림 닫기">×</button></div>
         <form id="composer" class="composer">
+          <div id="composer-attachments" class="composer-attachments" aria-label="첨부된 파일" hidden></div>
           <label class="sr-only" for="prompt">메시지</label>
           <textarea id="prompt" rows="1" maxlength="900000" placeholder="메시지 또는 코드" title="Enter 전송 · Shift+Enter 줄바꿈" spellcheck="false"></textarea>
           <div class="composer-toolbar">
@@ -100,7 +101,7 @@
           <button class="suggestion" data-prompt="코드의 오류를 함께 찾아 줘. 이어서 코드와 오류 메시지를 붙여넣을게."><span aria-hidden="true">⌘</span>오류 수정</button>
           <button class="suggestion" data-prompt="코드를 리뷰해 줘. 이어서 붙여넣는 코드에서 가독성과 안정성을 개선할 부분을 알려 줘."><span aria-hidden="true">◇</span>코드 리뷰</button>
         </div>
-        <input id="file-input" type="file" accept=".txt,.md,.py,.js,.ts,.jsx,.tsx,.json,.html,.css,.sql,.sh,.c,.cpp,.h,.cs,.java,.go,.rs,.yaml,.yml,.toml,.xml,.csv,.log,.vue,.svelte,.rb,.php,.swift,.kt,.bat,.ps1" multiple hidden>
+        <input id="file-input" type="file" multiple hidden>
       </div>
     </main>
   </div>

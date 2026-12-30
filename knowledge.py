@@ -150,9 +150,35 @@ def checked_chat(value, *, incoming=False):
             raise VaultError("토큰 사용량 형식이 올바르지 않습니다.")
         usage = {key: count for key, count in usage.items()
                  if key in ("input_tokens", "output_tokens", "total_tokens") and type(count) is int and count >= 0}
-        chat["messages"].append({"id": mid, "role": role, "content": content,
-                                 "status": status, "note": note, "sources": clean_sources,
-                                 "model": model, "provider": provider_for(model), "usage": usage, "reasoning_effort": effort})
+        raw_attachments = item.get("attachments", [])
+        if not isinstance(raw_attachments, list) or len(raw_attachments) > 10:
+            raise VaultError("첨부 파일 형식이 올바르지 않습니다.")
+        clean_attachments = []
+        for att in raw_attachments:
+            if not isinstance(att, dict):
+                raise VaultError("첨부 파일 형식이 올바르지 않습니다.")
+            att_name = att.get("name")
+            att_size = att.get("size", 0)
+            att_mime = att.get("mime", "application/octet-stream")
+            att_kind = att.get("kind", "binary")
+            if (not isinstance(att_name, str) or not 1 <= len(att_name) <= 240
+                    or type(att_size) is not int or att_size < 0
+                    or not isinstance(att_mime, str) or len(att_mime) > 120
+                    or att_kind not in ("text", "image", "document", "binary")):
+                raise VaultError("첨부 파일 메타데이터가 올바르지 않습니다.")
+            clean_attachments.append({
+                "id": identifier(att.get("id")),
+                "name": att_name,
+                "size": att_size,
+                "mime": att_mime,
+                "kind": att_kind,
+            })
+        msg_obj = {"id": mid, "role": role, "content": content,
+                   "status": status, "note": note, "sources": clean_sources,
+                   "model": model, "provider": provider_for(model), "usage": usage, "reasoning_effort": effort}
+        if clean_attachments:
+            msg_obj["attachments"] = clean_attachments
+        chat["messages"].append(msg_obj)
         if role == 'assistant' and item.get('run_mode') == 'plan':
             chat['messages'][-1]['run_mode'] = 'plan'
     chat["updated_at"] = str(value.get("updated_at", ""))[:40]
@@ -176,8 +202,12 @@ def render_chat(chat):
     output = [comment("chat-v3" if chat.get('history') else "chat-v2", metadata), intro]
     for message in chat["messages"]:
         source_note = ""
+        if message.get("attachments"):
+            source_note += "\n\n첨부 파일:\n" + "".join(
+                f"- {att['name']} ({att['size']:,} bytes)\n"
+                for att in message["attachments"])
         if message["sources"]:
-            source_note = "\n\n참고한 대화:\n" + "".join(
+            source_note += "\n\n참고한 대화:\n" + "".join(
                 f"- [기억{i}] {source['title']} · 대화 {source['chat_id']} · 메시지 {source['message_id']}\n"
                 for i, source in enumerate(message["sources"], 1))
         heading = f"## {'나' if message['role'] == 'user' else 'Claude' if provider_for(message['model'])=='anthropic' else 'ChatGPT'} · {message['model']} · {message['status']}\n\n"

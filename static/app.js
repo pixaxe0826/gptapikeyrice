@@ -810,8 +810,17 @@
       }
     }
     const content = article.querySelector(".message-content");
-    if (message.role === "user") content.textContent = message.content;
-    else if (!message.content && message.status === "pending") {
+    article.querySelector(".message-attachments")?.remove();
+    if (message.role === "user") {
+      if (message.attachments?.length) {
+        const list = document.createElement("div");
+        list.className = "message-attachments";
+        for (const att of message.attachments) list.append(makeAttachmentChip(att, { removable: false }));
+        content.before(list);
+      }
+      content.textContent = message.content;
+      content.hidden = !message.content && !!message.attachments?.length;
+    } else if (!message.content && message.status === "pending") {
       const dots = document.createElement("div"); dots.className = "thinking";
       dots.setAttribute("aria-label", "답변 생성 중");
       dots.append(document.createElement("span"), document.createElement("span"), document.createElement("span"));
@@ -866,6 +875,7 @@
     }
     if (chat) for (const message of chat.messages) $("messages").append(makeMessage(message, chat));
     document.title = hasMessages ? chat.title + " · GPT Local" : "GPT Local";
+    renderComposerAttachments();
     updateModelLabels();
     renderSidebar(); updateControls();
     resizeInput();
@@ -896,12 +906,175 @@
   }
   let draftRunMode = "act", draftSubagents = null, defaultSubagents = false;
   const pendingModes = new Map();
+  const draftAttachments = new Map();
+  function currentAttachments(id = activeId || "new") {
+    return draftAttachments.get(id) || [];
+  }
+  function fmtAttachmentSize(bytes) {
+    bytes = Number(bytes) || 0;
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  function attachmentBadge(att) {
+    const ext = (att.name || "").split(".").length > 1 ? att.name.split(".").at(-1).toUpperCase().slice(0, 5) : "";
+    if (ext) return ext;
+    return { image: "IMG", document: "DOC", text: "TXT" }[att.kind] || "FILE";
+  }
+  let attachmentPreviewDialog = null;
+  function ensureAttachmentPreviewDialog() {
+    if (attachmentPreviewDialog) return attachmentPreviewDialog;
+    const d = document.createElement("dialog");
+    d.id = "attachment-preview-dialog";
+    d.className = "attachment-preview-dialog";
+    d.setAttribute("aria-labelledby", "att-preview-title");
+    d.innerHTML = `
+      <div class="attachment-preview-shell">
+        <header class="attachment-preview-header">
+          <div>
+            <h2 id="att-preview-title">첨부 파일</h2>
+            <small id="att-preview-meta"></small>
+          </div>
+          <div class="attachment-preview-actions">
+            <a id="att-preview-download" class="secondary-button" download>다운로드</a>
+            <button id="att-preview-close" class="icon-button" type="button" aria-label="미리보기 닫기">×</button>
+          </div>
+        </header>
+        <div id="att-preview-body" class="attachment-preview-body"></div>
+      </div>
+    `;
+    document.body.append(d);
+    d.querySelector("#att-preview-close").onclick = () => d.close();
+    attachmentPreviewDialog = d;
+    return d;
+  }
+  async function openAttachmentPreview(att) {
+    if (!att?.id) return;
+    const d = ensureAttachmentPreviewDialog();
+    const title = d.querySelector("#att-preview-title");
+    const meta = d.querySelector("#att-preview-meta");
+    const dl = d.querySelector("#att-preview-download");
+    const body = d.querySelector("#att-preview-body");
+    title.textContent = att.name || "첨부 파일";
+    meta.textContent = `${attachmentBadge(att)} · ${fmtAttachmentSize(att.size)}`;
+    dl.href = `/api/attachments/${encodeURIComponent(att.id)}`;
+    dl.download = att.name || "file";
+    body.replaceChildren();
+    if (att.kind === "image") {
+      const img = document.createElement("img");
+      img.className = "attachment-preview-image";
+      img.src = `/api/attachments/${encodeURIComponent(att.id)}`;
+      img.alt = att.name || "첨부 이미지";
+      body.append(img);
+      d.showModal();
+      return;
+    }
+    const loading = document.createElement("p");
+    loading.className = "attachment-preview-note";
+    loading.textContent = "불러오는 중…";
+    body.append(loading);
+    d.showModal();
+    try {
+      const data = await readJSON(`/api/attachments/${encodeURIComponent(att.id)}/preview`);
+      body.replaceChildren();
+      if (data.binary && !data.text) {
+        const note = document.createElement("p");
+        note.className = "attachment-preview-note";
+        note.textContent = data.note || "미리보기를 지원하지 않는 파일입니다.";
+        body.append(note);
+      } else {
+        const pre = document.createElement("pre");
+        pre.className = "attachment-preview-code";
+        pre.textContent = data.text || "(빈 파일)";
+        body.append(pre);
+        if (data.truncated) {
+          const hint = document.createElement("p");
+          hint.className = "attachment-preview-note";
+          hint.textContent = "파일이 커서 앞부분만 표시합니다. 전체 내용은 다운로드로 확인하세요.";
+          body.append(hint);
+        }
+      }
+    } catch (err) {
+      body.replaceChildren();
+      const note = document.createElement("p");
+      note.className = "attachment-preview-note is-error";
+      note.textContent = err.message || "미리보기를 불러오지 못했습니다.";
+      body.append(note);
+    }
+  }
+  function makeAttachmentChip(att, { removable = false, onRemove = null } = {}) {
+    const chip = document.createElement("div");
+    chip.className = "attachment-chip" + (att.uploading ? " is-uploading" : "") + (att.kind === "image" ? " is-image" : "");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "attachment-chip-main";
+    btn.title = att.name || "";
+    btn.disabled = !!att.uploading || !att.id;
+    if (att.kind === "image" && !att.uploading && att.id) {
+      const thumb = document.createElement("img");
+      thumb.className = "attachment-chip-thumb";
+      thumb.src = `/api/attachments/${encodeURIComponent(att.id)}`;
+      thumb.alt = "";
+      btn.append(thumb);
+    } else {
+      const badge = document.createElement("span");
+      badge.className = "attachment-chip-badge";
+      badge.textContent = attachmentBadge(att);
+      btn.append(badge);
+    }
+    const info = document.createElement("span");
+    info.className = "attachment-chip-info";
+    const nameEl = document.createElement("span");
+    nameEl.className = "attachment-chip-name";
+    nameEl.textContent = att.name || "파일";
+    const metaEl = document.createElement("small");
+    metaEl.className = "attachment-chip-size";
+    metaEl.textContent = att.uploading ? "첨부 중…" : fmtAttachmentSize(att.size);
+    info.append(nameEl, metaEl);
+    btn.append(info);
+    if (!att.uploading && att.id) btn.onclick = () => openAttachmentPreview(att);
+    chip.append(btn);
+    if (removable) {
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "attachment-chip-remove";
+      del.setAttribute("aria-label", `${att.name || "파일"} 첨부 취소`);
+      del.textContent = "×";
+      del.onclick = () => onRemove?.();
+      chip.append(del);
+    }
+    return chip;
+  }
+  function renderComposerAttachments() {
+    const bar = $("composer-attachments");
+    if (!bar) return;
+    const key = activeId || "new";
+    const list = currentAttachments(key);
+    bar.replaceChildren();
+    bar.hidden = !list.length;
+    for (const item of list) {
+      bar.append(makeAttachmentChip(item, {
+        removable: true,
+        onRemove: () => {
+          const next = currentAttachments(key).filter(x => x.tempId !== item.tempId);
+          if (item.localUrl) URL.revokeObjectURL(item.localUrl);
+          if (next.length) draftAttachments.set(key, next);
+          else draftAttachments.delete(key);
+          renderComposerAttachments();
+          updateControls();
+        },
+      }));
+    }
+  }
   function updateControls() {
     const busy = isBusy();
     const archived=!!current()?.archived;
     const livePersistent = window.GPTPersistent?.activeRunForChat?.(activeId) || null;
     const canLiveChat = !!livePersistent && !archived && startupReady;
-    $("send").disabled = (busy && !canLiveChat) || archived || !startupReady || !$("prompt").value.trim();
+    const staged = currentAttachments();
+    const hasUploading = staged.some(item => item.uploading);
+    const hasInput = !!$("prompt").value.trim() || (!busy && staged.some(item => !item.uploading && item.id));
+    $("send").disabled = (busy && !canLiveChat) || archived || !startupReady || hasUploading || !hasInput;
     $("prompt").readOnly=archived;
     $("prompt").placeholder = canLiveChat
       ? "실행 중 질문이나 지시 입력… (Enter 다음 스텝 반영 · Tab 완료 후 대기열)"
@@ -933,7 +1106,11 @@
   }
   async function sendMessage(modeOverride, options = {}) {
     const question = $("prompt").value.trim();
-    if (current()?.archived || !startupReady || !question) return;
+    const draftKey = activeId || "new";
+    const staged = currentAttachments(draftKey);
+    if (staged.some(item => item.uploading)) return;
+    const readyAttachments = staged.filter(item => item.id).map(({ id, name, size, mime, kind }) => ({ id, name, size, mime, kind }));
+    if (current()?.archived || !startupReady || (!question && (!readyAttachments.length || isBusy()))) return;
     if (isBusy()) {
       if (window.GPTPersistent?.activeRunForChat?.(activeId)) {
         const targetChatId = activeId;
@@ -956,7 +1133,8 @@
     if(isBusy()||!vaultReady)return;
     let chat = current();
     if (!chat) {
-      chat = { id: crypto.randomUUID(), title: question.replace(/\s+/g, " ").slice(0, 38), messages: [], revision:0, shared:true, concepts:[], model:defaultModel, reasoning_effort:reasoningByModel[defaultModel] || "default", run_mode:draftRunMode };
+      const titleBase = question ? question.replace(/\s+/g, " ") : (readyAttachments[0]?.name || "첨부 파일");
+      chat = { id: crypto.randomUUID(), title: titleBase.slice(0, 38), messages: [], revision:0, shared:true, concepts:[], model:defaultModel, reasoning_effort:reasoningByModel[defaultModel] || "default", run_mode:draftRunMode };
       if (draftSubagents !== null) chat.subagents = draftSubagents;
       draftSubagents = null;
       window.GPTProjects?.adoptChat(chat.id);
@@ -967,9 +1145,14 @@
     catch (error) { chatError(chat, error.message); return; }
     finally { preparations.delete(chat.id); updateControls(); renderSidebar(); }
     if (modeOverride === "act") chat.run_mode = modeOverride;
-    chat.messages.push({ id: crypto.randomUUID(), role: "user", content: question, status: "complete", note: "" });
+    const userMsg = { id: crypto.randomUUID(), role: "user", content: question, status: "complete", note: "" };
+    if (readyAttachments.length) userMsg.attachments = readyAttachments;
+    chat.messages.push(userMsg);
+    for (const item of staged) if (item.localUrl) URL.revokeObjectURL(item.localUrl);
+    draftAttachments.delete(draftKey);
+    draftAttachments.delete(chat.id);
     drafts.set(chat.id, "");
-    if (activeId === chat.id) { $("prompt").value = ""; resizeInput(); }
+    if (activeId === chat.id) { $("prompt").value = ""; renderComposerAttachments(); resizeInput(); }
     await generate(chat);
   }
   async function generate(chat) {
@@ -1104,30 +1287,56 @@
     }
   }
   async function attachFiles(files) {
-    if (isBusy() || !files?.length) return;
+    if (isBusy() || current()?.archived || !files?.length) return;
     const draftId = activeId || "new";
-    rememberDraft();
-    let additions = "", size = 0;
-    try {
-      for (const file of files) {
-        size += file.size;
-        if (size > 750000) throw new Error("한 번에 최대 750KB의 텍스트 파일을 붙일 수 있습니다.");
-        const text = await file.text();
-        if (text.includes("\0")) throw new Error("텍스트·코드 파일만 사용할 수 있습니다.");
-        const ext = file.name.split(".").at(-1).toLowerCase();
-        const aliases = { py:"python", js:"javascript", ts:"typescript", sh:"bash", cs:"csharp", md:"markdown", yml:"yaml", rs:"rust", ps1:"powershell", kt:"kotlin" };
-        const lang = aliases[ext] || (/^[a-z0-9]+$/.test(ext) ? ext : "text");
-        const longest = Math.max(2, ...(text.match(/`+/g) || []).map(s => s.length));
-        const fence = "`".repeat(longest + 1);
-        additions += `\n\n파일: ${file.name}\n${fence}${lang}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
+    const incoming = [...files];
+    const existing = currentAttachments(draftId);
+    if (existing.length + incoming.length > 10) {
+      showError("한 메시지에 최대 10개의 파일까지 첨부할 수 있습니다.");
+      $("file-input").value = "";
+      return;
+    }
+    for (const file of incoming) {
+      if (file.size > 4_000_000) {
+        showError(`${file.name}: 파일당 첨부 한도는 4 MB입니다.`);
+        continue;
       }
-      const text = drafts.get(draftId) || "";
-      if (text.length + additions.length > 900000) throw new Error("입력 내용이 너무 깁니다. 파일을 나누어 첨부하세요.");
-      drafts.set(draftId, text + additions.trimEnd());
-      if ((activeId || "new") === draftId) { $("prompt").value = drafts.get(draftId); resizeInput(); $("prompt").focus(); }
-      toast("파일 추가됨");
-    } catch (err) { showError(err.message); }
+      const isImage = (file.type || "").startsWith("image/") || /\.(?:png|jpe?g|webp|gif)$/i.test(file.name);
+      const entry = {
+        tempId: crypto.randomUUID(),
+        uploading: true,
+        id: null,
+        name: file.name,
+        size: file.size,
+        mime: file.type || "application/octet-stream",
+        kind: isImage ? "image" : "text",
+        localUrl: null,
+      };
+      draftAttachments.set(draftId, [...currentAttachments(draftId), entry]);
+      if ((activeId || "new") === draftId) { renderComposerAttachments(); updateControls(); }
+      try {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error("파일을 읽지 못했습니다."));
+          reader.readAsDataURL(file);
+        });
+        const base64 = dataUrl.includes(",") ? dataUrl.split(",", 2)[1] : "";
+        const res = await api("/api/attachments", { name: file.name, mime: file.type || "", data: base64 });
+        const saved = res?.attachment;
+        if (!saved?.id) throw new Error("첨부 파일을 저장하지 못했습니다.");
+        Object.assign(entry, saved, { uploading: false });
+      } catch (err) {
+        const next = currentAttachments(draftId).filter(x => x.tempId !== entry.tempId);
+        if (entry.localUrl) URL.revokeObjectURL(entry.localUrl);
+        if (next.length) draftAttachments.set(draftId, next);
+        else draftAttachments.delete(draftId);
+        showError(`${file.name}: ${err.message || "첨부에 실패했습니다."}`);
+      }
+      if ((activeId || "new") === draftId) { renderComposerAttachments(); updateControls(); }
+    }
     $("file-input").value = "";
+    if ((activeId || "new") === draftId) $("prompt").focus();
   }
   function exportChat() {
     const chat = current();
@@ -1473,9 +1682,25 @@
   $("settings-font").onchange = saveDisplay;
   $("attach").addEventListener("click", () => $("file-input").click());
   $("file-input").addEventListener("change", () => attachFiles($("file-input").files));
-  $("prompt").addEventListener("dragover", event => { event.preventDefault(); });
-  $("prompt").addEventListener("drop", event => {
-    if (event.dataTransfer.files.length) { event.preventDefault(); attachFiles(event.dataTransfer.files); }
+  $("composer").addEventListener("dragover", event => {
+    if (event.dataTransfer?.types?.includes("Files")) {
+      event.preventDefault();
+      $("composer").classList.add("is-dragover");
+    }
+  });
+  $("composer").addEventListener("dragleave", event => {
+    if (!$("composer").contains(event.relatedTarget)) $("composer").classList.remove("is-dragover");
+  });
+  $("composer").addEventListener("drop", event => {
+    $("composer").classList.remove("is-dragover");
+    if (event.dataTransfer?.files?.length) { event.preventDefault(); attachFiles(event.dataTransfer.files); }
+  });
+  $("prompt").addEventListener("paste", event => {
+    const pastedFiles = [...(event.clipboardData?.files || [])];
+    if (pastedFiles.length) {
+      event.preventDefault();
+      attachFiles(pastedFiles);
+    }
   });
   $("export").addEventListener("click", exportChat);
   $("dismiss-error").addEventListener("click", () => { chatErrors.delete(activeId); $("error-banner").hidden = true; renderSidebar(); });

@@ -49,6 +49,7 @@ from .worker_worktrees import WRITE_TOOLS
 from .pull_requests import PullRequests
 from .repo_map import RepoMap
 from .linked_folder import LINKED_FOLDER_TOOLS, LinkedFolderService
+from .attachments import AttachmentStore
 from config import provider_for, supports_tool_search
 
 
@@ -235,6 +236,7 @@ class ToolRouter:
         self.decisions=Decisions(self)
         self.organizer=MemoryOrganizer(self.memory,manager)
         self.linked_folder=LinkedFolderService(self.store,data_dir,app_root)
+        self.attachments=AttachmentStore(self.store,data_dir)
         if hasattr(manager.server,'usage') and hasattr(manager.server,'store'):
             manager.server.vault.semantic=SemanticHistory(manager.server.vault,OpenAIEmbeddings(manager.server.store,manager.server.usage),manager.stopping.is_set,
                 lambda:{chat for chat,_ in self.memory.blocked_sources()})

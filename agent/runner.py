@@ -163,13 +163,26 @@ class RunManager:
             mode = body.get('mode', chat.get('run_mode', 'act'))
             if mode not in ('plan', 'act'):
                 raise APIError('계획 또는 실행 모드를 선택하세요.')
-            history=[{'role':m['role'],'content':m['content']} for m in visible]
+            def build_msg(m):
+                if m['role'] == 'user' and m.get('attachments') and hasattr(self.router, 'attachments'):
+                    return self.router.attachments.build_model_message(m['role'], m['content'], m.get('attachments'))
+                return {'role': m['role'], 'content': m['content']}
+            def msg_hash(m):
+                att_sig = json.dumps([a.get('id') for a in m.get('attachments', [])]) if m.get('attachments') else ''
+                return hashlib.sha256((m['role']+'\n'+m['content']+'\n'+att_sig).encode()).hexdigest()
+            history=[build_msg(m) for m in visible]
+            last_msg = visible[-1]
+            prompt_text = last_msg['content']
+            if not prompt_text.strip() and last_msg.get('attachments'):
+                att_names = ', '.join(a['name'] for a in last_msg['attachments'][:5])
+                prompt_text = f'첨부 파일({att_names})을 확인해 주세요.'
             settings=self.server.settings.load()
             config={'model':chat['model'],'provider':provider_for(chat['model']),'reasoning_effort':chat['reasoning_effort'],
                     'max_output_tokens':settings['max_output_tokens'],'max_steps':40,
                     'message_ids':[m['id'] for m in chat['messages']],
-                    'visible_hashes':[hashlib.sha256((m['role']+'\n'+m['content']).encode()).hexdigest() for m in chat['messages'][:-1]],
-                    'source_message_id':visible[-1]['id'],'prompt':visible[-1]['content'],
+                    'visible_hashes':[msg_hash(m) for m in chat['messages'][:-1]],
+                    'source_message_id':last_msg['id'],'prompt':prompt_text,
+                    'source_attachments':last_msg.get('attachments', []),
                     'use_knowledge':bool(body.get('use_knowledge',True)), 'mode':mode}
             config['message_offset']=chat.get('message_offset',0)
             config['history_message_offset']=config['message_offset']
@@ -182,11 +195,11 @@ class RunManager:
                 previous_window=self.server.vault.page(chat_id,previous['config'].get('message_offset',0),len(old_ids))['messages'] if old_ids else []
                 current_ids=[m['id'] for m in previous_window]
                 prefix=previous_window[:max(0,len(old_ids)-1)]
-                hashes=[hashlib.sha256((m['role']+'\n'+m['content']).encode()).hexdigest() for m in prefix]
+                hashes=[msg_hash(m) for m in prefix]
                 answer_matches=len(previous_window)>=len(old_ids) and bool(old_ids) and previous_window[-1]['content']==previous['content']
                 if old_ids and current_ids[:len(old_ids)]==old_ids and hashes==previous['config'].get('visible_hashes') and answer_matches:
                     config['history_message_offset']=previous['config'].get('history_message_offset',previous['config'].get('message_offset',0))
-                    history=previous['history']+[{'role':m['role'],'content':m['content']} for m in visible if m['id'] not in old_ids]
+                    history=previous['history']+[build_msg(m) for m in visible if m['id'] not in old_ids]
                     if config['provider'] == 'anthropic' and previous['config'].get('mode','act') != mode:
                         # Plan and Act have different tool definitions. Claude's signed
                         # reasoning cannot cross that boundary. Keep messages and tool pairs.
@@ -222,7 +235,7 @@ class RunManager:
                 config.update(headless=True,unattended=body['unattended'],worktree=body.get('worktree'))
                 if body.get('client_session'):
                     config['client_session'] = body['client_session']
-            if hasattr(self.router,'plugins'):
+            if hasattr(self.router,'plugins') and not config.get('source_attachments') and isinstance(history[-1].get('content'), str):
                 expanded=self.router.plugins.expand(project_id,config['prompt'])
                 if expanded!=config['prompt']:
                     history[-1]=dict(history[-1],content=expanded)
@@ -918,7 +931,10 @@ class RunManager:
                         combined = '\n\n'.join(part for part in (base_context, mission) if part)
                         history = with_run_context(history, combined)
                     elif state.get('reset_context_between_iterations', True):
-                        history = [{'role': 'user', 'content': config['prompt']}]
+                        if config.get('source_attachments') and hasattr(self.router, 'attachments'):
+                            history = [self.router.attachments.build_model_message('user', config['prompt'], config['source_attachments'])]
+                        else:
+                            history = [{'role': 'user', 'content': config['prompt']}]
                         combined = '\n\n'.join(part for part in (base_context, mission) if part)
                         history = with_run_context(history, combined)
                         self.store.event(run_id, 'persistent.context_reset', {'iteration': iteration})

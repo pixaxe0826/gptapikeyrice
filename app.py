@@ -610,7 +610,8 @@ class Handler(BaseHTTPRequestHandler):
                             effort = record.chat["reasoning_effort"]
                             record.answer.update(model=model, reasoning_effort=effort)
                         messages = validate_messages([
-                            {"role": m["role"], "content": m["content"]}
+                            self.server.agent.router.attachments.build_model_message(m["role"], m["content"], m.get("attachments"), multimodal=False)
+                            if m["role"] == "user" and m.get("attachments") else {"role": m["role"], "content": m["content"]}
                             for m in record.chat["messages"][:-1]
                             if m["role"] == "user" or m["status"] == "complete"])
                         if type(body.get("use_knowledge", True)) is not bool:
