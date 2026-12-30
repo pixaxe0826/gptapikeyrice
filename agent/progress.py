@@ -13,6 +13,10 @@ TOOLS={
     'apply_patch':('파일 수정 중','파일 수정 완료'),
     'list_files':('파일 확인 중','파일 확인 완료'),
     'search_files':('파일 검색 중','파일 검색 완료'),
+    'linked_folder_list':('연결 폴더 목록 확인 중','연결 폴더 목록 확인 완료'),
+    'linked_folder_glob':('연결 폴더 파일 찾는 중','연결 폴더 파일 찾기 완료'),
+    'linked_folder_search':('연결 폴더 검색 중','연결 폴더 검색 완료'),
+    'linked_folder_read':('연결 폴더 파일 읽는 중','연결 폴더 파일 읽기 완료'),
     'run_command':('명령 실행 중','명령 완료'),
     'poll_command':('실행 결과 확인 중','실행 결과 확인 완료'),
     'web_search':('웹 검색 중','웹 검색 완료'),
@@ -38,7 +42,7 @@ def activity(name,args,status=None,result=None):
         text='오류 확인 필요';phase='error'
     elif isinstance(result,dict) and result.get('status') in ('running','starting'):
         text='명령 실행 중';phase='command'
-    if name in ('read_file','write_file','apply_patch'):
+    if name in ('read_file','write_file','apply_patch','linked_folder_read'):
         path=args.get('path')
         if isinstance(path,str):text+=' · '+redact(path)[:120]
     if status is not None and isinstance(result,dict) and type(result.get('exit_code')) is int:

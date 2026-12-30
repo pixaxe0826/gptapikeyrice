@@ -1000,6 +1000,7 @@
           stream: job.stream, use_knowledge:job.useKnowledge};
       const persistentPayload = window.GPTPersistent?.payloadForSubmit?.();
       if (persistentPayload) payload.persistent = persistentPayload;
+      await window.GPTLinkedFolder?.ensureReady?.().catch(() => {});
       const useAgent = window.GPTAgent && await window.GPTAgent.ready;
       if (!useAgent && chat.run_mode === "plan") throw new Error("계획 모드를 사용하려면 에이전트 연결을 확인하세요.");
       const response = useAgent ? await window.GPTAgent.submit(payload, job) : await fetch("/api/chat", {

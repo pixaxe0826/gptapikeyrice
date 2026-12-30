@@ -901,6 +901,8 @@ class RunManager:
 
                 iteration = state['iteration']
                 if not state.get('in_iteration'):
+                    if not run.get('parent_run_id'):
+                        run.pop('tool_schemas', None)
                     def _begin_iteration(s):
                         s['phase'] = 'executing'
                         s['in_iteration'] = True

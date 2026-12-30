@@ -31,6 +31,37 @@ def get(handler, path, query):
     if path=='/api/persistent/settings':
         handler.json({'settings':manager.persistent.settings()})
         return True
+    if path=='/api/linked-folder':
+        handler.json({'folder':manager.router.linked_folder.status()})
+        return True
+    if path=='/api/linked-folder/stream':
+        session_id=query.get('session_id',[''])[0]
+        if not session_id:
+            raise APIError('브라우저 세션 ID가 필요합니다.')
+        handler.send_response(200)
+        handler.send_header('Content-Type','text/event-stream; charset=utf-8')
+        handler.send_header('Cache-Control','no-cache')
+        handler.send_header('Connection','close')
+        handler.end_headers(); handler.close_connection=True
+        deadline=time.monotonic()+22
+        try:
+            while time.monotonic()<deadline:
+                items, alive = manager.router.linked_folder.poll_requests(session_id, 0.25)
+                if not alive:
+                    handler.wfile.write(b'event: closed\ndata: {}\n\n')
+                    handler.wfile.flush()
+                    break
+                if items:
+                    for item in items:
+                        data=json.dumps(item,ensure_ascii=False)
+                        handler.wfile.write(('event: request\ndata: '+data+'\n\n').encode('utf-8'))
+                    handler.wfile.flush()
+                else:
+                    handler.wfile.write(b': heartbeat\n\n')
+                    handler.wfile.flush()
+        except (BrokenPipeError,ConnectionResetError,OSError):
+            pass
+        return True
     if path=='/api/runs':
         chat_id=query.get('chat_id',[None])[0]
         if chat_id:
@@ -120,6 +151,18 @@ def post(handler, path, body):
         threading.Thread(target=handler.server.shutdown,daemon=True).start();return True
     if path=='/api/persistent/settings':
         handler.json({'settings':manager.persistent.configure(body)})
+        return True
+    if path=='/api/linked-folder/connect':
+        handler.json({'folder':manager.router.linked_folder.connect(body)})
+        return True
+    if path=='/api/linked-folder/disconnect':
+        handler.json({'folder':manager.router.linked_folder.disconnect(body)})
+        return True
+    if path=='/api/linked-folder/respond':
+        handler.json(manager.router.linked_folder.respond(body))
+        return True
+    if path=='/api/linked-folder/browse':
+        handler.json(manager.router.linked_folder.browse(body))
         return True
     if len(parts) == 6 and parts[1:3] == ['api', 'runs'] and parts[4] == 'persistent':
         action = parts[5]
