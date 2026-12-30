@@ -500,6 +500,74 @@ class PersistentRunnerTests(TestCase):
         self.assertEqual(pstate['steerings'][0]['status'], 'applied')
         self.assertEqual(pstate['steerings'][0]['applied_at_iteration'], 1)
 
+    def test_conversational_feed_and_prompt_as_goal_without_separate_goal_field(self):
+        """Verify create() initializes persistent state eagerly, uses chat prompt as goal, and records feed items."""
+        outer = self
+        run_id_box = {}
+        eval_calls = {'n': 0}
+
+        class Transport:
+            def __init__(self):
+                self.exec_calls = 0
+
+            def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream, purpose='tool_loop'):
+                if purpose == 'persistent_eval':
+                    eval_calls['n'] += 1
+                    if eval_calls['n'] == 1:
+                        return eval_response('continue', 50, 'on_track', '1단계 완료 및 중간 보고 확인', next_direction='2단계 마무리')
+                    return eval_response('achieved', 100, 'achieved', '사용자 질문 응답 및 목표 달성')
+                self.exec_calls += 1
+                if self.exec_calls == 1:
+                    return make_response(text='1단계 작업 결과를 보고드립니다.')
+                if self.exec_calls == 2:
+                    outer.manager.steer_persistent(run_id_box['id'], {
+                        'message': '지금까지 어떤 파일을 수정했어?',
+                        'interrupt_now': False,
+                    })
+                    return make_response(name='read_file', args={'path': 'notes.txt', 'offset': 1, 'limit': 10}, text='파일을 확인 중입니다.')
+                joined = '\n'.join(str(m.get('content', '')) for m in history)
+                outer.assertIn('지금까지 어떤 파일을 수정했어?', joined)
+                outer.assertIn('Respond directly and concisely', joined)
+                return make_response(text='현재 notes.txt를 확인했고 모든 목표를 완료했습니다.')
+
+        self.manager.transport = Transport()
+        user_id, answer_id = str(uuid4()), str(uuid4())
+        prompt_text = '일반 프롬프트로 바로 시작하는 Persistent 목표'
+        chat = {
+            'id': str(uuid4()),
+            'title': prompt_text[:40],
+            'model': 'gpt-6.1-sol',
+            'reasoning_effort': 'xhigh',
+            'run_mode': 'act',
+            'messages': [
+                {'id': user_id, 'role': 'user', 'content': prompt_text, 'status': 'complete'},
+                {'id': answer_id, 'role': 'assistant', 'content': '', 'status': 'pending'},
+            ],
+        }
+        chat, _ = self.server.vault.save(chat)
+        created = self.manager.create({
+            'chat_id': chat['id'],
+            'answer_id': answer_id,
+            'revision': chat['revision'],
+            'project_id': self.project,
+            'persistent': {'enabled': True, 'goal': '', 'direction': '', 'max_iterations': 3, 'require_project_check': False},
+        })
+        run_id_box['id'] = created['id']
+        # Eagerly initialized persistent state must be present on create() response!
+        self.assertIsNotNone(created.get('persistent'))
+        self.assertEqual(created['persistent']['goal'], prompt_text)
+
+        final = self.finish(created['id'])
+        self.assertEqual(final['status'], 'completed')
+        pstate = self.manager.persistent_status(created['id'])
+        kinds = [item['kind'] for item in pstate['feed']]
+        self.assertIn('assistant', kinds)
+        self.assertIn('eval', kinds)
+        self.assertIn('user', kinds)
+        user_items = [item for item in pstate['feed'] if item['kind'] == 'user']
+        self.assertEqual(user_items[0]['text'], '지금까지 어떤 파일을 수정했어?')
+        self.assertEqual(user_items[0]['meta']['status'], 'applied')
+
 
 if __name__ == '__main__':
     import unittest

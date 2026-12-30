@@ -208,6 +208,7 @@ def initial_state(config, settings, *, start_ts=None):
         'evaluations': [],
         'steerings': [],
         'handoffs': [],
+        'feed': [],
         'allow_subagents': bool(settings.get('allow_subagents', True)),
         'allow_write_subagents': bool(settings.get('allow_write_subagents', False)),
         'evaluator_mode': settings.get('evaluator_mode', 'fresh'),
@@ -339,7 +340,8 @@ def mission_context(state):
     lines.append(
         "Execution Rules:\n"
         "- Work concretely toward the Goal using real tools, edits, and verification commands.\n"
-        "- Emit concise progress commentary as you achieve milestones so the user can observe and steer live.\n"
+        "- Report progress naturally in the user's language directly in your response text as you complete milestones, as if updating the user in an ongoing chat.\n"
+        "- If the user sends a message during execution (a question, status inquiry, feedback, or new direction), directly answer or acknowledge their message first in clear prose, then seamlessly incorporate it and continue.\n"
         f"- {subagent_note}\n"
         "- At the end of this iteration, present a factual summary of what you completed, observed verification results, and any remaining gaps so the Evaluation pass can accurately judge completion or pivot."
     )
@@ -460,6 +462,24 @@ class PersistentController:
             sig = self._steer_signals.get(run_id)
             return bool(sig and sig.is_set())
 
+    def append_feed(self, run_id, kind, text, *, iteration=None, meta=None, emit=True):
+        cleaned = redact(str(text or '').strip())
+        if not cleaned:
+            return None
+        def _append(state):
+            feed = state.setdefault('feed', [])
+            feed.append({
+                'id': str(uuid4()),
+                'kind': kind,
+                'iteration': state['iteration'] if iteration is None else iteration,
+                'text': cleaned[:8000],
+                'meta': dict(meta) if isinstance(meta, dict) else {},
+                'created_at': now(),
+            })
+            if len(feed) > 120:
+                del feed[:-120]
+        return self.update(run_id, _append, emit=emit, event_type='persistent.state')
+
     def steer(self, run_id, body, interrupt_cb):
         if not isinstance(body, dict):
             raise APIError('방향 수정 요청 형식을 확인하세요.')
@@ -498,6 +518,21 @@ class PersistentController:
                 'created_at': now(),
             }
             state.setdefault('steerings', []).append(entry)
+            feed = state.setdefault('feed', [])
+            feed.append({
+                'id': str(uuid4()),
+                'kind': 'user',
+                'iteration': state.get('iteration', 1),
+                'text': entry['message'],
+                'meta': {
+                    'steer_id': entry['id'],
+                    'interrupt_now': interrupt_now,
+                    'status': 'pending',
+                },
+                'created_at': entry['created_at'],
+            })
+            if len(feed) > 120:
+                del feed[:-120]
             if goal:
                 state['goal'] = redact(goal)
             if direction is not None:
@@ -569,11 +604,20 @@ class PersistentController:
             if not state:
                 return [], None
             applied = []
+            applied_ids = set()
             for item in state.get('steerings', []):
                 if item.get('status') == 'pending':
                     item['status'] = 'applied'
                     item['applied_at_iteration'] = iteration
                     applied.append(item)
+                    if item.get('id'):
+                        applied_ids.add(item['id'])
             if applied:
+                for feed_item in state.get('feed', []):
+                    meta = feed_item.get('meta') or {}
+                    if feed_item.get('kind') == 'user' and meta.get('steer_id') in applied_ids:
+                        meta['status'] = 'applied'
+                        meta['applied_at_iteration'] = iteration
+                        feed_item['meta'] = meta
                 self.save(run_id, state, emit=True, event_type='persistent.state')
             return applied, state

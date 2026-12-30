@@ -744,6 +744,7 @@
     }
   }
   if(window.GPTFileLinks)window.GPTFileLinks.renderPreview=(target,source)=>markdown(target,source);
+  window.GPTMarkdown = (target, source, highlight = true, context = null) => markdown(target, source, highlight, context);
   function makeMessage(message, chat) {
     const article = document.createElement("article");
     article.className = "message " + message.role;
@@ -898,11 +899,18 @@
   function updateControls() {
     const busy = isBusy();
     const archived=!!current()?.archived;
-    $("send").disabled = busy || archived || !startupReady || !$("prompt").value.trim();
+    const livePersistent = window.GPTPersistent?.activeRunForChat?.(activeId) || null;
+    const canLiveChat = !!livePersistent && !archived && startupReady;
+    $("send").disabled = (busy && !canLiveChat) || archived || !startupReady || !$("prompt").value.trim();
     $("prompt").readOnly=archived;
-    $("send").hidden = busy;
+    $("prompt").placeholder = canLiveChat
+      ? "실행 중 질문이나 지시사항을 입력하세요… (Enter 전송 · Shift+Enter 줄바꿈)"
+      : "메시지 또는 코드";
+    $("send").hidden = busy && !canLiveChat;
+    $("send").title = canLiveChat ? "실행 중인 Persistent에 메시지 전달" : "전송";
     $("stop").hidden = !busy;
     $("stop").disabled = !runs.has(activeId) && !(window.GPTAgent?.enabled && remoteActive.has(activeId));
+    window.GPTPersistent?.syncLiveComposer?.(canLiveChat, livePersistent);
     const mode = pendingModes.get(activeId) || current()?.run_mode || draftRunMode;
     if ($("run-mode").value !== mode) {
       $("run-mode").value = mode;
@@ -925,7 +933,24 @@
   }
   async function sendMessage(modeOverride) {
     const question = $("prompt").value.trim();
-    if (isBusy() || current()?.archived || !startupReady || !question) return;
+    if (current()?.archived || !startupReady || !question) return;
+    if (isBusy()) {
+      if (window.GPTPersistent?.activeRunForChat?.(activeId)) {
+        const targetChatId = activeId;
+        drafts.set(targetChatId, "");
+        $("prompt").value = "";
+        resizeInput();
+        try {
+          await window.GPTPersistent.sendLiveMessage(targetChatId, question);
+          if (activeId === targetChatId) scrollBottom();
+        } catch (error) {
+          drafts.set(targetChatId, question);
+          if (activeId === targetChatId) { $("prompt").value = question; resizeInput(); }
+          showError(error.message || "메시지를 전달하지 못했습니다.");
+        }
+      }
+      return;
+    }
     if (!readyFor(current()?.model||defaultModel)) { openSettings("keys"); return; }
     await window.GPTProjects?.ready;
     if(isBusy()||!vaultReady)return;
@@ -1283,12 +1308,14 @@
     }
     runs.get(chatId)?.controller.abort();
   });
+  window.addEventListener("gpt-persistent-ui-sync", updateControls);
   window.addEventListener("gpt-agent-event", event => {
     const {run, event:item} = event.detail;
     if (runs.has(run.chat_id)) return;
     const chat = chats.find(value => value.id === run.chat_id);
     const answer = chat?.messages.find(value => value.id === run.answer_id);
     if (!answer) return;
+    if (run.persistent && item.type !== "settled") return;
     if (item.type === "round.start") answer.content = "";
     if (item.type === "text.delta") answer.content += item.data.text;
     if (item.type === "settled") {

@@ -228,6 +228,8 @@ class RunManager:
                     history[-1]=dict(history[-1],content=expanded)
             run,new=self.store.create(chat_id,answer_id,request_id,config,history,project_id)
             if new:
+                if config.get('persistent', {}).get('enabled'):
+                    self._init_persistent_state(run['id'], config)
                 self.server.active_chats.add(chat_id)
                 self.signals[run['id']]=threading.Event()
                 self.queues.enqueue(run['id'])
@@ -348,12 +350,35 @@ class RunManager:
                     'evaluations': old_persistent.get('evaluations', [])[-10:],
                     'handoffs': old_persistent.get('handoffs', [])[-10:],
                     'steerings': old_persistent.get('steerings', [])[-10:],
+                    'feed': old_persistent.get('feed', [])[-40:],
                     'progress_percent': old_persistent.get('progress_percent', 0),
                 }
             run,_=self.store.create(chat['id'],answer['id'],request_id,config,history,old['project_id'])
+            if config.get('persistent', {}).get('enabled'):
+                self._init_persistent_state(run['id'], config)
             self.store.event(run['id'],'run.resumed',{'source_run_id':run_id,'source_status':old['status'],'note':'이전 도구는 자동 재실행하지 않습니다.'})
             self.server.active_chats.add(chat['id']);self.signals[run['id']]=threading.Event();self.queues.enqueue(run['id'])
             return self.store.public(run['id'])
+
+    def _init_persistent_state(self, run_id, config):
+        existing = self.persistent.get(run_id)
+        if existing is not None:
+            return existing
+        state = initial_state(config, config['persistent'])
+        carry = config.get('persistent_resume_from')
+        if isinstance(carry, dict):
+            if carry.get('goal'):
+                state['goal'] = carry['goal']
+            if carry.get('direction'):
+                state['direction'] = carry['direction']
+            if carry.get('current_strategy'):
+                state['current_strategy'] = carry['current_strategy']
+            state['evaluations'] = list(carry.get('evaluations', []))
+            state['handoffs'] = list(carry.get('handoffs', []))
+            state['steerings'] = list(carry.get('steerings', []))
+            state['feed'] = list(carry.get('feed', []))
+            state['progress_percent'] = int(carry.get('progress_percent', 0))
+        return self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
 
     def cancelled(self, run_id):
         signal=self.signals.get(run_id)
@@ -802,26 +827,13 @@ class RunManager:
             self.store.transition(run_id, 'running')
             state = self.persistent.get(run_id)
             if state is None:
-                state = initial_state(config, config['persistent'])
-                carry = config.get('persistent_resume_from')
-                if isinstance(carry, dict):
-                    if carry.get('goal'):
-                        state['goal'] = carry['goal']
-                    if carry.get('direction'):
-                        state['direction'] = carry['direction']
-                    if carry.get('current_strategy'):
-                        state['current_strategy'] = carry['current_strategy']
-                    state['evaluations'] = list(carry.get('evaluations', []))
-                    state['handoffs'] = list(carry.get('handoffs', []))
-                    state['steerings'] = list(carry.get('steerings', []))
-                    state['progress_percent'] = int(carry.get('progress_percent', 0))
-                self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                state = self._init_persistent_state(run_id, config)
+            if state.get('phase') == 'initializing':
                 self.progress.report(
                     run_id, 'persistent',
                     f"Persistent 시작 · 목표 루프 최대 {state['max_iterations']}회 / {state['max_minutes']}분",
                 )
-            else:
-                if state.get('phase') == 'waiting_children':
+            elif state.get('phase') == 'waiting_children':
                     def _resume_from_children(s):
                         if s.get('phase') == 'waiting_children' and not s.get('paused'):
                             s['phase'] = 'executing'
@@ -862,10 +874,16 @@ class RunManager:
                     steer_note = '\n'.join(f"- {item['message']}" for item in applied if item.get('message'))
                     history.append({
                         'role': 'user',
-                        'content': f"[Immediate User Steering Directive]\nGoal: {state['goal']}\nDirection: {state.get('direction', '')}\nInstructions:\n{steer_note}\nAdjust your current work immediately according to this directive.",
+                        'content': (
+                            f"[Live User Message During Persistent Run]\n"
+                            f"User said:\n{steer_note}\n\n"
+                            f"Current Goal: {state['goal']}\n"
+                            + (f"Current Direction: {state['direction']}\n" if state.get('direction') else '')
+                            + "Respond directly and concisely to the user's question or instruction in your visible reply first, then seamlessly apply any direction or requirement changes and continue."
+                        ),
                     })
                     self.store.update(run_id, history=history)
-                    self.progress.report(run_id, 'steer', f"사용자 방향 수정 반영 (반복 {state['iteration']}): {applied[-1]['message'][:140]}")
+                    self.progress.report(run_id, 'steer', f"사용자 메시지 반영 (반복 {state['iteration']}): {applied[-1]['message'][:140]}")
 
                 iteration = state['iteration']
                 if not state.get('in_iteration'):
@@ -916,13 +934,18 @@ class RunManager:
                         state = fresh_state
                     if applied:
                         steer_note = '\n'.join(f"- {item['message']}" for item in applied if item.get('message'))
-                        heading = '[Immediate User Steering Interrupt]' if had_interrupt else '[User Steering Directive]'
+                        heading = '[Live User Interrupt Message]' if had_interrupt else '[Live User Message During Persistent Run]'
                         history.append({
                             'role': 'user',
-                            'content': f"{heading}\nUpdated Goal: {state['goal']}\nUpdated Direction: {state.get('direction', '')}\nUser Directive:\n{steer_note}\nAdjust your current work to follow this directive.",
+                            'content': (
+                                f"{heading}\nUser said:\n{steer_note}\n\n"
+                                f"Current Goal: {state['goal']}\n"
+                                + (f"Current Direction: {state['direction']}\n" if state.get('direction') else '')
+                                + "Respond directly and concisely to the user's question or instruction in your visible reply first, then seamlessly apply any direction or requirement changes and continue."
+                            ),
                         })
                         self.store.update(run_id, history=history)
-                        self.progress.report(run_id, 'steer', f"사용자 방향 수정 반영 (반복 {iteration}): {applied[-1]['message'][:140]}")
+                        self.progress.report(run_id, 'steer', f"사용자 메시지 반영 (반복 {iteration}): {applied[-1]['message'][:140]}")
 
                     step = run['step'] + 1
                     run['step'] = step
@@ -961,10 +984,15 @@ class RunManager:
                             steer_note = '\n'.join(f"- {item['message']}" for item in applied if item.get('message'))
                             history.append({
                                 'role': 'user',
-                                'content': f"[Immediate User Steering Interrupt]\nUpdated Goal: {state['goal']}\nUpdated Direction: {state.get('direction', '')}\nUser Directive:\n{steer_note}\nThe previous generation was interrupted so you can immediately incorporate this new direction.",
+                                'content': (
+                                    f"[Live User Interrupt Message]\nUser said:\n{steer_note}\n\n"
+                                    f"Current Goal: {state['goal']}\n"
+                                    + (f"Current Direction: {state['direction']}\n" if state.get('direction') else '')
+                                    + "The previous generation was interrupted for this user message. Respond directly and concisely to the user's question or instruction in your visible reply first, then seamlessly apply any changes and continue."
+                                ),
                             })
                             self.store.update(run_id, history=history)
-                            self.progress.report(run_id, 'steer', f"실행 중 인터럽트 반영 · 새 방향으로 전환: {applied[-1]['message'][:140]}")
+                            self.progress.report(run_id, 'steer', f"실행 중 메시지 반영: {applied[-1]['message'][:140]}")
                         continue
 
                     context_load.observe(len(history), response)
@@ -980,6 +1008,10 @@ class RunManager:
                             self.store.event(run_id, 'assistant.commentary', {
                                 'text': f"[반복 {iteration}/{state['max_iterations']} 결과] " + iter_summary[:1800],
                             })
+                            state = self.persistent.append_feed(
+                                run_id, 'assistant', iter_summary, iteration=iteration,
+                                meta={'stage': 'iteration_report'},
+                            ) or state
                         break
 
                     run['batch_size'] = len(calls)
@@ -988,6 +1020,10 @@ class RunManager:
                     self.store.prepare_calls(run_id, step, calls)
                     if response['text']:
                         self.store.event(run_id, 'assistant.commentary', {'text': response['text'][:2000]})
+                        state = self.persistent.append_feed(
+                            run_id, 'assistant', response['text'], iteration=iteration,
+                            meta={'step': step, 'stage': 'progress'},
+                        ) or state
                     for call in calls:
                         if self.cancelled(run_id):
                             raise Cancelled()
@@ -1041,6 +1077,11 @@ class RunManager:
                         return
                     if grounded_answer is not None:
                         iter_summary = grounded_answer
+                        if iter_summary:
+                            state = self.persistent.append_feed(
+                                run_id, 'assistant', iter_summary, iteration=iteration,
+                                meta={'stage': 'iteration_report'},
+                            ) or state
                         break
 
                 if interrupted_to_pause:
@@ -1060,13 +1101,22 @@ class RunManager:
                         }]
                         wrap_config = dict(config, max_output_tokens=min(1800, config.get('max_output_tokens', 4096)))
                         try:
-                            wrap_resp = self.generate(run, wrap_history, wrap_config, [], instructions, purpose='persistent_wrapup')
+                            self.store.event(run_id, 'round.start', {'step': run['step'], 'iteration': iteration})
+                            wrap_resp = self.generate(
+                                run, wrap_history, wrap_config, [], instructions,
+                                lambda text: self.store.event(run_id, 'text.delta', {'text': text}),
+                                purpose='persistent_wrapup',
+                            )
                             self.record_aux(run, wrap_resp, 'persistent_wrapup')
                             iter_summary = (wrap_resp.get('text') or '').strip()
                             if iter_summary:
                                 self.store.event(run_id, 'assistant.commentary', {
                                     'text': f"[반복 {iteration}/{state['max_iterations']} 결과] " + iter_summary[:1800],
                                 })
+                                state = self.persistent.append_feed(
+                                    run_id, 'assistant', iter_summary, iteration=iteration,
+                                    meta={'stage': 'iteration_report'},
+                                ) or state
                         except SteerInterrupt:
                             state = self.persistent.get(run_id) or state
                             if state.get('paused'):
@@ -1155,6 +1205,24 @@ class RunManager:
                         s['phase'] = 'pivoting'
                         if ev.get('next_direction'):
                             s['current_strategy'] = ev['next_direction']
+                    feed = s.setdefault('feed', [])
+                    feed.append({
+                        'id': str(uuid4()),
+                        'kind': 'pivot' if ev['verdict'] == 'pivot' else 'eval',
+                        'iteration': iteration,
+                        'text': ev['summary'],
+                        'meta': {
+                            'verdict': ev['verdict'],
+                            'progress_percent': ev['progress_percent'],
+                            'goal_alignment': ev['goal_alignment'],
+                            'gaps': ev.get('gaps', []),
+                            'pivot_reason': ev.get('pivot_reason', ''),
+                            'next_direction': ev.get('next_direction', ''),
+                        },
+                        'created_at': ev['created_at'],
+                    })
+                    if len(feed) > 120:
+                        del feed[:-120]
 
                 state = self.persistent.update(run_id, _commit_eval, emit=True, event_type='persistent.evaluation') or state
 

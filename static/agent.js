@@ -124,6 +124,7 @@
           let closed = false;
           const send = value => { if (!closed) controller.enqueue(encoder.encode(JSON.stringify(value)+"\n")); };
           const callback = event => {
+            if (run.persistent) return;
             if (event.type === "text.delta") send({type:"delta",content:event.data.text});
             else if (event.type === "round.start") send({type:"reset"});
           };

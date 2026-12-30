@@ -1,4 +1,8 @@
-/* Persistent Goal Loop UI: dedicated settings window, composer controls, live status & steering. */
+/* Persistent Goal Loop UI:
+ * - Settings modal ONLY for loop/time/evaluator/subagent parameters (prompt itself is the goal)
+ * - Compact 1-line status bar + natural conversational reports directly in the main chat stream
+ * - Live chat-like input directly through the normal bottom composer (#prompt) while running
+ */
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
@@ -42,7 +46,8 @@
   let settings = { ...DEFAULTS };
   let activeEnabled = false;
   let loaded = false;
-  const mounted = new Map();
+  const mounted = new Map();       // runId -> entry
+  const activeByChat = new Map();  // chatId -> run object (non-terminal persistent runs)
   let inspectRunId = null;
   let inspectTimer = null;
 
@@ -56,35 +61,60 @@
     return `${s}초`;
   }
 
-  /* 1. Mount Composer Controls + Mission Strip + Sidebar Shortcut */
+  function fmtMinutesShort(minutes) {
+    minutes = Number(minutes) || 120;
+    if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}시간`;
+    return `${minutes}분`;
+  }
+
+  function notifySync() {
+    window.dispatchEvent(new CustomEvent("gpt-persistent-ui-sync"));
+  }
+
+  function renderMarkdown(target, text, highlight = true, context = null) {
+    if (window.GPTMarkdown) {
+      window.GPTMarkdown(target, text || "", highlight, context);
+    } else {
+      target.textContent = text || "";
+    }
+  }
+
+  function nearBottom() {
+    const area = $("scroll-area");
+    if (!area) return false;
+    return area.scrollHeight - area.scrollTop - area.clientHeight < 150;
+  }
+
+  function scrollBottomIfFollowing(wasNear) {
+    if (!wasNear) return;
+    const area = $("scroll-area");
+    if (area) area.scrollTop = area.scrollHeight;
+  }
+
+  /* 1. Composer Toggle Pill + Inline Live Delivery Toggle + Sidebar Shortcut */
   const tools = document.querySelector(".composer-tools");
-  const composerForm = $("composer");
   const sidebarSettingsBtn = $("settings");
 
   const composerGroup = document.createElement("div");
   composerGroup.id = "persistent-composer-group";
   composerGroup.className = "persistent-composer-group";
   composerGroup.innerHTML = `
-    <label class="worker-chat-toggle persistent-chat-toggle" title="목표 달성까지 자동 반복 · 자체 평가 · 방향 전환(Pivot) 실행">
+    <label class="worker-chat-toggle persistent-chat-toggle" title="켜 두면 평소처럼 대화창에 프롬프트를 입력해도 목표 달성까지 자동 반복·자체 평가·방향 전환을 수행합니다.">
       <input id="use-persistent" type="checkbox" role="switch">
       <span>∞ Persistent</span>
     </label>
-    <button id="open-persistent-settings" class="persistent-gear-btn" type="button" title="Persistent 전용 설정 창 열기" aria-label="Persistent 설정">설정</button>
+    <button id="open-persistent-settings" class="persistent-gear-btn" type="button" title="Persistent 반복·시간·평가 설정 열기" aria-label="Persistent 설정">설정</button>
   `;
-  if (tools) tools.append(composerGroup);
-
-  const missionBar = document.createElement("div");
-  missionBar.id = "persistent-mission-bar";
-  missionBar.className = "persistent-mission-bar";
-  missionBar.hidden = true;
-  missionBar.innerHTML = `
-    <div class="persistent-mission-bar-info">
-      <strong>∞ Persistent 활성</strong>
-      <span id="persistent-mission-summary" class="persistent-mission-bar-meta"></span>
-    </div>
-    <button id="edit-persistent-mission" type="button">목표 · 방향 설정</button>
+  const liveModeToggle = document.createElement("label");
+  liveModeToggle.id = "persistent-live-mode";
+  liveModeToggle.className = "persistent-live-mode";
+  liveModeToggle.hidden = true;
+  liveModeToggle.title = "켜면 현재 생성을 즉시 중단하고 메시지를 바로 반영합니다. 끄면 현재 단계 완료 후 다음 단계에 반영합니다.";
+  liveModeToggle.innerHTML = `
+    <input id="p-live-interrupt" type="checkbox" checked>
+    <span>즉시 반영</span>
   `;
-  if (composerForm) composerForm.before(missionBar);
+  if (tools) tools.append(composerGroup, liveModeToggle);
 
   const sidebarBtn = document.createElement("button");
   sidebarBtn.id = "sidebar-persistent";
@@ -93,7 +123,7 @@
   sidebarBtn.innerHTML = '<span aria-hidden="true">∞</span> Persistent 설정 <small id="persistent-sidebar-badge" class="persistent-mini-badge" hidden>ON</small>';
   if (sidebarSettingsBtn) sidebarSettingsBtn.before(sidebarBtn);
 
-  /* 2. Dedicated Persistent Settings Dialog */
+  /* 2. Clean Parameter-Only Settings Dialog (no Goal/Direction fields) */
   const settingsDialog = document.createElement("dialog");
   settingsDialog.id = "persistent-dialog";
   settingsDialog.className = "persistent-dialog";
@@ -103,34 +133,20 @@
       <header class="persistent-dialog-header">
         <div>
           <h2 id="persistent-dialog-title">∞ Persistent 실행 설정</h2>
-          <p class="persistent-dialog-subtitle">일반 모델(예: GPT-6.1 Sol xhigh)로 목표 달성까지 실행 → 자체 평가 → 방향 전환(Pivot) 루프를 자동 수행합니다.</p>
+          <p class="persistent-dialog-subtitle">반복 횟수·실행 시간·평가 방식을 지정합니다. 실제 목표와 지시사항은 평소처럼 대화 입력창에 자유롭게 작성하세요.</p>
         </div>
         <button id="close-persistent-dialog" class="icon-button" type="button" aria-label="Persistent 설정 닫기">×</button>
       </header>
       <div class="persistent-dialog-body">
         <section class="persistent-section-card">
           <label class="persistent-switch-row">
-            <span>Persistent 모드 활성화<small>다음 요청부터 목표 지점과 진행 방향성 기반의 반복 루프로 실행합니다.</small></span>
+            <span>Persistent 모드 활성화<small>대화창에 프롬프트를 보내면 목표 달성까지 반복·자체 평가·방향 전환을 수행하며 중간 보고를 출력합니다.</small></span>
             <input id="p-enabled" type="checkbox" role="switch">
           </label>
         </section>
 
         <section class="persistent-section-card">
-          <h3>목표 지점 및 초기 진행 방향성</h3>
-          <label class="persistent-field">
-            <span>목표 지점 및 완료 기준 (선택)</span>
-            <textarea id="p-goal" rows="3" maxlength="8000" placeholder="예: 모든 테스트 통과 및 UI 동작 검증 완료. 비워두면 채팅에 입력한 요청을 목표로 자동 설정합니다."></textarea>
-            <small>모델과 자체 평가기가 매 반복마다 이 목표값에 도달했는지 점검합니다.</small>
-          </label>
-          <label class="persistent-field">
-            <span>초기 진행 방향성 및 제약 사항 (선택)</span>
-            <textarea id="p-direction" rows="3" maxlength="8000" placeholder="예: 기존 API 하위 호환 유지, 작은 단위로 검증하며 구현, 막히면 대안 아키텍처로 전환"></textarea>
-            <small>실행 중 언제든 인터럽트해 방향성을 실시간 수정할 수 있습니다.</small>
-          </label>
-        </section>
-
-        <section class="persistent-section-card">
-          <h3>반복 및 실행 시간 예산</h3>
+          <h3>반복 및 실행 시간</h3>
           <div class="persistent-grid-3">
             <label class="persistent-field">
               <span>최대 반복 횟수</span>
@@ -149,6 +165,7 @@
             </label>
           </div>
           <div class="persistent-time-presets" role="group" aria-label="실행 시간 빠른 선택">
+            <button type="button" data-minutes="15">15분</button>
             <button type="button" data-minutes="30">30분</button>
             <button type="button" data-minutes="120">2시간</button>
             <button type="button" data-minutes="360">6시간</button>
@@ -166,12 +183,12 @@
                 <option value="fresh">독립 컨텍스트 평가 (권장)</option>
                 <option value="same">동일 문맥 내 자체 평가</option>
               </select>
-              <small>독립 평가는 자기 코드에 대한 관대한 편향을 줄입니다.</small>
+              <small>독립 평가는 자기 작업에 대한 과대평가를 줄입니다.</small>
             </label>
             <label class="persistent-field">
               <span>연속 정체 시 자동 피벗</span>
               <input id="p-stalls" type="number" min="1" max="10" required>
-              <small>진척 없는 반복이 N회 연속이면 전략 전환 강제</small>
+              <small>진척 없는 반복이 N회 연속이면 전략 전환</small>
             </label>
           </div>
           <div class="persistent-grid-2">
@@ -225,7 +242,7 @@
   `;
   document.body.append(settingsDialog);
 
-  /* 3. Dedicated Live Status & Interrupt Inspector Dialog */
+  /* 3. Live Status Inspector Modal (accessible from compact status bar) */
   const statusDialog = document.createElement("dialog");
   statusDialog.id = "persistent-status-dialog";
   statusDialog.className = "persistent-dialog";
@@ -255,25 +272,22 @@
     const toggle = $("use-persistent");
     if (toggle) toggle.checked = activeEnabled;
     composerGroup.classList.toggle("is-active", activeEnabled);
+    const gearBtn = $("open-persistent-settings");
+    if (gearBtn) {
+      gearBtn.textContent = activeEnabled
+        ? `${settings.max_iterations}회 · ${fmtMinutesShort(settings.max_minutes)}`
+        : "설정";
+    }
     const badge = $("persistent-sidebar-badge");
     if (badge) badge.hidden = !activeEnabled;
-    missionBar.hidden = !activeEnabled;
-    if (activeEnabled) {
-      const parts = [
-        `최대 ${settings.max_iterations}회 반복`,
-        `${settings.max_minutes}분`,
-        settings.allow_subagents ? "서브에이전트 허용" : "단독 실행",
-      ];
-      if (settings.goal) parts.unshift(`목표: ${settings.goal.slice(0, 48)}${settings.goal.length > 48 ? "…" : ""}`);
-      if (settings.direction) parts.push(`방향: ${settings.direction.slice(0, 36)}${settings.direction.length > 36 ? "…" : ""}`);
-      $("persistent-mission-summary").textContent = parts.join(" · ");
-    }
+  }
+
+  function syncLiveComposer(canLiveChat) {
+    liveModeToggle.hidden = !canLiveChat;
   }
 
   function fillSettingsForm(val) {
     $("p-enabled").checked = !!val.enabled;
-    $("p-goal").value = val.goal || "";
-    $("p-direction").value = val.direction || "";
     $("p-max-iter").value = val.max_iterations;
     $("p-max-steps").value = val.max_steps_per_iteration;
     $("p-max-min").value = val.max_minutes;
@@ -297,8 +311,8 @@
   function readSettingsForm() {
     return {
       enabled: $("p-enabled").checked,
-      goal: $("p-goal").value.trim(),
-      direction: $("p-direction").value.trim(),
+      goal: "",
+      direction: "",
       max_iterations: Number($("p-max-iter").value),
       max_steps_per_iteration: Number($("p-max-steps").value),
       max_minutes: Number($("p-max-min").value),
@@ -348,7 +362,6 @@
     } catch { /* Keep local toggle state if offline. */ }
   });
   $("open-persistent-settings")?.addEventListener("click", openSettings);
-  $("edit-persistent-mission")?.addEventListener("click", openSettings);
   sidebarBtn.addEventListener("click", openSettings);
   $("close-persistent-dialog").addEventListener("click", () => settingsDialog.close());
   $("p-max-min").addEventListener("input", () => highlightTimePreset(Number($("p-max-min").value)));
@@ -377,7 +390,7 @@
       activeEnabled = !!settings.enabled;
       syncComposerUI();
       status.textContent = "저장됨";
-      setTimeout(() => { if (settingsDialog.open) settingsDialog.close(); }, 300);
+      setTimeout(() => { if (settingsDialog.open) settingsDialog.close(); }, 250);
     } catch (err) {
       status.textContent = err.message || "저장에 실패했습니다.";
       status.classList.add("is-error");
@@ -386,202 +399,243 @@
     }
   });
 
-  /* 4. Live Persistent Card inside .agent-work-progress */
-  function renderEvalItem(ev) {
+  /* 4. Conversational Feed Rendering inside Main Chat Stream */
+  function buildFallbackFeed(p) {
+    const items = [];
+    for (const s of p.steerings || []) {
+      items.push({
+        id: `steer-${s.id || s.created_at}`,
+        kind: "user",
+        iteration: s.applied_at_iteration || 1,
+        text: s.message || "",
+        meta: { status: s.status, applied_at_iteration: s.applied_at_iteration },
+        created_at: s.created_at || "",
+      });
+    }
+    for (const ev of p.evaluations || []) {
+      items.push({
+        id: `eval-${ev.iteration}-${ev.created_at}`,
+        kind: ev.verdict === "pivot" ? "pivot" : "eval",
+        iteration: ev.iteration,
+        text: ev.summary || "",
+        meta: {
+          verdict: ev.verdict,
+          progress_percent: ev.progress_percent,
+          goal_alignment: ev.goal_alignment,
+          gaps: ev.gaps || [],
+          pivot_reason: ev.pivot_reason || "",
+          next_direction: ev.next_direction || "",
+        },
+        created_at: ev.created_at || "",
+      });
+    }
+    items.sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")));
+    return items;
+  }
+
+  function renderEvalCard(ev, maxIter) {
+    const meta = ev.meta || ev;
+    const verdict = meta.verdict || "continue";
+    const pct = meta.progress_percent ?? 0;
     const item = document.createElement("article");
-    item.className = "persistent-eval-item";
-    item.dataset.verdict = ev.verdict;
+    item.className = "persistent-msg-eval";
+    item.dataset.verdict = verdict;
+
     const head = document.createElement("div");
-    head.className = "persistent-eval-head";
-    const left = document.createElement("strong");
-    left.textContent = `반복 ${ev.iteration} · ${verdictLabel[ev.verdict] || ev.verdict} (${ev.progress_percent}%)`;
-    const right = document.createElement("small");
-    right.textContent = ev.created_at ? new Date(ev.created_at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
-    head.append(left, right);
+    head.className = "persistent-msg-eval-head";
+    const title = document.createElement("strong");
+    const prefix = verdict === "pivot" ? "↻ " : "";
+    const iterText = maxIter ? `반복 ${ev.iteration}/${maxIter}` : `반복 ${ev.iteration}`;
+    title.textContent = `${prefix}${iterText} 자체 평가 · ${verdictLabel[verdict] || verdict} (${pct}%)`;
+    const time = document.createElement("small");
+    time.textContent = ev.created_at
+      ? new Date(ev.created_at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      : "";
+    head.append(title, time);
     item.append(head);
 
-    const summary = document.createElement("div");
-    summary.textContent = ev.summary;
+    const summary = document.createElement("p");
+    summary.className = "persistent-msg-eval-summary";
+    summary.textContent = ev.text || ev.summary || "";
     item.append(summary);
 
-    if (ev.pivot_reason) {
-      const pivot = document.createElement("div");
-      pivot.className = "persistent-eval-pivot";
-      pivot.textContent = `↻ 피벗 사유: ${ev.pivot_reason}`;
+    if (meta.pivot_reason) {
+      const pivot = document.createElement("p");
+      pivot.className = "persistent-msg-eval-pivot";
+      pivot.textContent = `피벗 사유: ${meta.pivot_reason}`;
       item.append(pivot);
     }
-    if (ev.gaps && ev.gaps.length) {
-      const gaps = document.createElement("div");
-      gaps.textContent = "남은 과제: " + ev.gaps.join(" / ");
+    if (meta.gaps && meta.gaps.length) {
+      const gaps = document.createElement("p");
+      gaps.className = "persistent-msg-eval-detail";
+      gaps.textContent = `남은 과제: ${meta.gaps.join(" / ")}`;
       item.append(gaps);
     }
-    if (ev.next_direction && ev.verdict !== "achieved") {
-      const next = document.createElement("div");
-      next.className = "persistent-eval-next";
-      next.textContent = `→ 다음 방향: ${ev.next_direction}`;
+    if (meta.next_direction && verdict !== "achieved") {
+      const next = document.createElement("p");
+      next.className = "persistent-msg-eval-next";
+      next.textContent = `다음 방향: ${meta.next_direction}`;
       item.append(next);
     }
     return item;
   }
 
-  function renderSteerEntries(container, steerings) {
-    container.replaceChildren();
-    if (!steerings || !steerings.length) {
-      container.hidden = true;
-      return;
-    }
-    container.hidden = false;
-    for (const s of steerings.slice(-5).reverse()) {
-      const row = document.createElement("div");
-      row.className = "persistent-steer-entry";
-      const text = document.createElement("span");
-      text.textContent = `인터럽트 지시: ${s.message}`;
+  function renderFeedItem(item, run, maxIter) {
+    if (item.kind === "user") {
+      const wrap = document.createElement("div");
+      wrap.className = "persistent-msg-user-wrap";
+      const bubble = document.createElement("div");
+      bubble.className = "persistent-msg-user";
+      bubble.textContent = item.text || "";
       const meta = document.createElement("small");
-      meta.textContent = s.status === "applied" ? `반복 ${s.applied_at_iteration || "?"} 반영됨` : "반영 대기 중";
-      row.append(text, meta);
-      container.append(row);
-    }
-  }
-
-  function buildSteerBox(runId, getState, onUpdated) {
-    const box = document.createElement("div");
-    box.className = "persistent-steer-box";
-    const row = document.createElement("div");
-    row.className = "persistent-steer-row";
-    const input = document.createElement("input");
-    input.type = "text";
-    input.maxLength = 8000;
-    input.placeholder = "실행 중 인터럽트 · 방향 수정, 우선순위 변경, 피드백 입력…";
-    input.setAttribute("aria-label", "방향 수정 지시 입력");
-
-    const toggleExtra = document.createElement("button");
-    toggleExtra.type = "button";
-    toggleExtra.className = "persistent-btn-secondary";
-    toggleExtra.textContent = "목표·방향 편집";
-
-    const extra = document.createElement("div");
-    extra.className = "persistent-steer-extra";
-    extra.hidden = true;
-    const goalField = document.createElement("label");
-    goalField.className = "persistent-field";
-    goalField.innerHTML = '<span>목표 수정 (선택)</span><textarea rows="2" maxlength="8000"></textarea>';
-    const dirField = document.createElement("label");
-    dirField.className = "persistent-field";
-    dirField.innerHTML = '<span>진행 방향성 수정 (선택)</span><textarea rows="2" maxlength="8000"></textarea>';
-    extra.append(goalField, dirField);
-
-    toggleExtra.addEventListener("click", () => {
-      extra.hidden = !extra.hidden;
-      if (!extra.hidden) {
-        const st = getState();
-        goalField.querySelector("textarea").value = st?.goal || "";
-        dirField.querySelector("textarea").value = st?.direction || "";
-      }
-    });
-
-    const actions = document.createElement("div");
-    actions.className = "persistent-steer-actions";
-    const btnNow = document.createElement("button");
-    btnNow.type = "button";
-    btnNow.className = "persistent-btn-primary";
-    btnNow.textContent = "즉시 방향 수정 (인터럽트)";
-    const btnQueue = document.createElement("button");
-    btnQueue.type = "button";
-    btnQueue.className = "persistent-btn-secondary";
-    btnQueue.textContent = "다음 단계에 반영";
-    const status = document.createElement("p");
-    status.className = "persistent-steer-status";
-    status.setAttribute("role", "status");
-
-    async function sendSteer(interruptNow) {
-      const msg = input.value.trim();
-      const goalVal = extra.hidden ? undefined : goalField.querySelector("textarea").value.trim();
-      const dirVal = extra.hidden ? undefined : dirField.querySelector("textarea").value.trim();
-      if (!msg && goalVal === undefined && dirVal === undefined) {
-        status.textContent = "방향 수정 내용이나 목표를 입력하세요.";
-        status.classList.add("is-error");
-        input.focus();
-        return;
-      }
-      btnNow.disabled = btnQueue.disabled = true;
-      status.classList.remove("is-error");
-      status.textContent = interruptNow ? "즉시 인터럽트 전송 중…" : "방향 수정 예약 중…";
-      try {
-        const body = { message: msg, interrupt_now: interruptNow, resume: true };
-        if (goalVal !== undefined) body.goal = goalVal;
-        if (dirVal !== undefined) body.direction = dirVal;
-        const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(runId)}/persistent/steer`, body);
-        input.value = "";
-        extra.hidden = true;
-        status.textContent = interruptNow ? "인터럽트 전달됨 · 새 방향으로 즉시 전환합니다." : "다음 단계/평가에 반영되도록 예약했습니다.";
-        if (onUpdated && data?.persistent) onUpdated(data.persistent);
-      } catch (err) {
-        status.textContent = err.message || "방향 수정 요청 실패";
-        status.classList.add("is-error");
-      } finally {
-        btnNow.disabled = btnQueue.disabled = false;
-      }
+      meta.className = "persistent-msg-user-meta";
+      const st = item.meta?.status;
+      meta.textContent = st === "applied"
+        ? `반복 ${item.meta?.applied_at_iteration || item.iteration || "?"} 반영됨`
+        : "전달됨 · 반영 대기 중";
+      wrap.append(bubble, meta);
+      return wrap;
     }
 
-    btnNow.addEventListener("click", () => sendSteer(true));
-    btnQueue.addEventListener("click", () => sendSteer(false));
-    input.addEventListener("keydown", event => {
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        sendSteer(true);
-      }
-    });
+    if (item.kind === "eval" || item.kind === "pivot") {
+      return renderEvalCard(item, maxIter);
+    }
 
-    row.append(input, toggleExtra);
-    actions.append(btnNow, btnQueue);
-    box.append(row, extra, actions, status);
-    return box;
+    const block = document.createElement("div");
+    block.className = "persistent-msg-assistant";
+    if (item.meta?.stage === "iteration_report") {
+      const tag = document.createElement("div");
+      tag.className = "persistent-msg-eyebrow";
+      tag.textContent = `반복 ${item.iteration}/${maxIter} 보고`;
+      block.append(tag);
+    }
+    const body = document.createElement("div");
+    body.className = "markdown";
+    renderMarkdown(body, item.text || "", true, { chatId: run.chat_id, messageId: run.answer_id });
+    block.append(body);
+    return block;
   }
 
-  function updateCard(entry) {
+  function syncActiveRegistry(run) {
+    const isActive = !!(run && run.persistent && !terminal.has(run.status));
+    if (isActive) {
+      activeByChat.set(run.chat_id, run);
+    } else if (run && activeByChat.get(run.chat_id)?.id === run.id) {
+      activeByChat.delete(run.chat_id);
+    }
+    notifySync();
+  }
+
+  function updateEntry(entry) {
     const { run } = entry;
     const p = run.persistent;
     if (!p) return;
     const done = terminal.has(run.status);
+    syncActiveRegistry(run);
 
+    // 1. Compact 1-line status bar
     entry.phase.textContent = `∞ ${phaseLabel[p.phase] || p.phase}`;
     entry.phase.dataset.phase = p.phase;
-    entry.iter.textContent = `반복 ${p.iteration} / ${p.max_iterations}`;
+    entry.iter.textContent = `반복 ${p.iteration}/${p.max_iterations}`;
     entry.pct.textContent = `${p.progress_percent || 0}%`;
     entry.pivots.textContent = `피벗 ${p.pivot_count || 0}회`;
     entry.pivots.hidden = !(p.pivot_count > 0);
     entry.fill.style.width = `${Math.max(0, Math.min(100, p.progress_percent || 0))}%`;
-
-    entry.goalText.textContent = p.goal || "(요청 내용)";
-    const activeDir = p.current_strategy || p.direction || "모델 자율 판단";
-    entry.dirText.textContent = activeDir;
-    entry.pauseNote.textContent = p.paused && p.pause_reason ? `일시 정지 사유: ${p.pause_reason}` : "";
-    entry.pauseNote.hidden = !(p.paused && p.pause_reason);
-
     entry.pauseBtn.hidden = done;
     entry.pauseBtn.textContent = p.paused ? "재개" : "일시 정지";
-    entry.steerBox.hidden = done;
+    entry.pauseNote.textContent = p.paused
+      ? `${p.pause_reason || "일시 정지됨"} · 아래 대화 입력창에 지시를 보내면 바로 재개됩니다.`
+      : "";
+    entry.pauseNote.hidden = !p.paused || done;
 
-    renderSteerEntries(entry.steerHistory, p.steerings);
-
-    const evalKey = (p.evaluations || []).map(e => `${e.iteration}:${e.verdict}:${e.progress_percent}`).join(",");
-    if (entry.evalKey !== evalKey) {
-      entry.evalKey = evalKey;
-      entry.evalList.replaceChildren(...(p.evaluations || []).slice().reverse().map(renderEvalItem));
-      entry.evalList.hidden = !(p.evaluations && p.evaluations.length);
+    // 2. Conversational feed right in the main chat column
+    const rawFeed = Array.isArray(p.feed) && p.feed.length ? p.feed : buildFallbackFeed(p);
+    let visibleFeed = rawFeed;
+    const finalContent = (run.content || entry.article?.querySelector(".message-content")?.textContent || "").trim();
+    if (done && finalContent && rawFeed.length) {
+      // Avoid duplicating the final iteration's text that is already shown in .message-content
+      const lastAssistantIdx = [...rawFeed].map((it, idx) => ({ it, idx }))
+        .reverse()
+        .find(({ it }) => it.kind === "assistant" && it.meta?.stage === "iteration_report")?.idx;
+      if (lastAssistantIdx !== undefined) {
+        const candidate = (rawFeed[lastAssistantIdx].text || "").trim();
+        const prefix = candidate.slice(0, 80);
+        if (prefix && finalContent.includes(prefix)) {
+          visibleFeed = rawFeed.filter((_, idx) => idx !== lastAssistantIdx);
+        }
+      }
     }
+
+    const feedSig = `${done ? 1 : 0}|` + visibleFeed.map(it =>
+      `${it.id}:${it.kind}:${it.meta?.status || ""}:${(it.text || "").length}`
+    ).join(",");
+
+    const wasNear = nearBottom();
+    if (entry.feedSig !== feedSig) {
+      entry.feedSig = feedSig;
+      entry.feedList.replaceChildren(...visibleFeed.map(it => renderFeedItem(it, run, p.max_iterations)));
+    }
+
+    if (done) {
+      entry.liveDraftText = "";
+      entry.liveDraft.hidden = true;
+      entry.liveDraft.replaceChildren();
+    }
+
+    // Keep a subtle live activity indicator at the bottom of the stream while running
+    entry.liveFooter.hidden = done;
+    if (!done) {
+      entry.liveFooterDot.classList.toggle("is-paused", !!p.paused);
+      entry.liveFooterText.textContent = p.paused
+        ? `일시 정지됨 · 반복 ${p.iteration}/${p.max_iterations} (${p.progress_percent || 0}%)`
+        : `${phaseLabel[p.phase] || p.phase} · 반복 ${p.iteration}/${p.max_iterations} (${p.progress_percent || 0}%)`;
+      entry.liveFooterPause.textContent = p.paused ? "재개" : "일시 정지";
+    }
+
+    const hasStreamContent = visibleFeed.length > 0 || !!entry.liveDraftText;
+    entry.stream.hidden = !hasStreamContent && done;
+
+    // While actively streaming in .persistent-chat-stream, hide empty .message-content thinking dots
+    const msgContent = entry.article?.querySelector(".message-content");
+    if (msgContent) {
+      msgContent.hidden = !done && hasStreamContent;
+    }
+
+    if (hasStreamContent) scrollBottomIfFollowing(wasNear);
+  }
+
+  function renderLiveDraft(entry, force = false) {
+    const nowMs = performance.now();
+    if (!force && nowMs - entry.lastDraftRender < 80) return;
+    entry.lastDraftRender = nowMs;
+    const text = entry.liveDraftText;
+    if (!text) {
+      entry.liveDraft.hidden = true;
+      entry.liveDraft.replaceChildren();
+      return;
+    }
+    const wasNear = nearBottom();
+    entry.liveDraft.hidden = false;
+    renderMarkdown(entry.liveDraft, text, false, { chatId: entry.run.chat_id, messageId: entry.run.answer_id });
+    entry.stream.hidden = false;
+    const msgContent = entry.article?.querySelector(".message-content");
+    if (msgContent && !terminal.has(entry.run.status)) msgContent.hidden = true;
+    scrollBottomIfFollowing(wasNear);
   }
 
   function mount(card, run) {
     if (!run?.persistent) return;
+    const article = card.closest(".message.assistant");
     let entry = mounted.get(run.id);
     if (!entry) {
-      const root = document.createElement("section");
-      root.className = "persistent-live-card";
-      root.setAttribute("aria-label", "Persistent 진행 및 방향 제어");
+      // Compact 1-line status strip inside .agent-work-progress
+      const bar = document.createElement("section");
+      bar.className = "persistent-live-bar";
+      bar.setAttribute("aria-label", "Persistent 진행 상태");
 
       const top = document.createElement("div");
       top.className = "persistent-live-top";
+
       const badges = document.createElement("div");
       badges.className = "persistent-live-badges";
       const phase = document.createElement("span");
@@ -596,11 +650,6 @@
 
       const controls = document.createElement("div");
       controls.className = "persistent-live-controls";
-      const inspectBtn = document.createElement("button");
-      inspectBtn.type = "button";
-      inspectBtn.textContent = "상태 상세";
-      inspectBtn.addEventListener("click", () => openStatusInspector(run.id));
-
       const pauseBtn = document.createElement("button");
       pauseBtn.type = "button";
       pauseBtn.addEventListener("click", async () => {
@@ -608,10 +657,13 @@
         pauseBtn.disabled = true;
         try {
           const endpoint = cur?.paused ? "resume" : "pause";
-          const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(run.id)}/persistent/${endpoint}`, endpoint === "pause" ? { interrupt_now: true } : {});
+          const data = await window.GPTAgent.api(
+            `/api/runs/${encodeURIComponent(run.id)}/persistent/${endpoint}`,
+            endpoint === "pause" ? { interrupt_now: true } : {},
+          );
           if (data?.persistent) {
             entry.run.persistent = data.persistent;
-            updateCard(entry);
+            updateEntry(entry);
           }
         } catch (err) {
           alert(err.message || "요청에 실패했습니다.");
@@ -619,8 +671,17 @@
           pauseBtn.disabled = false;
         }
       });
-      controls.append(inspectBtn, pauseBtn);
+
+      const inspectBtn = document.createElement("button");
+      inspectBtn.type = "button";
+      inspectBtn.textContent = "상세";
+      inspectBtn.addEventListener("click", () => openStatusInspector(run.id));
+      controls.append(pauseBtn, inspectBtn);
       top.append(badges, controls);
+
+      const pauseNote = document.createElement("div");
+      pauseNote.className = "persistent-pause-note";
+      pauseNote.hidden = true;
 
       const track = document.createElement("div");
       track.className = "persistent-progress-track";
@@ -628,49 +689,89 @@
       fill.className = "persistent-progress-fill";
       track.append(fill);
 
-      const summary = document.createElement("div");
-      summary.className = "persistent-goal-summary";
-      const goalRow = document.createElement("div");
-      goalRow.innerHTML = "<strong>목표</strong><span></span>";
-      const dirRow = document.createElement("div");
-      dirRow.innerHTML = "<strong>현재 방향</strong><span></span>";
-      const pauseNote = document.createElement("div");
-      pauseNote.className = "persistent-eval-pivot";
-      pauseNote.hidden = true;
-      summary.append(goalRow, dirRow, pauseNote);
+      bar.append(top, pauseNote, track);
 
-      const steerHistory = document.createElement("div");
-      steerHistory.className = "persistent-steer-history";
-      steerHistory.hidden = true;
-
-      const evalList = document.createElement("div");
-      evalList.className = "persistent-eval-list";
-      evalList.hidden = true;
+      // Natural conversational stream right in the main chat column (after .agent-work-progress, before .message-content)
+      const stream = document.createElement("div");
+      stream.className = "persistent-chat-stream";
+      stream.hidden = true;
+      const feedList = document.createElement("div");
+      feedList.className = "persistent-feed-list";
+      const liveDraft = document.createElement("div");
+      liveDraft.className = "persistent-live-draft markdown";
+      liveDraft.hidden = true;
+      const liveFooter = document.createElement("div");
+      liveFooter.className = "persistent-live-footer";
+      liveFooter.hidden = true;
+      const liveFooterDot = document.createElement("span");
+      liveFooterDot.className = "persistent-pulse-dot";
+      liveFooterDot.setAttribute("aria-hidden", "true");
+      const liveFooterText = document.createElement("span");
+      liveFooterText.className = "persistent-live-footer-text";
+      const liveFooterPause = document.createElement("button");
+      liveFooterPause.type = "button";
+      liveFooterPause.className = "persistent-link-btn";
+      liveFooterPause.addEventListener("click", () => pauseBtn.click());
+      const liveFooterInspect = document.createElement("button");
+      liveFooterInspect.type = "button";
+      liveFooterInspect.className = "persistent-link-btn";
+      liveFooterInspect.textContent = "상세";
+      liveFooterInspect.addEventListener("click", () => openStatusInspector(run.id));
+      liveFooter.append(liveFooterDot, liveFooterText, liveFooterPause, liveFooterInspect);
+      stream.append(feedList, liveDraft, liveFooter);
 
       entry = {
-        root, run, phase, iter, pct, pivots, pauseBtn, fill,
-        goalText: goalRow.querySelector("span"),
-        dirText: dirRow.querySelector("span"),
-        pauseNote, steerHistory, evalList, evalKey: "",
+        bar, stream, feedList, liveDraft, liveFooter, liveFooterDot, liveFooterText, liveFooterPause,
+        article, run, phase, iter, pct, pivots, pauseBtn, pauseNote, fill,
+        feedSig: "", liveDraftText: "", lastDraftRender: 0,
       };
-      const steerBox = buildSteerBox(run.id, () => entry.run.persistent, next => {
-        entry.run.persistent = next;
-        updateCard(entry);
-      });
-      entry.steerBox = steerBox;
-      root.append(top, track, summary, steerBox, steerHistory, evalList);
       mounted.set(run.id, entry);
-      card.querySelector(".agent-progress-row")?.after(root);
+      card.querySelector(".agent-progress-row")?.after(bar);
+      if (article) {
+        const msgContent = article.querySelector(".message-content");
+        if (msgContent) msgContent.before(stream);
+        else article.append(stream);
+      }
     } else {
       entry.run = run;
-      if (!entry.root.isConnected) {
-        card.querySelector(".agent-progress-row")?.after(entry.root);
+      entry.article = article || entry.article;
+      if (!entry.bar.isConnected) {
+        card.querySelector(".agent-progress-row")?.after(entry.bar);
+      }
+      if (entry.article && !entry.stream.isConnected) {
+        const msgContent = entry.article.querySelector(".message-content");
+        if (msgContent) msgContent.before(entry.stream);
+        else entry.article.append(entry.stream);
       }
     }
-    updateCard(entry);
+    updateEntry(entry);
   }
 
-  /* 5. Live Status Inspector Modal */
+  /* 5. Send Live Message from the Normal Main Chat Composer (#prompt) */
+  async function sendLiveMessage(chatId, text) {
+    const run = activeByChat.get(chatId);
+    if (!run || terminal.has(run.status)) {
+      throw new Error("현재 실행 중인 Persistent 작업이 없습니다.");
+    }
+    const interruptNow = $("p-live-interrupt") ? $("p-live-interrupt").checked : true;
+    const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(run.id)}/persistent/steer`, {
+      message: text,
+      interrupt_now: interruptNow,
+      resume: true,
+    });
+    const entry = mounted.get(run.id);
+    if (entry && data?.persistent) {
+      entry.run.persistent = data.persistent;
+      if (interruptNow) {
+        entry.liveDraftText = "";
+        renderLiveDraft(entry, true);
+      }
+      updateEntry(entry);
+    }
+    return data?.persistent;
+  }
+
+  /* 6. Status Inspector Modal */
   async function renderStatusInspector() {
     if (!inspectRunId) return;
     const notice = $("persistent-status-notice");
@@ -693,21 +794,22 @@
       const info = document.createElement("section");
       info.className = "persistent-section-card";
       info.innerHTML = `
-        <h3>목표 · 방향 · 예산 현황</h3>
+        <h3>실행 요약</h3>
         <div class="persistent-goal-summary">
-          <div><strong>목표</strong><span></span></div>
-          <div><strong>초기 방향</strong><span></span></div>
+          <div><strong>목표(프롬프트)</strong><span></span></div>
           <div><strong>현재 전략</strong><span></span></div>
           <div><strong>토큰 사용</strong><span></span></div>
         </div>
       `;
       const spans = info.querySelectorAll(".persistent-goal-summary span");
       spans[0].textContent = p.goal || "(없음)";
-      spans[1].textContent = p.direction || "(지정 없음)";
-      spans[2].textContent = p.current_strategy || p.direction || "모델 자율 진행";
-      spans[3].textContent = `${(run.usage?.total_tokens || 0).toLocaleString()} 토큰 (입력 ${(run.usage?.input_tokens || 0).toLocaleString()} · 출력 ${(run.usage?.output_tokens || 0).toLocaleString()})`;
+      spans[1].textContent = p.current_strategy || p.direction || "프롬프트 기준 자율 진행";
+      spans[2].textContent = `${(run.usage?.total_tokens || 0).toLocaleString()} 토큰 (입력 ${(run.usage?.input_tokens || 0).toLocaleString()} · 출력 ${(run.usage?.output_tokens || 0).toLocaleString()})`;
 
       if (!done) {
+        const hint = document.createElement("p");
+        hint.className = "persistent-steer-status";
+        hint.textContent = "실행 중 질문이나 방향 수정은 하단 기본 대화 입력창에서 바로 보낼 수 있습니다.";
         const ctrlRow = document.createElement("div");
         ctrlRow.className = "persistent-steer-actions";
         const pauseToggle = document.createElement("button");
@@ -716,12 +818,14 @@
         pauseToggle.textContent = p.paused ? "실행 재개" : "일시 정지";
         pauseToggle.onclick = async () => {
           const ep = p.paused ? "resume" : "pause";
-          await window.GPTAgent.api(`/api/runs/${encodeURIComponent(inspectRunId)}/persistent/${ep}`, ep === "pause" ? { interrupt_now: true } : {});
+          await window.GPTAgent.api(
+            `/api/runs/${encodeURIComponent(inspectRunId)}/persistent/${ep}`,
+            ep === "pause" ? { interrupt_now: true } : {},
+          );
           await renderStatusInspector();
         };
         ctrlRow.append(pauseToggle);
-        info.append(ctrlRow);
-        info.append(buildSteerBox(inspectRunId, () => p, () => renderStatusInspector()));
+        info.append(ctrlRow, hint);
       }
       body.append(info);
 
@@ -748,11 +852,18 @@
         const stSec = document.createElement("section");
         stSec.className = "persistent-section-card";
         const h = document.createElement("h3");
-        h.textContent = `사용자 인터럽트 / 방향 수정 기록 (${p.steerings.length})`;
-        const list = document.createElement("div");
-        list.className = "persistent-steer-history";
-        renderSteerEntries(list, p.steerings);
-        stSec.append(h, list);
+        h.textContent = `실행 중 사용자 메시지 (${p.steerings.length})`;
+        stSec.append(h);
+        for (const s of p.steerings.slice().reverse()) {
+          const row = document.createElement("div");
+          row.className = "persistent-steer-entry";
+          const text = document.createElement("span");
+          text.textContent = s.message;
+          const meta = document.createElement("small");
+          meta.textContent = s.status === "applied" ? `반복 ${s.applied_at_iteration || "?"} 반영됨` : "반영 대기 중";
+          row.append(text, meta);
+          stSec.append(row);
+        }
         body.append(stSec);
       }
 
@@ -763,9 +874,10 @@
       evSec.append(evHead);
       if (p.evaluations && p.evaluations.length) {
         const list = document.createElement("div");
-        list.className = "persistent-eval-list";
-        list.style.maxHeight = "none";
-        for (const ev of p.evaluations.slice().reverse()) list.append(renderEvalItem(ev));
+        list.className = "persistent-status-evals";
+        for (const ev of p.evaluations.slice().reverse()) {
+          list.append(renderEvalCard({ ...ev, text: ev.summary, meta: ev }, p.max_iterations));
+        }
         evSec.append(list);
       } else {
         const empty = document.createElement("p");
@@ -809,14 +921,47 @@
   statusDialog.addEventListener("close", () => { clearInterval(inspectTimer); inspectTimer = null; });
 
   window.addEventListener("gpt-agent-ready", loadSettings);
+  window.addEventListener("gpt-agent-run-started", ({ detail }) => {
+    if (detail?.run?.persistent) syncActiveRegistry(detail.run);
+  });
   window.addEventListener("gpt-agent-event", ({ detail }) => {
     const { run, event } = detail;
+    const entry = mounted.get(run.id);
+    if (event.type === "settled") {
+      if (entry) {
+        Object.assign(entry.run, event.data);
+        updateEntry(entry);
+      } else if (event.data?.persistent) {
+        syncActiveRegistry(event.data);
+      }
+      return;
+    }
+    if (!run.persistent && !entry) return;
     if (event.type === "persistent.state" || event.type === "persistent.evaluation" || event.type === "persistent.steered") {
-      const entry = mounted.get(run.id);
+      if (run) run.persistent = event.data;
       if (entry) {
         entry.run.persistent = event.data;
-        updateCard(entry);
+        // Clear live draft once backend commits a new feed item
+        const feedLen = (event.data.feed || []).length;
+        if (feedLen > (entry.lastFeedLen || 0)) {
+          entry.lastFeedLen = feedLen;
+          entry.liveDraftText = "";
+          renderLiveDraft(entry, true);
+        }
+        updateEntry(entry);
+      } else {
+        syncActiveRegistry(run);
       }
+      return;
+    }
+    if (entry && event.type === "round.start") {
+      entry.liveDraftText = "";
+      renderLiveDraft(entry, true);
+      return;
+    }
+    if (entry && event.type === "text.delta" && typeof event.data?.text === "string") {
+      entry.liveDraftText += event.data.text;
+      renderLiveDraft(entry, false);
     }
   });
 
@@ -824,9 +969,16 @@
     mount,
     openSettings,
     openStatusInspector,
+    sendLiveMessage,
+    syncLiveComposer,
+    activeRunForChat(chatId) {
+      const run = activeByChat.get(chatId);
+      if (!run || terminal.has(run.status)) return null;
+      return run;
+    },
     payloadForSubmit() {
       if (!activeEnabled) return null;
-      return { ...settings, enabled: true };
+      return { ...settings, enabled: true, goal: "", direction: "" };
     },
     isEnabled() {
       return activeEnabled;
