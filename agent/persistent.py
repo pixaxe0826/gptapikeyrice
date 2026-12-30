@@ -72,6 +72,7 @@ EVALUATOR_INSTRUCTIONS = '''You are the Persistent Goal Evaluator.
 Evaluate the latest execution iteration objectively against the Goal, Completion Criteria, Active Direction, User Steering Directives, and Actual Observed Evidence.
 Rules:
 - Never inflate progress or declare "achieved" without concrete observed evidence (file changes, command/test results, or verified deliverables).
+- Trust and inspect the Observed Workspace & Execution Facts section carefully: it is authoritative harness telemetry containing actual workspace files, recorded file edits, tool calls with paths/commands/exit codes and stdout/stderr tails, subagent summaries, and iteration progress commentary.
 - If the user injected new steering directives or updated the goal/direction, treat them as authoritative and verify whether they have been satisfied.
 - Choose verdict="achieved" ONLY when all goal requirements and verification checks are genuinely complete.
 - Choose verdict="pivot" when the current approach is stuck, repeating failed attempts, drifting from the goal/direction, or needs a structural strategy change. Explain clearly in pivot_reason and provide a concrete revised strategy in next_direction.
@@ -404,20 +405,31 @@ class PersistentController:
         return self.settings_store.save(body)
 
     def get(self, run_id):
-        with self.store.connect() as db:
-            row = db.execute('SELECT state FROM persistent_states WHERE run_id=?', (run_id,)).fetchone()
-        return json.loads(row['state']) if row else None
+        with self.lock:
+            with self.store.connect() as db:
+                row = db.execute('SELECT state FROM persistent_states WHERE run_id=?', (run_id,)).fetchone()
+            return json.loads(row['state']) if row else None
 
     def save(self, run_id, state, *, emit=True, event_type='persistent.state'):
-        state['updated_at'] = now()
-        with self.store.connect() as db:
-            db.execute(
-                'INSERT OR REPLACE INTO persistent_states(run_id, state, updated_at) VALUES(?,?,?)',
-                (run_id, encode(state), state['updated_at']),
-            )
-            if emit:
-                self.store._event(db, run_id, event_type, public_state(state))
-        return state
+        with self.lock:
+            state['updated_at'] = now()
+            with self.store.connect() as db:
+                db.execute(
+                    'INSERT OR REPLACE INTO persistent_states(run_id, state, updated_at) VALUES(?,?,?)',
+                    (run_id, encode(state), state['updated_at']),
+                )
+                if emit:
+                    self.store._event(db, run_id, event_type, public_state(state))
+            return state
+
+    def update(self, run_id, mutator, *, emit=True, event_type='persistent.state'):
+        """Atomically reload latest state, apply mutator, and persist without clobbering concurrent steer/pause writes."""
+        with self.lock:
+            state = self.get(run_id)
+            if state is None:
+                return None
+            mutator(state)
+            return self.save(run_id, state, emit=emit, event_type=event_type)
 
     def register(self, run_id):
         with self.lock:

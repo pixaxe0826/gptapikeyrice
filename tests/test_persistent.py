@@ -351,6 +351,155 @@ class PersistentRunnerTests(TestCase):
         self.assertEqual(pstate['evaluations'][1]['verdict'], 'achieved')
         self.assertEqual(eval_calls['count'], 2)
 
+    def test_queued_steering_survives_subagent_parking_and_is_applied(self):
+        """Regression test for Bug A: steer(interrupt_now=False) during subagent spawn/parking must not be clobbered."""
+        outer = self
+        run_id_box = {}
+        steered_seen = {'ok': False}
+        eval_prompt_box = {}
+
+        class Transport:
+            def __init__(self):
+                self.parent_calls = 0
+
+            def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream, purpose='tool_loop'):
+                if purpose == 'persistent_eval':
+                    eval_prompt_box['prompt'] = '\n'.join(str(m.get('content', '')) for m in history)
+                    return eval_response('achieved', 100, 'achieved', '서브에이전트 결과와 완료율 지시 모두 반영 완료')
+                tool_names = {t.get('name') for t in tools}
+                if 'report_result' in tool_names:
+                    return make_response(name='report_result', args={
+                        'status': 'completed',
+                        'summary': 'notes.txt 검토 완료',
+                        'findings': [],
+                        'files_changed': [],
+                        'checks': [],
+                        'artifact_ids': [],
+                        'questions': [],
+                    })
+                self.parent_calls += 1
+                if self.parent_calls == 1:
+                    # Simulate a user queuing a steer while the parent is mid-step right before workers.park() runs.
+                    outer.manager.steer_persistent(run_id_box['id'], {
+                        'message': '통계 요약에 완료율(%) 항목도 포함해 줘',
+                        'interrupt_now': False,
+                    })
+                    return make_response(name='spawn_tasks', args={
+                        'tasks': [{
+                            'task_key': 'review-notes',
+                            'role': 'Reviewer',
+                            'objective': 'Review notes.txt',
+                            'instructions': 'Read notes.txt',
+                            'background': 'Concurrent steer regression test',
+                            'decisions': [],
+                            'read_paths': ['notes.txt'],
+                            'permission_tier': 'read_only',
+                            'write_scope': [],
+                            'must_not': ['modify files'],
+                            'done_criteria': ['Reviewed'],
+                            'return_hints': 'Brief',
+                            'profile': 'default',
+                            'limits': {'max_turns': 4, 'timeout_seconds': 30},
+                        }],
+                    })
+                joined = '\n'.join(str(m.get('content', '')) for m in history)
+                if '통계 요약에 완료율(%) 항목도 포함해 줘' in joined:
+                    steered_seen['ok'] = True
+                return make_response(text='완료율(%) 항목까지 반영 완료했습니다.')
+
+        self.manager.transport = Transport()
+        run_id = self.start_persistent(prompt='통계 모듈 구현', persistent={'allow_subagents': True})
+        run_id_box['id'] = run_id
+        final = self.finish(run_id)
+        self.assertEqual(final['status'], 'completed')
+        self.assertTrue(steered_seen['ok'], 'Parent did not receive queued steering after resuming from subagent')
+        pstate = self.manager.persistent_status(run_id)
+        self.assertEqual(len(pstate['steerings']), 1)
+        self.assertEqual(pstate['steerings'][0]['message'], '통계 요약에 완료율(%) 항목도 포함해 줘')
+        self.assertEqual(pstate['steerings'][0]['status'], 'applied')
+        self.assertIn('통계 요약에 완료율(%) 항목도 포함해 줘', eval_prompt_box.get('prompt', ''))
+
+    def test_evaluator_receives_rich_tool_outputs_files_and_wrapup_on_step_limit(self):
+        """Regression test for Bug B: evaluator must receive file changes, command stdout/stderr, and wrap-up report."""
+        self.router.projects.configure(self.project, {'commands': True})
+        outer = self
+        captured = {'wrapup_tools': None, 'eval_prompt': ''}
+
+        class Transport:
+            def __init__(self):
+                self.step_calls = 0
+
+            def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream, purpose='tool_loop'):
+                if purpose == 'persistent_wrapup':
+                    captured['wrapup_tools'] = tools
+                    return make_response(text='1회차 정리: hello.py/readme.txt 작성 및 테스트 4건 통과(STDOUT_OK).')
+                if purpose == 'persistent_eval':
+                    captured['eval_prompt'] = '\n'.join(str(m.get('content', '')) for m in history)
+                    return eval_response('achieved', 100, 'achieved', '실제 파일과 테스트 출력 확인 완료')
+                self.step_calls += 1
+                if self.step_calls == 1:
+                    return make_response(name='write_file', args={'path': 'hello.py', 'content': 'print("hi")\n', 'expected_hash': None})
+                if self.step_calls == 2:
+                    return make_response(name='run_command', args={
+                        'argv': [sys.executable, '-c', 'import sys; print("STDOUT_OK"); print("Ran 4 tests in 0.001s\\n\\nOK", file=sys.stderr)'],
+                        'cwd': '.',
+                        'timeout_seconds': 30,
+                        'background': False,
+                    })
+                if self.step_calls == 3:
+                    return make_response(name='write_file', args={'path': 'readme.txt', 'content': 'done\n', 'expected_hash': None})
+                return make_response(text='완료')
+
+        self.manager.transport = Transport()
+        run_id = self.start_persistent(
+            prompt='hello.py 작성 및 테스트',
+            persistent={'max_iterations': 2, 'max_steps_per_iteration': 3, 'require_project_check': False},
+        )
+        final = self.finish(run_id)
+        self.assertEqual(final['status'], 'completed')
+        self.assertEqual(captured['wrapup_tools'], [])
+        ep = captured['eval_prompt']
+        self.assertIn('"hit_step_limit": true', ep)
+        self.assertIn('hello.py', ep)
+        self.assertIn('readme.txt', ep)
+        self.assertIn('STDOUT_OK', ep)
+        self.assertIn('Ran 4 tests in 0.001s', ep)
+        self.assertIn('"exit_code": 0', ep)
+        self.assertIn('1회차 정리: hello.py/readme.txt 작성', ep)
+        self.assertNotIn('(No final text emitted', ep)
+
+    def test_queued_steering_applied_at_next_step_within_same_iteration(self):
+        outer = self
+        run_id_box = {}
+        second_step_history = {}
+
+        class Transport:
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream, purpose='tool_loop'):
+                if purpose == 'persistent_eval':
+                    return eval_response('achieved', 100, 'achieved', 'JSON 형식 반영 완료')
+                self.calls += 1
+                if self.calls == 1:
+                    outer.manager.steer_persistent(run_id_box['id'], {
+                        'message': '출력은 JSON 형식으로 정리해 줘',
+                        'interrupt_now': False,
+                    })
+                    return make_response(name='read_file', args={'path': 'notes.txt', 'offset': 1, 'limit': 20})
+                second_step_history['text'] = '\n'.join(str(m.get('content', '')) for m in history)
+                return make_response(text='{"status": "ok"}')
+
+        self.manager.transport = Transport()
+        run_id = self.start_persistent(prompt='notes.txt 요약', persistent={'max_steps_per_iteration': 5})
+        run_id_box['id'] = run_id
+        final = self.finish(run_id)
+        self.assertEqual(final['status'], 'completed')
+        self.assertIn('출력은 JSON 형식으로 정리해 줘', second_step_history.get('text', ''))
+        pstate = self.manager.persistent_status(run_id)
+        self.assertEqual(pstate['steerings'][0]['status'], 'applied')
+        self.assertEqual(pstate['steerings'][0]['applied_at_iteration'], 1)
+
 
 if __name__ == '__main__':
     import unittest

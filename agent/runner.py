@@ -591,14 +591,102 @@ class RunManager:
                     self.server.active_chats.discard(run['chat_id'])
                 with self.lock: self.signals.pop(run_id,None)
 
+    @staticmethod
+    def _summarize_tool_call(row, iteration_step_start):
+        from .files import redact
+        try:
+            args = json.loads(row['args']) if row['args'] else {}
+        except (TypeError, ValueError):
+            args = {}
+        try:
+            result = json.loads(row['result']) if row['result'] else {}
+        except (TypeError, ValueError):
+            result = {}
+        if not isinstance(args, dict):
+            args = {}
+        if not isinstance(result, dict):
+            result = {}
+
+        entry = {
+            'step': row['step'],
+            'in_current_iteration': row['step'] > iteration_step_start,
+            'name': row['name'],
+            'status': row['status'],
+        }
+        arg_summary = {}
+        if isinstance(args.get('path'), str) and args['path']:
+            arg_summary['path'] = redact(args['path'])[:240]
+        if isinstance(args.get('argv'), list) and args['argv']:
+            arg_summary['argv'] = [redact(str(a))[:120] for a in args['argv'][:12]]
+        if isinstance(args.get('cwd'), str) and args['cwd'] not in ('', '.'):
+            arg_summary['cwd'] = redact(args['cwd'])[:160]
+        if isinstance(args.get('pattern'), str) and args['pattern']:
+            arg_summary['pattern'] = redact(args['pattern'])[:120]
+        if isinstance(args.get('glob'), str) and args['glob']:
+            arg_summary['glob'] = redact(args['glob'])[:120]
+        if isinstance(args.get('script'), str) and args['script']:
+            arg_summary['script'] = redact(args['script'].strip())[:240]
+        if isinstance(args.get('edits'), list):
+            arg_summary['edits_count'] = len(args['edits'])
+        if isinstance(args.get('tasks'), list):
+            arg_summary['tasks'] = [
+                str(t.get('task_key') or t.get('role') or '')[:80]
+                for t in args['tasks'][:8] if isinstance(t, dict)
+            ]
+        if arg_summary:
+            entry['args'] = arg_summary
+
+        res_summary = {}
+        if result.get('exit_code') is not None:
+            res_summary['exit_code'] = result['exit_code']
+        if isinstance(result.get('status'), str) and result['status']:
+            res_summary['status'] = result['status']
+        if isinstance(result.get('error'), str) and result['error']:
+            res_summary['error'] = redact(result['error'])[:400]
+        if isinstance(result.get('path'), str) and result['path'] and 'path' not in arg_summary:
+            res_summary['path'] = redact(result['path'])[:240]
+        for key in ('bytes', 'total_lines', 'created', 'changed', 'finished'):
+            if key in result and result[key] is not None:
+                res_summary[key] = result[key]
+        if isinstance(result.get('files'), list):
+            res_summary['files_count'] = len(result['files'])
+        if isinstance(result.get('matches'), list):
+            res_summary['match_count'] = len(result['matches'])
+        for src_key, dst_key, limit in (('stdout', 'stdout_tail', 700), ('stderr', 'stderr_tail', 700), ('output', 'output_tail', 500)):
+            val = result.get(src_key)
+            if isinstance(val, str) and val.strip():
+                cleaned = redact(val.strip())
+                res_summary[dst_key] = ('…' + cleaned[-limit:]) if len(cleaned) > limit else cleaned
+        if isinstance(result.get('note'), str) and result['note'].strip():
+            res_summary['note'] = redact(result['note'].strip())[:240]
+        if res_summary:
+            entry['result'] = res_summary
+        return entry
+
     def _collect_observed_facts(self, run, state, steps_used):
+        from .files import redact
+        iteration_step_start = int(state.get('iteration_step_start') or 0)
         facts = {
             'iteration': state['iteration'],
             'max_iterations': state['max_iterations'],
             'steps_used_in_iteration': steps_used,
+            'max_steps_per_iteration': state['max_steps_per_iteration'],
+            'hit_step_limit': steps_used >= state['max_steps_per_iteration'],
             'elapsed_seconds': max(0, int(time.time() - state['started_ts'])),
             'remaining_seconds': max(0, int(state['deadline_ts'] - time.time())),
         }
+        if run.get('project_id') and hasattr(self.router, 'files'):
+            try:
+                listing = self.router.files.listing(run['project_id'], '.', limit=80)
+                files = listing.get('files') or []
+                facts['workspace_files'] = [
+                    {'path': f['path'], 'type': f['type'], 'size': f['size']}
+                    for f in files[:60]
+                ]
+                if listing.get('truncated') or len(files) > 60:
+                    facts['workspace_files_truncated'] = True
+            except Exception:
+                pass
         if hasattr(self.router, 'checks') and run.get('project_id'):
             try:
                 blocked = self.router.checks.blocked(run)
@@ -617,20 +705,55 @@ class RunManager:
                 'task_key': c['task_key'],
                 'role': c['contract'].get('role', ''),
                 'status': c['status'],
-                'summary': (c['envelope'] or {}).get('summary', '')[:400],
+                'summary': (c['envelope'] or {}).get('summary', '')[:600],
+                'files_changed': ((c['envelope'] or {}).get('files_changed') or [])[:12],
+                'checks': ((c['envelope'] or {}).get('checks') or [])[:8],
             } for c in children[-12:]]
         with self.store.connect() as db:
-            rows = db.execute(
-                'SELECT step, name, status FROM tool_calls WHERE run_id=? ORDER BY step DESC LIMIT 20',
+            change_rows = db.execute(
+                'SELECT path, before_hash, after_hash FROM file_changes WHERE run_id=? ORDER BY created_at ASC',
                 (run['id'],),
             ).fetchall()
-        if rows:
-            facts['recent_tools'] = [{'step': r['step'], 'name': r['name'], 'status': r['status']} for r in reversed(rows)]
+            tool_rows = db.execute(
+                'SELECT step, name, args, status, result FROM tool_calls WHERE run_id=? ORDER BY step ASC',
+                (run['id'],),
+            ).fetchall()
+            commentary_rows = db.execute(
+                "SELECT payload FROM events WHERE run_id=? AND type='assistant.commentary' ORDER BY seq DESC LIMIT 12",
+                (run['id'],),
+            ).fetchall()
+        if change_rows:
+            by_path = {}
+            for row in change_rows:
+                item = by_path.setdefault(row['path'], {'path': row['path'], 'created': row['before_hash'] is None, 'edits': 0})
+                item['edits'] += 1
+            facts['files_modified_in_run'] = list(by_path.values())[:40]
+        if tool_rows:
+            key_prior_tools = {'write_file', 'apply_patch', 'run_command', 'poll_command', 'shell_script', 'run_project_check', 'spawn_tasks'}
+            current_rows = [r for r in tool_rows if r['step'] > iteration_step_start][-20:]
+            prior_rows = [r for r in tool_rows if r['step'] <= iteration_step_start and r['name'] in key_prior_tools][-8:]
+            selected = prior_rows + current_rows
+            facts['recent_tools'] = [self._summarize_tool_call(r, iteration_step_start) for r in selected]
+        if commentary_rows:
+            notes = []
+            for row in reversed(commentary_rows):
+                try:
+                    text = (json.loads(row['payload']).get('text') or '').strip()
+                except (TypeError, ValueError):
+                    continue
+                if not text or text.startswith('[반복 ') and '평가 ·' in text[:40]:
+                    continue
+                notes.append(redact(text)[:500])
+            if notes:
+                facts['recent_commentary'] = notes[-6:]
         return facts
 
     def _run_persistent_evaluation(self, run, state, history, config, execution_summary, steps_used):
         facts = self._collect_observed_facts(run, state, steps_used)
-        prompt_text = evaluation_prompt(state, execution_summary, facts)
+        effective_summary = (execution_summary or '').strip()
+        if not effective_summary and facts.get('recent_commentary'):
+            effective_summary = '\n\n'.join(facts['recent_commentary'][-3:])
+        prompt_text = evaluation_prompt(state, effective_summary, facts)
         eval_model = state.get('evaluator_model') or config['model']
         eval_effort = state.get('evaluator_effort', 'default')
         if eval_effort == 'default' and not state.get('evaluator_model'):
@@ -699,8 +822,10 @@ class RunManager:
                 )
             else:
                 if state.get('phase') == 'waiting_children':
-                    state['phase'] = 'executing'
-                    self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                    def _resume_from_children(s):
+                        if s.get('phase') == 'waiting_children' and not s.get('paused'):
+                            s['phase'] = 'executing'
+                    state = self.persistent.update(run_id, _resume_from_children, emit=True, event_type='persistent.state') or state
                     self.progress.report(
                         run_id, 'persistent',
                         f"하위 에이전트 결과 수신 · 반복 {state['iteration']}/{state['max_iterations']} 이어서 실행",
@@ -715,16 +840,14 @@ class RunManager:
                     if not state.get('paused'):
                         break
                     if state.get('phase') != 'paused':
-                        state['phase'] = 'paused'
-                        self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                        state = self.persistent.update(run_id, lambda s: s.__setitem__('phase', 'paused'), emit=True, event_type='persistent.state') or state
                     self.persistent.wake_event(run_id).clear()
                     self.persistent.wake_event(run_id).wait(0.3)
                     if self.cancelled(run_id):
                         raise Cancelled()
 
                 if time.time() >= state['deadline_ts']:
-                    state['phase'] = 'budget_exhausted'
-                    self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                    state = self.persistent.update(run_id, lambda s: s.__setitem__('phase', 'budget_exhausted'), emit=True, event_type='persistent.state') or state
                     note = f"설정한 Persistent 실행 시간({state['max_minutes']}분) 한도에 도달해 일시 정지했습니다. 파일과 진행 상태는 보존됐습니다."
                     self.store.update(run_id, content=state.get('last_execution_summary', ''), history=history)
                     self.store.transition(run_id, 'budget_exhausted', note)
@@ -742,13 +865,15 @@ class RunManager:
                         'content': f"[Immediate User Steering Directive]\nGoal: {state['goal']}\nDirection: {state.get('direction', '')}\nInstructions:\n{steer_note}\nAdjust your current work immediately according to this directive.",
                     })
                     self.store.update(run_id, history=history)
+                    self.progress.report(run_id, 'steer', f"사용자 방향 수정 반영 (반복 {state['iteration']}): {applied[-1]['message'][:140]}")
 
                 iteration = state['iteration']
                 if not state.get('in_iteration'):
-                    state['phase'] = 'executing'
-                    state['in_iteration'] = True
-                    state['iteration_step_start'] = run['step']
-                    self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                    def _begin_iteration(s):
+                        s['phase'] = 'executing'
+                        s['in_iteration'] = True
+                        s['iteration_step_start'] = run['step']
+                    state = self.persistent.update(run_id, _begin_iteration, emit=True, event_type='persistent.state') or state
                     self.progress.report(
                         run_id, 'persistent',
                         f"반복 {iteration}/{state['max_iterations']} 실행 중 · 진행률 {state['progress_percent']}%",
@@ -777,23 +902,27 @@ class RunManager:
                         raise Cancelled()
                     if time.time() >= state['deadline_ts']:
                         break
-                    if self.persistent.has_interrupt(run_id):
+                    had_interrupt = self.persistent.has_interrupt(run_id)
+                    if had_interrupt:
                         self.persistent.clear_steer_signal(run_id)
-                        state = self.persistent.get(run_id) or state
-                        if state.get('paused'):
-                            interrupted_to_pause = True
-                            break
-                        applied, fresh_state = self.persistent.consume_pending_steerings(run_id, iteration)
-                        if fresh_state:
-                            state = fresh_state
-                        if applied:
-                            steer_note = '\n'.join(f"- {item['message']}" for item in applied if item.get('message'))
-                            history.append({
-                                'role': 'user',
-                                'content': f"[Immediate User Steering Interrupt]\nUpdated Goal: {state['goal']}\nUpdated Direction: {state.get('direction', '')}\nUser Directive:\n{steer_note}\nImmediately pivot/adjust your work to follow this directive.",
-                            })
-                            self.store.update(run_id, history=history)
-                            self.progress.report(run_id, 'steer', f"사용자 방향 수정 반영 (반복 {iteration}): {applied[-1]['message'][:140]}")
+                    latest_state = self.persistent.get(run_id)
+                    if latest_state:
+                        state = latest_state
+                    if state.get('paused'):
+                        interrupted_to_pause = True
+                        break
+                    applied, fresh_state = self.persistent.consume_pending_steerings(run_id, iteration)
+                    if fresh_state:
+                        state = fresh_state
+                    if applied:
+                        steer_note = '\n'.join(f"- {item['message']}" for item in applied if item.get('message'))
+                        heading = '[Immediate User Steering Interrupt]' if had_interrupt else '[User Steering Directive]'
+                        history.append({
+                            'role': 'user',
+                            'content': f"{heading}\nUpdated Goal: {state['goal']}\nUpdated Direction: {state.get('direction', '')}\nUser Directive:\n{steer_note}\nAdjust your current work to follow this directive.",
+                        })
+                        self.store.update(run_id, history=history)
+                        self.progress.report(run_id, 'steer', f"사용자 방향 수정 반영 (반복 {iteration}): {applied[-1]['message'][:140]}")
 
                     step = run['step'] + 1
                     run['step'] = step
@@ -901,8 +1030,12 @@ class RunManager:
                         if status == 'succeeded' and hasattr(self.router, 'final_answer'):
                             grounded_answer = self.router.final_answer(call['name'], result)
                     if worker_enabled and self.workers.park(run, history):
-                        state['phase'] = 'waiting_children'
-                        self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                        state = self.persistent.update(
+                            run_id,
+                            lambda s: s.__setitem__('phase', 'waiting_children'),
+                            emit=True,
+                            event_type='persistent.state',
+                        ) or state
                         self.progress.report(run_id, 'persistent', f"하위 에이전트 작업 완료 대기 중 (반복 {iteration}/{state['max_iterations']})")
                         parked = True
                         return
@@ -913,22 +1046,50 @@ class RunManager:
                 if interrupted_to_pause:
                     continue
 
+                if not iter_summary and steps_in_iter >= max_steps and time.time() < state['deadline_ts']:
+                    if not self.cancelled(run_id) and not self.persistent.has_interrupt(run_id):
+                        wrap_history = deepcopy(history) + [{
+                            'role': 'user',
+                            'content': (
+                                f"[Iteration {iteration} Step Budget Reached ({max_steps} steps)] "
+                                "Do not call any tools. Briefly report in factual detail: "
+                                "(1) what you completed and verified in this iteration (exact file paths and command/test results), "
+                                "(2) any issues or user steering items addressed, and "
+                                "(3) what remains for the next iteration."
+                            ),
+                        }]
+                        wrap_config = dict(config, max_output_tokens=min(1800, config.get('max_output_tokens', 4096)))
+                        try:
+                            wrap_resp = self.generate(run, wrap_history, wrap_config, [], instructions, purpose='persistent_wrapup')
+                            self.record_aux(run, wrap_resp, 'persistent_wrapup')
+                            iter_summary = (wrap_resp.get('text') or '').strip()
+                            if iter_summary:
+                                self.store.event(run_id, 'assistant.commentary', {
+                                    'text': f"[반복 {iteration}/{state['max_iterations']} 결과] " + iter_summary[:1800],
+                                })
+                        except SteerInterrupt:
+                            state = self.persistent.get(run_id) or state
+                            if state.get('paused'):
+                                continue
+
                 if time.time() >= state['deadline_ts']:
-                    state['phase'] = 'budget_exhausted'
-                    state['last_execution_summary'] = iter_summary[:8000] or state.get('last_execution_summary', '')
-                    self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                    def _mark_deadline(s):
+                        s['phase'] = 'budget_exhausted'
+                        if iter_summary:
+                            s['last_execution_summary'] = iter_summary[:8000]
+                    state = self.persistent.update(run_id, _mark_deadline, emit=True, event_type='persistent.state') or state
                     note = f"설정한 Persistent 실행 시간({state['max_minutes']}분) 한도에 도달해 일시 정지했습니다."
-                    self.store.update(run_id, content=state['last_execution_summary'], history=history)
+                    self.store.update(run_id, content=state.get('last_execution_summary', ''), history=history)
                     self.store.transition(run_id, 'budget_exhausted', note)
                     return
 
                 # Phase 2: Self-Evaluation, Direction Alignment & Pivot Check
-                state = self.persistent.get(run_id) or state
-                state['in_iteration'] = False
-                state['phase'] = 'evaluating'
-                if iter_summary:
-                    state['last_execution_summary'] = iter_summary[:8000]
-                self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                def _begin_eval(s):
+                    s['in_iteration'] = False
+                    s['phase'] = 'evaluating'
+                    if iter_summary:
+                        s['last_execution_summary'] = iter_summary[:8000]
+                state = self.persistent.update(run_id, _begin_eval, emit=True, event_type='persistent.state') or state
                 self.progress.report(run_id, 'evaluating', f"반복 {iteration}/{state['max_iterations']} 자체 평가 · 목표 및 방향성 점검 중")
 
                 try:
@@ -938,60 +1099,64 @@ class RunManager:
                     if state.get('paused'):
                         continue
                     self.progress.report(run_id, 'steer', '평가 중 사용자 방향 수정 수신 · 새 방향으로 다음 반복을 시작합니다.')
-                    if state['iteration'] < state['max_iterations']:
-                        state['iteration'] += 1
-                    state['phase'] = 'executing'
-                    self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                    def _advance_on_eval_interrupt(s):
+                        if s['iteration'] < s['max_iterations']:
+                            s['iteration'] += 1
+                        s['phase'] = 'executing'
+                    state = self.persistent.update(run_id, _advance_on_eval_interrupt, emit=True, event_type='persistent.state') or state
                     continue
 
-                state = self.persistent.get(run_id) or state
-                pending_steers = [s for s in state.get('steerings', []) if s.get('status') == 'pending']
-                if ev['verdict'] == 'achieved' and pending_steers:
-                    ev['verdict'] = 'continue'
-                    ev['goal_alignment'] = 'on_track'
-                    ev['progress_percent'] = min(ev['progress_percent'], 90)
-                    ev['gaps'].append('아직 반영되지 않은 사용자 방향 수정 지시가 있습니다.')
-                    ev['next_direction'] = pending_steers[-1]['message']
-
                 project_check = facts.get('project_check') or {}
-                if ev['verdict'] == 'achieved' and state.get('require_project_check', True) and project_check.get('configured') and not project_check.get('passed'):
-                    ev['verdict'] = 'continue'
-                    ev['goal_alignment'] = 'on_track'
-                    ev['progress_percent'] = min(ev['progress_percent'], 90)
-                    reason = project_check.get('blocked_reason') or '프로젝트 완료 검사(check_command)가 통과되지 않았습니다.'
-                    ev['gaps'].append(reason)
-                    ev['next_direction'] = 'run_project_check를 실행해 모든 검사를 통과시키세요.'
 
-                prev_eval = state['evaluations'][-1] if state.get('evaluations') else None
-                if ev['verdict'] == 'continue' and (
-                    ev['goal_alignment'] in ('stalled', 'drifting')
-                    or (prev_eval is not None and ev['progress_percent'] <= prev_eval.get('progress_percent', 0))
-                ):
-                    state['stall_count'] = state.get('stall_count', 0) + 1
-                else:
-                    state['stall_count'] = 0
+                def _commit_eval(s):
+                    pending_steers = [item for item in s.get('steerings', []) if item.get('status') == 'pending']
+                    if ev['verdict'] == 'achieved' and pending_steers:
+                        ev['verdict'] = 'continue'
+                        ev['goal_alignment'] = 'on_track'
+                        ev['progress_percent'] = min(ev['progress_percent'], 90)
+                        ev['gaps'].append('아직 반영되지 않은 사용자 방향 수정 지시가 있습니다.')
+                        ev['next_direction'] = pending_steers[-1]['message']
 
-                if ev['verdict'] == 'continue' and state['stall_count'] >= state.get('pivot_after_stalls', 2):
-                    ev['verdict'] = 'pivot'
-                    ev['goal_alignment'] = 'stalled'
-                    if not ev['pivot_reason']:
-                        ev['pivot_reason'] = f"연속 {state['stall_count']}회 진척 정체 감지 — 기존 전략을 전환(Pivot)합니다."
-                    state['stall_count'] = 0
+                    if ev['verdict'] == 'achieved' and s.get('require_project_check', True) and project_check.get('configured') and not project_check.get('passed'):
+                        ev['verdict'] = 'continue'
+                        ev['goal_alignment'] = 'on_track'
+                        ev['progress_percent'] = min(ev['progress_percent'], 90)
+                        reason = project_check.get('blocked_reason') or '프로젝트 완료 검사(check_command)가 통과되지 않았습니다.'
+                        ev['gaps'].append(reason)
+                        ev['next_direction'] = 'run_project_check를 실행해 모든 검사를 통과시키세요.'
 
-                ev['iteration'] = iteration
-                ev['created_at'] = now()
-                state.setdefault('evaluations', []).append(ev)
-                state['progress_percent'] = ev['progress_percent']
-                state.setdefault('handoffs', []).append({
-                    'iteration': iteration,
-                    'verdict': ev['verdict'],
-                    'summary': ev['summary'][:600],
-                })
-                if ev['verdict'] == 'pivot':
-                    state['pivot_count'] = state.get('pivot_count', 0) + 1
-                    state['phase'] = 'pivoting'
-                    if ev.get('next_direction'):
-                        state['current_strategy'] = ev['next_direction']
+                    prev_eval = s['evaluations'][-1] if s.get('evaluations') else None
+                    if ev['verdict'] == 'continue' and (
+                        ev['goal_alignment'] in ('stalled', 'drifting')
+                        or (prev_eval is not None and ev['progress_percent'] <= prev_eval.get('progress_percent', 0))
+                    ):
+                        s['stall_count'] = s.get('stall_count', 0) + 1
+                    else:
+                        s['stall_count'] = 0
+
+                    if ev['verdict'] == 'continue' and s['stall_count'] >= s.get('pivot_after_stalls', 2):
+                        ev['verdict'] = 'pivot'
+                        ev['goal_alignment'] = 'stalled'
+                        if not ev['pivot_reason']:
+                            ev['pivot_reason'] = f"연속 {s['stall_count']}회 진척 정체 감지 — 기존 전략을 전환(Pivot)합니다."
+                        s['stall_count'] = 0
+
+                    ev['iteration'] = iteration
+                    ev['created_at'] = now()
+                    s.setdefault('evaluations', []).append(ev)
+                    s['progress_percent'] = ev['progress_percent']
+                    s.setdefault('handoffs', []).append({
+                        'iteration': iteration,
+                        'verdict': ev['verdict'],
+                        'summary': ev['summary'][:600],
+                    })
+                    if ev['verdict'] == 'pivot':
+                        s['pivot_count'] = s.get('pivot_count', 0) + 1
+                        s['phase'] = 'pivoting'
+                        if ev.get('next_direction'):
+                            s['current_strategy'] = ev['next_direction']
+
+                state = self.persistent.update(run_id, _commit_eval, emit=True, event_type='persistent.evaluation') or state
 
                 verdict_labels = {
                     'achieved': '목표 달성',
@@ -1007,40 +1172,42 @@ class RunManager:
                     eval_banner += f"\n피벗 사유: {ev['pivot_reason']}"
                 if ev.get('next_direction') and ev['verdict'] != 'achieved':
                     eval_banner += f"\n다음 방향: {ev['next_direction']}"
-                self.persistent.save(run_id, state, emit=True, event_type='persistent.evaluation')
                 self.progress.report(run_id, 'evaluating', f"반복 {iteration} 평가 완료 · {verdict_labels[ev['verdict']]} ({ev['progress_percent']}%)")
                 self.store.event(run_id, 'assistant.commentary', {'text': eval_banner[:2000]})
 
                 if ev['verdict'] == 'achieved':
-                    state['phase'] = 'achieved'
-                    state['progress_percent'] = 100
-                    self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                    def _mark_achieved(s):
+                        s['phase'] = 'achieved'
+                        s['progress_percent'] = 100
+                    state = self.persistent.update(run_id, _mark_achieved, emit=True, event_type='persistent.state') or state
                     final_text = iter_summary.strip() if iter_summary.strip() else ev['summary']
                     if ev['summary'] and ev['summary'] not in final_text:
                         final_text += f"\n\n---\n**Persistent 목표 달성 요약 ({iteration}회 반복 · 피벗 {state['pivot_count']}회)**\n{ev['summary']}"
                     break
 
                 if ev['verdict'] == 'blocked':
-                    state['paused'] = True
-                    state['phase'] = 'paused'
-                    state['pause_reason'] = ev['summary']
-                    if state['iteration'] < state['max_iterations']:
-                        state['iteration'] += 1
-                    self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                    def _mark_blocked(s):
+                        s['paused'] = True
+                        s['phase'] = 'paused'
+                        s['pause_reason'] = ev['summary']
+                        if s['iteration'] < s['max_iterations']:
+                            s['iteration'] += 1
+                    state = self.persistent.update(run_id, _mark_blocked, emit=True, event_type='persistent.state') or state
                     self.progress.report(run_id, 'paused', '추가 확인이 필요해 일시 정지했습니다 · 방향을 입력해 재개하세요.')
                     continue
 
                 if state['iteration'] >= state['max_iterations']:
-                    state['phase'] = 'budget_exhausted'
-                    self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                    state = self.persistent.update(run_id, lambda s: s.__setitem__('phase', 'budget_exhausted'), emit=True, event_type='persistent.state') or state
                     note = f"설정한 Persistent 최대 반복({state['max_iterations']}회)에 도달해 일시 정지했습니다. 파일 변경과 평가 기록은 보존됐습니다."
                     self.store.update(run_id, content=iter_summary or ev['summary'], history=history)
                     self.store.transition(run_id, 'budget_exhausted', note)
                     return
 
-                state['iteration'] += 1
-                state['phase'] = 'executing'
-                self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+                def _next_iteration(s):
+                    s['iteration'] += 1
+                    if not s.get('paused'):
+                        s['phase'] = 'executing'
+                state = self.persistent.update(run_id, _next_iteration, emit=True, event_type='persistent.state') or state
 
             self.store.update(run_id, content=final_text, history=history)
             if hasattr(self.router, 'after_run'):
@@ -1053,25 +1220,20 @@ class RunManager:
             published = True
             self.store.transition(run_id, 'completed', content=final_text)
         except Cancelled:
-            state = self.persistent.get(run_id)
-            if state:
-                state['phase'] = 'stopped'
-                state['paused'] = False
-                self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+            def _mark_stopped(s):
+                s['phase'] = 'stopped'
+                s['paused'] = False
+            self.persistent.update(run_id, _mark_stopped, emit=True, event_type='persistent.state')
             self.router.cancel(run_id)
             self.store.transition(run_id, 'cancelled', '작업을 중단했습니다. 완료된 파일 변경은 유지됩니다.')
         except APIError as exc:
-            state = self.persistent.get(run_id)
-            if state:
-                state['phase'] = 'stopped' if self.cancelled(run_id) else 'failed'
-                self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+            target_phase = 'stopped' if self.cancelled(run_id) else 'failed'
+            self.persistent.update(run_id, lambda s: s.__setitem__('phase', target_phase), emit=True, event_type='persistent.state')
             self.store.transition(run_id, 'cancelled' if self.cancelled(run_id) else 'failed',
                                   '작업을 중단했습니다.' if self.cancelled(run_id) else exc.message)
         except Exception as exc:
-            state = self.persistent.get(run_id)
-            if state:
-                state['phase'] = 'stopped' if self.cancelled(run_id) else 'failed'
-                self.persistent.save(run_id, state, emit=True, event_type='persistent.state')
+            target_phase = 'stopped' if self.cancelled(run_id) else 'failed'
+            self.persistent.update(run_id, lambda s: s.__setitem__('phase', target_phase), emit=True, event_type='persistent.state')
             self.store.event(run_id, 'run.internal_error', {'exception_class': type(exc).__name__})
             self.store.transition(run_id, 'cancelled' if self.cancelled(run_id) else 'failed',
                                   '작업을 중단했습니다.' if self.cancelled(run_id) else '작업 처리 중 오류가 발생했습니다. 실행 기록과 파일은 보존했습니다.')
@@ -1102,9 +1264,10 @@ class RunManager:
     def generate(self,run,history,config,tools,instructions,on_delta=lambda _:None,purpose='tool_loop'):
         self.store.event(run['id'],'usage.requested',{'purpose':purpose,'model':config['model'],'provider':provider_for(config['model'])})
         labels={'tool_loop':'모델 응답 대기 중','compaction':'문맥 정리 중',
-                'memory':'기억 정리 중','web_search':'웹 검색 중','persistent_eval':'자체 평가 · 방향성 점검 중'}
+                'memory':'기억 정리 중','web_search':'웹 검색 중',
+                'persistent_eval':'자체 평가 · 방향성 점검 중','persistent_wrapup':'반복 결과 정리 중'}
         self.progress.report(run['id'],'model',labels.get(purpose,'모델 응답 대기 중'))
-        allow_steer = purpose in ('tool_loop', 'persistent_eval')
+        allow_steer = purpose in ('tool_loop', 'persistent_eval', 'persistent_wrapup')
         should_stop = (lambda: self.cancelled(run['id']) or self.persistent.has_interrupt(run['id'])) if allow_steer else (lambda: self.cancelled(run['id']))
         try:
             response=self.transport.generate(history,config,tools,instructions,on_delta,
