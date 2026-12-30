@@ -1,4 +1,18 @@
-/* Persistent Goal Loop: parameter-only settings modal, compact live bar, and chat-native conversation stream. */
+/* Persistent Goal Loop — Codex / GPT-6.3 Astra style UI:
+ * - Zero-wrap compact composer toolbar
+ * - Sticky Progress Dock & Steer/Queue Chip Tray directly above #composer
+ * - Minimal collapsible progress header + clean conversational stream with expandable milestones
+ */
+.composer-tools,
+.send-tools {
+  gap: 8px;
+}
+.worker-chat-toggle,
+.persistent-composer-group,
+#run-mode {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .persistent-composer-group {
   display: inline-flex;
   align-items: center;
@@ -40,34 +54,369 @@
   color: var(--accent-text);
 }
 
-/* Inline live-delivery toggle shown ONLY in composer toolbar while Persistent is actively running */
-.persistent-live-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--font-sm);
-  color: var(--muted);
-  padding: 3px 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-2);
-  cursor: pointer;
-  white-space: nowrap;
+/* Sticky Progress Row + Steer/Queue Chip Tray docked directly above #composer */
+.persistent-dock {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
 }
-.persistent-live-mode[hidden] {
+.persistent-dock[hidden] {
   display: none !important;
 }
-.persistent-live-mode input {
-  accent-color: var(--accent);
-  margin: 0;
-  cursor: pointer;
+.persistent-dock-queue {
+  display: grid;
+  gap: 5px;
 }
-.persistent-live-mode:has(input:checked) {
+.persistent-dock-queue[hidden],
+.persistent-dock-bar[hidden] {
+  display: none !important;
+}
+.persistent-dock-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  background: var(--surface);
+  font-size: var(--font-sm);
+  min-width: 0;
+}
+.persistent-dock-chip.is-steer {
+  border-left: 3px solid var(--accent);
+}
+.persistent-dock-chip.is-queue {
+  border-left: 3px solid var(--muted);
+}
+.persistent-chip-kind {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.persistent-chip-text {
+  flex: 1;
+  min-width: 0;
   color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.persistent-chip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.persistent-chip-actions button {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.persistent-chip-actions button:hover {
+  background: var(--hover);
   border-color: var(--border-strong);
 }
+.persistent-chip-actions button.is-accent {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+.persistent-chip-actions button.is-accent:hover {
+  background: var(--accent-hover);
+}
 
-/* Dedicated Persistent Settings Modal & Live Status Inspector Modal */
+.persistent-dock-bar {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.persistent-dock-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: var(--font-sm);
+  min-width: 0;
+}
+.persistent-dock-main strong {
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.persistent-dock-metrics {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.persistent-dock-activity {
+  flex: 1;
+  min-width: 0;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.persistent-dock-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.persistent-dock-actions button {
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.persistent-dock-actions button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+.persistent-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+  animation: persistent-pulse 1.5s ease-in-out infinite;
+}
+.persistent-pulse-dot.is-paused {
+  background: var(--warning);
+  animation: none;
+}
+@keyframes persistent-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.85); }
+}
+.persistent-progress-track {
+  height: 2px;
+  width: 100%;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.persistent-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+/* Keep .agent-work-progress compact & unobtrusive for Persistent runs */
+.agent-work-progress.is-persistent {
+  padding: 9px 13px;
+  margin-bottom: 12px;
+}
+.agent-work-progress.is-persistent .agent-progress-message {
+  display: none !important;
+}
+.persistent-done-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: var(--font-sm);
+}
+.persistent-done-summary[hidden] {
+  display: none !important;
+}
+.persistent-phase-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--accent);
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+.persistent-phase-badge[data-phase="paused"],
+.persistent-phase-badge[data-phase="pivoting"] {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border: 1px solid var(--warning-border);
+}
+.persistent-phase-badge[data-phase="failed"],
+.persistent-phase-badge[data-phase="stopped"] {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
+}
+.persistent-done-meta {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.persistent-done-btn {
+  margin-left: auto;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.persistent-done-btn:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+
+/* Hide floating Copy/Retry actions while Persistent is actively running */
+.message.assistant.is-persistent-active > .message-actions {
+  display: none;
+}
+
+/* Natural conversational stream in the main chat column */
+.persistent-chat-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 12px 0 18px;
+}
+.persistent-feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.persistent-msg-assistant,
+.persistent-live-draft {
+  padding-left: 36px;
+  min-width: 0;
+}
+.persistent-iter-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 0 36px;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.persistent-iter-divider::before,
+.persistent-iter-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+/* Mid-run User Messages rendered cleanly as native right-aligned user bubbles */
+.persistent-msg-user-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin: 4px 0;
+}
+.persistent-msg-user {
+  max-width: 86%;
+  border-radius: 16px 16px 4px 16px;
+  padding: 13px 18px;
+  background: var(--bubble);
+  border: 1px solid var(--line);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+  font-size: var(--font-size);
+}
+
+/* Sleek 1-line collapsible milestone for Self-Evaluation / Pivot */
+.persistent-milestone {
+  margin-left: 36px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: var(--font-sm);
+}
+.persistent-milestone[data-verdict="achieved"] {
+  border-left-color: var(--accent);
+}
+.persistent-milestone[data-verdict="pivot"] {
+  border-left-color: var(--warning);
+}
+.persistent-milestone[data-verdict="blocked"] {
+  border-left-color: var(--danger);
+}
+.persistent-milestone > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.persistent-milestone > summary::-webkit-details-marker {
+  display: none;
+}
+.persistent-milestone > summary::after {
+  content: "▾";
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+.persistent-milestone[open] > summary::after {
+  transform: rotate(180deg);
+}
+.persistent-milestone-badge {
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.persistent-milestone-excerpt {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.persistent-milestone[open] .persistent-milestone-excerpt {
+  display: none;
+}
+.persistent-milestone-body {
+  display: grid;
+  gap: 6px;
+  padding: 0 12px 10px;
+  color: var(--text);
+  line-height: 1.6;
+}
+.persistent-milestone-body p {
+  margin: 0;
+}
+.persistent-milestone-pivot {
+  color: var(--warning);
+  font-weight: 600;
+}
+.persistent-milestone-detail {
+  color: var(--muted);
+}
+.persistent-milestone-next {
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* Dedicated Persistent Settings Modal & Status Inspector Modal */
 .persistent-dialog {
   width: min(680px, calc(100vw - 32px));
   max-height: min(840px, calc(100dvh - 32px));
@@ -182,8 +531,7 @@
   font-weight: 400;
 }
 .persistent-field input:focus,
-.persistent-field select:focus,
-.persistent-field textarea:focus {
+.persistent-field select:focus {
   border-color: var(--accent);
   outline: none;
 }
@@ -252,256 +600,6 @@
   transform: translateX(16px);
   background: var(--accent-text);
 }
-
-/* Compact 1-line Persistent status bar inside .agent-work-progress */
-.persistent-live-bar {
-  display: grid;
-  gap: 8px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-}
-.persistent-live-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.persistent-live-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.persistent-phase-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  background: var(--accent);
-  color: var(--accent-text);
-}
-.persistent-phase-badge[data-phase="paused"],
-.persistent-phase-badge[data-phase="pivoting"] {
-  background: var(--warning-bg);
-  color: var(--warning);
-  border: 1px solid var(--warning-border);
-}
-.persistent-phase-badge[data-phase="failed"],
-.persistent-phase-badge[data-phase="stopped"] {
-  background: var(--danger-bg);
-  color: var(--danger);
-  border: 1px solid var(--danger-border);
-}
-.persistent-metric-chip {
-  font-size: 12px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 7px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
-.persistent-live-controls {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.persistent-live-controls button {
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--text);
-  border-radius: 7px;
-  padding: 3px 9px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.persistent-live-controls button:hover:not(:disabled) {
-  background: var(--hover);
-  border-color: var(--accent);
-}
-.persistent-pause-note {
-  font-size: var(--font-sm);
-  color: var(--warning);
-  line-height: 1.5;
-}
-.persistent-progress-track {
-  height: 3px;
-  width: 100%;
-  border-radius: 999px;
-  background: var(--surface-2);
-  overflow: hidden;
-}
-.persistent-progress-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width 0.25s ease;
-}
-
-/* Conversational Stream directly inside the main chat window */
-.persistent-chat-stream {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  margin: 14px 0 18px;
-}
-.persistent-feed-list {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.persistent-msg-assistant {
-  padding-left: 36px;
-  min-width: 0;
-}
-.persistent-msg-eyebrow {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-  margin-bottom: 4px;
-  letter-spacing: 0.01em;
-}
-.persistent-live-draft {
-  padding-left: 36px;
-  min-width: 0;
-}
-.persistent-live-footer {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-left: 36px;
-  font-size: var(--font-sm);
-  color: var(--muted);
-}
-.persistent-live-footer[hidden] {
-  display: none !important;
-}
-.persistent-pulse-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
-  animation: persistent-pulse 1.5s ease-in-out infinite;
-}
-.persistent-pulse-dot.is-paused {
-  background: var(--warning);
-  animation: none;
-}
-@keyframes persistent-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.35; transform: scale(0.85); }
-}
-.persistent-live-footer-text {
-  font-variant-numeric: tabular-nums;
-}
-.persistent-link-btn {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 5px;
-}
-.persistent-link-btn:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
-/* Mid-run User Messages rendered as native right-aligned chat bubbles */
-.persistent-msg-user-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-  margin: 4px 0;
-}
-.persistent-msg-user {
-  max-width: 86%;
-  border-radius: 16px 16px 4px 16px;
-  padding: 13px 18px;
-  background: var(--bubble);
-  border: 1px solid var(--line);
-  color: var(--text);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  line-height: 1.7;
-  font-size: var(--font-size);
-}
-.persistent-msg-user-meta {
-  font-size: 11.5px;
-  color: var(--muted);
-  padding-right: 4px;
-}
-
-/* Clean, understated inline Self-Evaluation / Pivot report in the chat flow */
-.persistent-msg-eval {
-  margin-left: 36px;
-  padding: 12px 16px;
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--border-strong);
-  border-radius: 10px;
-  background: var(--surface);
-  display: grid;
-  gap: 6px;
-  font-size: var(--font-ui);
-  line-height: 1.6;
-}
-.persistent-msg-eval[data-verdict="achieved"] {
-  border-left-color: var(--accent);
-}
-.persistent-msg-eval[data-verdict="pivot"] {
-  border-left-color: var(--warning);
-}
-.persistent-msg-eval[data-verdict="blocked"] {
-  border-left-color: var(--danger);
-}
-.persistent-msg-eval-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.persistent-msg-eval-head strong {
-  font-size: var(--font-sm);
-  font-weight: 700;
-  color: var(--text);
-}
-.persistent-msg-eval-head small {
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.persistent-msg-eval-summary {
-  margin: 0;
-  color: var(--text);
-}
-.persistent-msg-eval-pivot {
-  margin: 0;
-  color: var(--warning);
-  font-size: var(--font-sm);
-  font-weight: 600;
-}
-.persistent-msg-eval-detail {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--font-sm);
-}
-.persistent-msg-eval-next {
-  margin: 0;
-  color: var(--text);
-  font-size: var(--font-sm);
-  font-weight: 500;
-}
-
-/* Status Inspector Modal details */
 .persistent-goal-summary {
   display: grid;
   gap: 6px;
@@ -575,26 +673,32 @@
   display: grid;
   gap: 10px;
 }
-.persistent-status-evals .persistent-msg-eval {
+.persistent-status-evals .persistent-milestone {
   margin-left: 0;
 }
 
 @media (max-width: 800px) {
   .persistent-msg-assistant,
-  .persistent-live-draft,
-  .persistent-live-footer {
+  .persistent-live-draft {
     padding-left: 0;
   }
-  .persistent-msg-eval {
+  .persistent-milestone,
+  .persistent-iter-divider {
     margin-left: 0;
   }
   .persistent-msg-user {
     max-width: 95%;
+  }
+  .persistent-dock-activity {
+    display: none;
   }
 }
 @media (max-width: 680px) {
   .persistent-grid-3,
   .persistent-grid-2 {
     grid-template-columns: 1fr;
+  }
+  .composer-toolbar {
+    flex-wrap: wrap;
   }
 }

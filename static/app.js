@@ -904,13 +904,13 @@
     $("send").disabled = (busy && !canLiveChat) || archived || !startupReady || !$("prompt").value.trim();
     $("prompt").readOnly=archived;
     $("prompt").placeholder = canLiveChat
-      ? "실행 중 질문이나 지시사항을 입력하세요… (Enter 전송 · Shift+Enter 줄바꿈)"
+      ? "실행 중 질문이나 지시 입력… (Enter 다음 스텝 반영 · Tab 완료 후 대기열)"
       : "메시지 또는 코드";
     $("send").hidden = busy && !canLiveChat;
-    $("send").title = canLiveChat ? "실행 중인 Persistent에 메시지 전달" : "전송";
+    $("send").title = canLiveChat ? "다음 스텝에 반영 (Steer)" : "전송";
     $("stop").hidden = !busy;
     $("stop").disabled = !runs.has(activeId) && !(window.GPTAgent?.enabled && remoteActive.has(activeId));
-    window.GPTPersistent?.syncLiveComposer?.(canLiveChat, livePersistent);
+    window.GPTPersistent?.syncLiveDock?.(activeId, livePersistent, canLiveChat);
     const mode = pendingModes.get(activeId) || current()?.run_mode || draftRunMode;
     if ($("run-mode").value !== mode) {
       $("run-mode").value = mode;
@@ -931,7 +931,7 @@
     $("save-chat-memory").disabled = busy || archived || !vaultReady;
     $("knowledge").disabled = !vaultReady;
   }
-  async function sendMessage(modeOverride) {
+  async function sendMessage(modeOverride, options = {}) {
     const question = $("prompt").value.trim();
     if (current()?.archived || !startupReady || !question) return;
     if (isBusy()) {
@@ -941,7 +941,7 @@
         $("prompt").value = "";
         resizeInput();
         try {
-          await window.GPTPersistent.sendLiveMessage(targetChatId, question);
+          await window.GPTPersistent.sendLiveMessage(targetChatId, question, { interruptNow: !!options.interruptNow });
           if (activeId === targetChatId) scrollBottom();
         } catch (error) {
           drafts.set(targetChatId, question);
@@ -1086,6 +1086,18 @@
         renderConversation();
         const article = [...$("messages").children].find(item => item.dataset.messageId === answer.id);
         article?.querySelectorAll(".message-actions button").forEach(button => { button.disabled = isBusy(chat); });
+        if (completed && !paused && !isBusy(chat)) {
+          const nextQueued = window.GPTPersistent?.shiftFollowUp?.(chat.id);
+          if (nextQueued) {
+            setTimeout(() => {
+              if (activeId === chat.id && !isBusy(chat)) {
+                $("prompt").value = nextQueued;
+                resizeInput();
+                sendMessage();
+              }
+            }, 120);
+          }
+        }
       }
       loadLocalUsage().catch(() => { $("usage-badge").textContent = "확인 필요"; });
     }
@@ -1288,10 +1300,22 @@
   $("prompt").addEventListener("input", () => { rememberDraft(); resizeInput(); });
   $("prompt").addEventListener("keydown", event => {
     if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); }
-    if (event.key === "Tab") {
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
+      sendMessage(undefined, { interruptNow: event.ctrlKey || event.metaKey });
+    }
+    if (event.key === "Tab") {
       const input = $("prompt");
+      if (!event.shiftKey && isBusy() && window.GPTPersistent?.activeRunForChat?.(activeId) && input.value.trim()) {
+        event.preventDefault();
+        const text = input.value.trim();
+        window.GPTPersistent.enqueueFollowUp(activeId, text);
+        drafts.set(activeId, "");
+        input.value = "";
+        resizeInput();
+        return;
+      }
+      event.preventDefault();
       input.setRangeText("    ", input.selectionStart, input.selectionEnd, "end"); resizeInput();
     }
   });

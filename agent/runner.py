@@ -403,6 +403,20 @@ class RunManager:
             raise APIError('이미 종료된 작업입니다. 이어서로 새 실행을 시작하세요.', 409)
         return self.persistent.steer(run_id, body, self._interrupt_upstream)
 
+    def cancel_persistent_steer(self, run_id, body):
+        run = self.store.get(run_id)
+        if run['status'] in TERMINAL:
+            raise APIError('이미 종료된 작업입니다.', 409)
+        steer_id = body.get('steer_id') if isinstance(body, dict) else None
+        return self.persistent.cancel_steer(run_id, steer_id)
+
+    def escalate_persistent_steer(self, run_id, body):
+        run = self.store.get(run_id)
+        if run['status'] in TERMINAL:
+            raise APIError('이미 종료된 작업입니다.', 409)
+        steer_id = body.get('steer_id') if isinstance(body, dict) else None
+        return self.persistent.escalate_steer(run_id, steer_id, self._interrupt_upstream)
+
     def pause_persistent(self, run_id, body):
         run = self.store.get(run_id)
         if run['status'] in TERMINAL:
@@ -1232,16 +1246,7 @@ class RunManager:
                     'pivot': '방향 전환(Pivot)',
                     'blocked': '사용자 확인 필요',
                 }
-                eval_banner = (
-                    f"[반복 {iteration}/{state['max_iterations']} 평가 · {verdict_labels[ev['verdict']]} · {ev['progress_percent']}%]\n"
-                    f"{ev['summary']}"
-                )
-                if ev.get('pivot_reason'):
-                    eval_banner += f"\n피벗 사유: {ev['pivot_reason']}"
-                if ev.get('next_direction') and ev['verdict'] != 'achieved':
-                    eval_banner += f"\n다음 방향: {ev['next_direction']}"
                 self.progress.report(run_id, 'evaluating', f"반복 {iteration} 평가 완료 · {verdict_labels[ev['verdict']]} ({ev['progress_percent']}%)")
-                self.store.event(run_id, 'assistant.commentary', {'text': eval_banner[:2000]})
 
                 if ev['verdict'] == 'achieved':
                     def _mark_achieved(s):

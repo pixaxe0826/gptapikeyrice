@@ -1,23 +1,25 @@
-/* Persistent Goal Loop UI:
- * - Settings modal ONLY for loop/time/evaluator/subagent parameters (prompt itself is the goal)
- * - Compact 1-line status bar + natural conversational reports directly in the main chat stream
- * - Live chat-like input directly through the normal bottom composer (#prompt) while running
+/* Persistent Goal Loop UI — Codex / GPT-6.3 Astra style interaction:
+ * - Clean parameter-only Settings modal (prompt itself is the goal)
+ * - Sticky Progress Row + Steer/Queue Chip Tray docked directly above #composer
+ * - Safe Steer on Enter (with 1-click "즉시 반영" interrupt, Edit, Cancel on the pending chip)
+ * - Post-Run Follow-up Queue on Tab (auto-submits after completion, or promote to live Steer)
+ * - Natural, clean chat stream with compact collapsible evaluation milestones and zero noise
  */
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
   const terminal = new Set(["completed", "failed", "cancelled", "recovery_required", "budget_exhausted"]);
   const phaseLabel = {
-    initializing: "초기화 중",
+    initializing: "준비 중",
     executing: "실행 중",
-    evaluating: "자체 평가 중",
-    pivoting: "방향 전환(Pivot)",
+    evaluating: "자체 점검 중",
+    pivoting: "방향 전환 중",
     waiting_children: "서브에이전트 대기",
     paused: "일시 정지",
     achieved: "목표 달성",
     stopped: "중단됨",
-    budget_exhausted: "반복·시간 한도 도달",
-    blocked: "사용자 확인 필요",
+    budget_exhausted: "한도 도달",
+    blocked: "확인 필요",
     failed: "오류 종료",
   };
   const verdictLabel = {
@@ -46,8 +48,11 @@
   let settings = { ...DEFAULTS };
   let activeEnabled = false;
   let loaded = false;
-  const mounted = new Map();       // runId -> entry
-  const activeByChat = new Map();  // chatId -> run object (non-terminal persistent runs)
+  const mounted = new Map();        // runId -> entry
+  const activeByChat = new Map();   // chatId -> run (non-terminal persistent runs)
+  const liveMeta = new Map();       // runId -> { activity, elapsedSeconds }
+  const followUpQueue = new Map();  // chatId -> [{ id, text }]
+  let currentDockChatId = null;
   let inspectRunId = null;
   let inspectTimer = null;
 
@@ -91,8 +96,18 @@
     if (area) area.scrollTop = area.scrollHeight;
   }
 
-  /* 1. Composer Toggle Pill + Inline Live Delivery Toggle + Sidebar Shortcut */
+  function restoreToPrompt(text) {
+    const prompt = $("prompt");
+    if (!prompt) return;
+    prompt.value = text;
+    prompt.dispatchEvent(new Event("input", { bubbles: true }));
+    prompt.focus();
+    prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+  }
+
+  /* 1. Composer Toggle Pill + Sidebar Shortcut + Sticky Dock directly above #composer */
   const tools = document.querySelector(".composer-tools");
+  const composerForm = $("composer");
   const sidebarSettingsBtn = $("settings");
 
   const composerGroup = document.createElement("div");
@@ -105,16 +120,29 @@
     </label>
     <button id="open-persistent-settings" class="persistent-gear-btn" type="button" title="Persistent 반복·시간·평가 설정 열기" aria-label="Persistent 설정">설정</button>
   `;
-  const liveModeToggle = document.createElement("label");
-  liveModeToggle.id = "persistent-live-mode";
-  liveModeToggle.className = "persistent-live-mode";
-  liveModeToggle.hidden = true;
-  liveModeToggle.title = "켜면 현재 생성을 즉시 중단하고 메시지를 바로 반영합니다. 끄면 현재 단계 완료 후 다음 단계에 반영합니다.";
-  liveModeToggle.innerHTML = `
-    <input id="p-live-interrupt" type="checkbox" checked>
-    <span>즉시 반영</span>
+  if (tools) tools.append(composerGroup);
+
+  const dock = document.createElement("div");
+  dock.id = "persistent-dock";
+  dock.className = "persistent-dock";
+  dock.hidden = true;
+  dock.innerHTML = `
+    <div id="persistent-dock-queue" class="persistent-dock-queue" hidden></div>
+    <div id="persistent-dock-bar" class="persistent-dock-bar" hidden>
+      <div class="persistent-dock-main">
+        <span id="persistent-dock-dot" class="persistent-pulse-dot" aria-hidden="true"></span>
+        <strong id="persistent-dock-phase">∞ 실행 중</strong>
+        <span id="persistent-dock-metrics" class="persistent-dock-metrics"></span>
+        <span id="persistent-dock-activity" class="persistent-dock-activity"></span>
+        <div class="persistent-dock-actions">
+          <button id="persistent-dock-pause" type="button">일시 정지</button>
+          <button id="persistent-dock-inspect" type="button">상세</button>
+        </div>
+      </div>
+      <div class="persistent-progress-track"><div id="persistent-dock-fill" class="persistent-progress-fill"></div></div>
+    </div>
   `;
-  if (tools) tools.append(composerGroup, liveModeToggle);
+  if (composerForm) composerForm.before(dock);
 
   const sidebarBtn = document.createElement("button");
   sidebarBtn.id = "sidebar-persistent";
@@ -123,7 +151,7 @@
   sidebarBtn.innerHTML = '<span aria-hidden="true">∞</span> Persistent 설정 <small id="persistent-sidebar-badge" class="persistent-mini-badge" hidden>ON</small>';
   if (sidebarSettingsBtn) sidebarSettingsBtn.before(sidebarBtn);
 
-  /* 2. Clean Parameter-Only Settings Dialog (no Goal/Direction fields) */
+  /* 2. Parameter-Only Persistent Settings Dialog */
   const settingsDialog = document.createElement("dialog");
   settingsDialog.id = "persistent-dialog";
   settingsDialog.className = "persistent-dialog";
@@ -242,7 +270,7 @@
   `;
   document.body.append(settingsDialog);
 
-  /* 3. Live Status Inspector Modal (accessible from compact status bar) */
+  /* 3. Status Inspector Modal */
   const statusDialog = document.createElement("dialog");
   statusDialog.id = "persistent-status-dialog";
   statusDialog.className = "persistent-dialog";
@@ -275,15 +303,11 @@
     const gearBtn = $("open-persistent-settings");
     if (gearBtn) {
       gearBtn.textContent = activeEnabled
-        ? `${settings.max_iterations}회 · ${fmtMinutesShort(settings.max_minutes)}`
+        ? `${settings.max_iterations}회·${fmtMinutesShort(settings.max_minutes)}`
         : "설정";
     }
     const badge = $("persistent-sidebar-badge");
     if (badge) badge.hidden = !activeEnabled;
-  }
-
-  function syncLiveComposer(canLiveChat) {
-    liveModeToggle.hidden = !canLiveChat;
   }
 
   function fillSettingsForm(val) {
@@ -399,7 +423,226 @@
     }
   });
 
-  /* 4. Conversational Feed Rendering inside Main Chat Stream */
+  /* 4. Sticky Progress Dock & Steer/Queue Chip Tray directly above #composer */
+  async function togglePauseForRun(run) {
+    if (!run?.persistent) return;
+    const btn = $("persistent-dock-pause");
+    if (btn) btn.disabled = true;
+    try {
+      const endpoint = run.persistent.paused ? "resume" : "pause";
+      const data = await window.GPTAgent.api(
+        `/api/runs/${encodeURIComponent(run.id)}/persistent/${endpoint}`,
+        endpoint === "pause" ? { interrupt_now: true } : {},
+      );
+      if (data?.persistent) {
+        run.persistent = data.persistent;
+        const entry = mounted.get(run.id);
+        if (entry) { entry.run.persistent = data.persistent; updateEntry(entry); }
+        renderDock();
+      }
+    } catch (err) {
+      alert(err.message || "요청에 실패했습니다.");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function escalateSteer(run, steerId) {
+    try {
+      const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(run.id)}/persistent/steer/interrupt`, {
+        steer_id: steerId,
+      });
+      if (data?.persistent) {
+        run.persistent = data.persistent;
+        const entry = mounted.get(run.id);
+        if (entry) {
+          entry.run.persistent = data.persistent;
+          entry.liveDraftText = "";
+          renderLiveDraft(entry, true);
+          updateEntry(entry);
+        }
+        renderDock();
+      }
+    } catch (err) {
+      alert(err.message || "즉시 반영 요청에 실패했습니다.");
+    }
+  }
+
+  async function cancelSteer(run, steerId, editBack = false) {
+    const existing = (run.persistent?.steerings || []).find(s => s.id === steerId);
+    try {
+      const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(run.id)}/persistent/steer/cancel`, {
+        steer_id: steerId,
+      });
+      if (data?.persistent) {
+        run.persistent = data.persistent;
+        const entry = mounted.get(run.id);
+        if (entry) { entry.run.persistent = data.persistent; updateEntry(entry); }
+        renderDock();
+      }
+      if (editBack && existing?.message) restoreToPrompt(existing.message);
+    } catch (err) {
+      alert(err.message || "취소하지 못했습니다.");
+    }
+  }
+
+  function renderDock() {
+    const chatId = currentDockChatId;
+    const run = chatId ? activeByChat.get(chatId) : null;
+    const activeRun = run && !terminal.has(run.status) && run.persistent ? run : null;
+    const queuedItems = chatId ? (followUpQueue.get(chatId) || []) : [];
+    const pendingSteers = activeRun
+      ? (activeRun.persistent.steerings || []).filter(s => s.status === "pending")
+      : [];
+
+    const queueBox = $("persistent-dock-queue");
+    const barBox = $("persistent-dock-bar");
+
+    if (pendingSteers.length || queuedItems.length) {
+      queueBox.replaceChildren();
+      for (const s of pendingSteers) {
+        const chip = document.createElement("div");
+        chip.className = "persistent-dock-chip is-steer";
+        const kind = document.createElement("span");
+        kind.className = "persistent-chip-kind";
+        kind.textContent = s.interrupt_now ? "즉시 반영 중" : "다음 스텝 반영";
+        const text = document.createElement("span");
+        text.className = "persistent-chip-text";
+        text.textContent = s.message;
+        text.title = s.message;
+        const actions = document.createElement("div");
+        actions.className = "persistent-chip-actions";
+        if (!s.interrupt_now) {
+          const btnNow = document.createElement("button");
+          btnNow.type = "button";
+          btnNow.className = "is-accent";
+          btnNow.textContent = "즉시 반영";
+          btnNow.title = "현재 생성을 중단하고 지금 바로 반영";
+          btnNow.onclick = () => escalateSteer(activeRun, s.id);
+          actions.append(btnNow);
+        }
+        const btnEdit = document.createElement("button");
+        btnEdit.type = "button";
+        btnEdit.textContent = "편집";
+        btnEdit.onclick = () => cancelSteer(activeRun, s.id, true);
+        const btnCancel = document.createElement("button");
+        btnCancel.type = "button";
+        btnCancel.textContent = "취소";
+        btnCancel.onclick = () => cancelSteer(activeRun, s.id, false);
+        actions.append(btnEdit, btnCancel);
+        chip.append(kind, text, actions);
+        queueBox.append(chip);
+      }
+
+      for (const item of queuedItems) {
+        const chip = document.createElement("div");
+        chip.className = "persistent-dock-chip is-queue";
+        const kind = document.createElement("span");
+        kind.className = "persistent-chip-kind";
+        kind.textContent = "완료 후 전송";
+        const text = document.createElement("span");
+        text.className = "persistent-chip-text";
+        text.textContent = item.text;
+        text.title = item.text;
+        const actions = document.createElement("div");
+        actions.className = "persistent-chip-actions";
+        if (activeRun) {
+          const btnPromote = document.createElement("button");
+          btnPromote.type = "button";
+          btnPromote.className = "is-accent";
+          btnPromote.textContent = "지금 반영";
+          btnPromote.onclick = async () => {
+            removeFollowUp(chatId, item.id);
+            await sendLiveMessage(chatId, item.text, { interruptNow: false });
+          };
+          actions.append(btnPromote);
+        }
+        const btnEdit = document.createElement("button");
+        btnEdit.type = "button";
+        btnEdit.textContent = "편집";
+        btnEdit.onclick = () => {
+          removeFollowUp(chatId, item.id);
+          restoreToPrompt(item.text);
+        };
+        const btnDel = document.createElement("button");
+        btnDel.type = "button";
+        btnDel.textContent = "삭제";
+        btnDel.onclick = () => removeFollowUp(chatId, item.id);
+        actions.append(btnEdit, btnDel);
+        chip.append(kind, text, actions);
+        queueBox.append(chip);
+      }
+      queueBox.hidden = false;
+    } else {
+      queueBox.hidden = true;
+      queueBox.replaceChildren();
+    }
+
+    if (activeRun) {
+      const p = activeRun.persistent;
+      const meta = liveMeta.get(activeRun.id) || {};
+      const paused = !!p.paused;
+      const dot = $("persistent-dock-dot");
+      dot.classList.toggle("is-paused", paused);
+      $("persistent-dock-phase").textContent = paused
+        ? "⏸ 일시 정지 (토큰 미사용)"
+        : `∞ ${phaseLabel[p.phase] || p.phase}`;
+      const elapsed = meta.elapsedSeconds ?? p.elapsed_seconds ?? 0;
+      const metricParts = [
+        `반복 ${p.iteration}/${p.max_iterations}`,
+        `${p.progress_percent || 0}%`,
+      ];
+      if (p.pivot_count > 0) metricParts.push(`피벗 ${p.pivot_count}회`);
+      if (elapsed > 0) metricParts.push(fmtDuration(elapsed));
+      $("persistent-dock-metrics").textContent = metricParts.join(" · ");
+
+      const actEl = $("persistent-dock-activity");
+      const actText = paused
+        ? "입력창에 지시를 보내면 바로 재개됩니다"
+        : (meta.activity && meta.activity !== "작업 중" ? meta.activity : "");
+      actEl.textContent = actText;
+      actEl.hidden = !actText;
+
+      const pauseBtn = $("persistent-dock-pause");
+      pauseBtn.textContent = paused ? "재개" : "일시 정지";
+      pauseBtn.onclick = () => togglePauseForRun(activeRun);
+      $("persistent-dock-inspect").onclick = () => openStatusInspector(activeRun.id);
+      $("persistent-dock-fill").style.width = `${Math.max(0, Math.min(100, p.progress_percent || 0))}%`;
+      barBox.hidden = false;
+    } else {
+      barBox.hidden = true;
+    }
+
+    dock.hidden = queueBox.hidden && barBox.hidden;
+  }
+
+  function enqueueFollowUp(chatId, text) {
+    if (!chatId || !text) return;
+    const list = followUpQueue.get(chatId) || [];
+    list.push({ id: crypto.randomUUID(), text });
+    followUpQueue.set(chatId, list);
+    renderDock();
+  }
+
+  function removeFollowUp(chatId, id) {
+    const list = followUpQueue.get(chatId);
+    if (!list) return;
+    const next = list.filter(item => item.id !== id);
+    if (next.length) followUpQueue.set(chatId, next);
+    else followUpQueue.delete(chatId);
+    renderDock();
+  }
+
+  function shiftFollowUp(chatId) {
+    const list = followUpQueue.get(chatId);
+    if (!list || !list.length) return null;
+    const first = list.shift();
+    if (!list.length) followUpQueue.delete(chatId);
+    renderDock();
+    return first?.text || null;
+  }
+
+  /* 5. Conversational Stream Rendering inside Main Chat Area */
   function buildFallbackFeed(p) {
     const items = [];
     for (const s of p.steerings || []) {
@@ -408,7 +651,7 @@
         kind: "user",
         iteration: s.applied_at_iteration || 1,
         text: s.message || "",
-        meta: { status: s.status, applied_at_iteration: s.applied_at_iteration },
+        meta: { steer_id: s.id, status: s.status, applied_at_iteration: s.applied_at_iteration },
         created_at: s.created_at || "",
       });
     }
@@ -433,87 +676,90 @@
     return items;
   }
 
-  function renderEvalCard(ev, maxIter) {
+  function renderMilestone(ev, maxIter, expandedByDefault = false) {
     const meta = ev.meta || ev;
     const verdict = meta.verdict || "continue";
     const pct = meta.progress_percent ?? 0;
-    const item = document.createElement("article");
-    item.className = "persistent-msg-eval";
-    item.dataset.verdict = verdict;
+    const details = document.createElement("details");
+    details.className = "persistent-milestone";
+    details.dataset.verdict = verdict;
+    if (expandedByDefault || verdict === "pivot" || verdict === "blocked") {
+      details.open = true;
+    }
 
-    const head = document.createElement("div");
-    head.className = "persistent-msg-eval-head";
-    const title = document.createElement("strong");
-    const prefix = verdict === "pivot" ? "↻ " : "";
+    const summary = document.createElement("summary");
+    const icon = verdict === "achieved" ? "✓" : verdict === "pivot" ? "↻" : verdict === "blocked" ? "!" : "·";
+    const badge = document.createElement("span");
+    badge.className = "persistent-milestone-badge";
     const iterText = maxIter ? `반복 ${ev.iteration}/${maxIter}` : `반복 ${ev.iteration}`;
-    title.textContent = `${prefix}${iterText} 자체 평가 · ${verdictLabel[verdict] || verdict} (${pct}%)`;
-    const time = document.createElement("small");
-    time.textContent = ev.created_at
-      ? new Date(ev.created_at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-      : "";
-    head.append(title, time);
-    item.append(head);
+    badge.textContent = `${icon} ${iterText} · ${verdictLabel[verdict] || verdict} (${pct}%)`;
+    const excerpt = document.createElement("span");
+    excerpt.className = "persistent-milestone-excerpt";
+    excerpt.textContent = ev.text || ev.summary || "";
+    summary.append(badge, excerpt);
+    details.append(summary);
 
-    const summary = document.createElement("p");
-    summary.className = "persistent-msg-eval-summary";
-    summary.textContent = ev.text || ev.summary || "";
-    item.append(summary);
+    const body = document.createElement("div");
+    body.className = "persistent-milestone-body";
+    const full = document.createElement("p");
+    full.textContent = ev.text || ev.summary || "";
+    body.append(full);
 
     if (meta.pivot_reason) {
       const pivot = document.createElement("p");
-      pivot.className = "persistent-msg-eval-pivot";
+      pivot.className = "persistent-milestone-pivot";
       pivot.textContent = `피벗 사유: ${meta.pivot_reason}`;
-      item.append(pivot);
+      body.append(pivot);
     }
     if (meta.gaps && meta.gaps.length) {
       const gaps = document.createElement("p");
-      gaps.className = "persistent-msg-eval-detail";
+      gaps.className = "persistent-milestone-detail";
       gaps.textContent = `남은 과제: ${meta.gaps.join(" / ")}`;
-      item.append(gaps);
+      body.append(gaps);
     }
     if (meta.next_direction && verdict !== "achieved") {
       const next = document.createElement("p");
-      next.className = "persistent-msg-eval-next";
+      next.className = "persistent-milestone-next";
       next.textContent = `다음 방향: ${meta.next_direction}`;
-      item.append(next);
+      body.append(next);
     }
-    return item;
+    details.append(body);
+    return details;
   }
 
-  function renderFeedItem(item, run, maxIter) {
+  function renderFeedItem(item, run, maxIter, prevIteration) {
+    const frag = document.createDocumentFragment();
+    if (item.kind === "assistant" && prevIteration && item.iteration > prevIteration) {
+      const sep = document.createElement("div");
+      sep.className = "persistent-iter-divider";
+      sep.innerHTML = `<span>반복 ${item.iteration}/${maxIter}</span>`;
+      frag.append(sep);
+    }
+
     if (item.kind === "user") {
       const wrap = document.createElement("div");
       wrap.className = "persistent-msg-user-wrap";
       const bubble = document.createElement("div");
       bubble.className = "persistent-msg-user";
       bubble.textContent = item.text || "";
-      const meta = document.createElement("small");
-      meta.className = "persistent-msg-user-meta";
-      const st = item.meta?.status;
-      meta.textContent = st === "applied"
-        ? `반복 ${item.meta?.applied_at_iteration || item.iteration || "?"} 반영됨`
-        : "전달됨 · 반영 대기 중";
-      wrap.append(bubble, meta);
-      return wrap;
+      wrap.append(bubble);
+      frag.append(wrap);
+      return frag;
     }
 
     if (item.kind === "eval" || item.kind === "pivot") {
-      return renderEvalCard(item, maxIter);
+      frag.append(renderMilestone(item, maxIter, false));
+      return frag;
     }
 
     const block = document.createElement("div");
     block.className = "persistent-msg-assistant";
-    if (item.meta?.stage === "iteration_report") {
-      const tag = document.createElement("div");
-      tag.className = "persistent-msg-eyebrow";
-      tag.textContent = `반복 ${item.iteration}/${maxIter} 보고`;
-      block.append(tag);
-    }
     const body = document.createElement("div");
     body.className = "markdown";
     renderMarkdown(body, item.text || "", true, { chatId: run.chat_id, messageId: run.answer_id });
     block.append(body);
-    return block;
+    frag.append(block);
+    return frag;
   }
 
   function syncActiveRegistry(run) {
@@ -523,6 +769,7 @@
     } else if (run && activeByChat.get(run.chat_id)?.id === run.id) {
       activeByChat.delete(run.chat_id);
     }
+    renderDock();
     notifySync();
   }
 
@@ -533,35 +780,37 @@
     const done = terminal.has(run.status);
     syncActiveRegistry(run);
 
-    // 1. Compact 1-line status bar
-    entry.phase.textContent = `∞ ${phaseLabel[p.phase] || p.phase}`;
-    entry.phase.dataset.phase = p.phase;
-    entry.iter.textContent = `반복 ${p.iteration}/${p.max_iterations}`;
-    entry.pct.textContent = `${p.progress_percent || 0}%`;
-    entry.pivots.textContent = `피벗 ${p.pivot_count || 0}회`;
-    entry.pivots.hidden = !(p.pivot_count > 0);
-    entry.fill.style.width = `${Math.max(0, Math.min(100, p.progress_percent || 0))}%`;
-    entry.pauseBtn.hidden = done;
-    entry.pauseBtn.textContent = p.paused ? "재개" : "일시 정지";
-    entry.pauseNote.textContent = p.paused
-      ? `${p.pause_reason || "일시 정지됨"} · 아래 대화 입력창에 지시를 보내면 바로 재개됩니다.`
-      : "";
-    entry.pauseNote.hidden = !p.paused || done;
+    if (entry.article) {
+      entry.article.classList.toggle("is-persistent-active", !done);
+    }
 
-    // 2. Conversational feed right in the main chat column
+    // Completed summary pill inside .agent-work-progress (while running, Sticky Dock owns live status!)
+    entry.doneSummary.hidden = !done;
+    if (done) {
+      entry.doneBadge.textContent = `∞ ${phaseLabel[p.phase] || p.phase}`;
+      entry.doneBadge.dataset.phase = p.phase;
+      const parts = [`반복 ${p.iteration}/${p.max_iterations}`, `${p.progress_percent || 0}%`];
+      if (p.pivot_count > 0) parts.push(`피벗 ${p.pivot_count}회`);
+      entry.doneMeta.textContent = parts.join(" · ");
+    }
+
+    // Conversational feed: pending user steers stay in the Dock Tray above #composer until applied!
     const rawFeed = Array.isArray(p.feed) && p.feed.length ? p.feed : buildFallbackFeed(p);
-    let visibleFeed = rawFeed;
+    let visibleFeed = rawFeed.filter(it => {
+      if (it.kind === "user" && !done && it.meta?.status === "pending") return false;
+      return true;
+    });
+
     const finalContent = (run.content || entry.article?.querySelector(".message-content")?.textContent || "").trim();
-    if (done && finalContent && rawFeed.length) {
-      // Avoid duplicating the final iteration's text that is already shown in .message-content
-      const lastAssistantIdx = [...rawFeed].map((it, idx) => ({ it, idx }))
+    if (done && finalContent && visibleFeed.length) {
+      const lastAssistantIdx = [...visibleFeed].map((it, idx) => ({ it, idx }))
         .reverse()
         .find(({ it }) => it.kind === "assistant" && it.meta?.stage === "iteration_report")?.idx;
       if (lastAssistantIdx !== undefined) {
-        const candidate = (rawFeed[lastAssistantIdx].text || "").trim();
+        const candidate = (visibleFeed[lastAssistantIdx].text || "").trim();
         const prefix = candidate.slice(0, 80);
         if (prefix && finalContent.includes(prefix)) {
-          visibleFeed = rawFeed.filter((_, idx) => idx !== lastAssistantIdx);
+          visibleFeed = visibleFeed.filter((_, idx) => idx !== lastAssistantIdx);
         }
       }
     }
@@ -573,7 +822,12 @@
     const wasNear = nearBottom();
     if (entry.feedSig !== feedSig) {
       entry.feedSig = feedSig;
-      entry.feedList.replaceChildren(...visibleFeed.map(it => renderFeedItem(it, run, p.max_iterations)));
+      entry.feedList.replaceChildren();
+      let prevIter = 1;
+      for (const it of visibleFeed) {
+        entry.feedList.append(renderFeedItem(it, run, p.max_iterations, prevIter));
+        if (it.iteration) prevIter = it.iteration;
+      }
     }
 
     if (done) {
@@ -582,20 +836,9 @@
       entry.liveDraft.replaceChildren();
     }
 
-    // Keep a subtle live activity indicator at the bottom of the stream while running
-    entry.liveFooter.hidden = done;
-    if (!done) {
-      entry.liveFooterDot.classList.toggle("is-paused", !!p.paused);
-      entry.liveFooterText.textContent = p.paused
-        ? `일시 정지됨 · 반복 ${p.iteration}/${p.max_iterations} (${p.progress_percent || 0}%)`
-        : `${phaseLabel[p.phase] || p.phase} · 반복 ${p.iteration}/${p.max_iterations} (${p.progress_percent || 0}%)`;
-      entry.liveFooterPause.textContent = p.paused ? "재개" : "일시 정지";
-    }
-
     const hasStreamContent = visibleFeed.length > 0 || !!entry.liveDraftText;
-    entry.stream.hidden = !hasStreamContent && done;
+    entry.stream.hidden = !hasStreamContent;
 
-    // While actively streaming in .persistent-chat-stream, hide empty .message-content thinking dots
     const msgContent = entry.article?.querySelector(".message-content");
     if (msgContent) {
       msgContent.hidden = !done && hasStreamContent;
@@ -623,75 +866,31 @@
     scrollBottomIfFollowing(wasNear);
   }
 
-  function mount(card, run) {
+  function mount(card, run, meta = null) {
     if (!run?.persistent) return;
+    if (meta) {
+      liveMeta.set(run.id, meta);
+      if (run.chat_id === currentDockChatId) renderDock();
+    }
     const article = card.closest(".message.assistant");
     let entry = mounted.get(run.id);
     if (!entry) {
-      // Compact 1-line status strip inside .agent-work-progress
-      const bar = document.createElement("section");
-      bar.className = "persistent-live-bar";
-      bar.setAttribute("aria-label", "Persistent 진행 상태");
+      // Compact finished-state badge inside .agent-work-progress (hidden while running)
+      const doneSummary = document.createElement("div");
+      doneSummary.className = "persistent-done-summary";
+      doneSummary.hidden = true;
+      const doneBadge = document.createElement("span");
+      doneBadge.className = "persistent-phase-badge";
+      const doneMeta = document.createElement("span");
+      doneMeta.className = "persistent-done-meta";
+      const doneInspect = document.createElement("button");
+      doneInspect.type = "button";
+      doneInspect.className = "persistent-done-btn";
+      doneInspect.textContent = "상세";
+      doneInspect.addEventListener("click", () => openStatusInspector(run.id));
+      doneSummary.append(doneBadge, doneMeta, doneInspect);
 
-      const top = document.createElement("div");
-      top.className = "persistent-live-top";
-
-      const badges = document.createElement("div");
-      badges.className = "persistent-live-badges";
-      const phase = document.createElement("span");
-      phase.className = "persistent-phase-badge";
-      const iter = document.createElement("span");
-      iter.className = "persistent-metric-chip";
-      const pct = document.createElement("span");
-      pct.className = "persistent-metric-chip";
-      const pivots = document.createElement("span");
-      pivots.className = "persistent-metric-chip";
-      badges.append(phase, iter, pct, pivots);
-
-      const controls = document.createElement("div");
-      controls.className = "persistent-live-controls";
-      const pauseBtn = document.createElement("button");
-      pauseBtn.type = "button";
-      pauseBtn.addEventListener("click", async () => {
-        const cur = entry.run.persistent;
-        pauseBtn.disabled = true;
-        try {
-          const endpoint = cur?.paused ? "resume" : "pause";
-          const data = await window.GPTAgent.api(
-            `/api/runs/${encodeURIComponent(run.id)}/persistent/${endpoint}`,
-            endpoint === "pause" ? { interrupt_now: true } : {},
-          );
-          if (data?.persistent) {
-            entry.run.persistent = data.persistent;
-            updateEntry(entry);
-          }
-        } catch (err) {
-          alert(err.message || "요청에 실패했습니다.");
-        } finally {
-          pauseBtn.disabled = false;
-        }
-      });
-
-      const inspectBtn = document.createElement("button");
-      inspectBtn.type = "button";
-      inspectBtn.textContent = "상세";
-      inspectBtn.addEventListener("click", () => openStatusInspector(run.id));
-      controls.append(pauseBtn, inspectBtn);
-      top.append(badges, controls);
-
-      const pauseNote = document.createElement("div");
-      pauseNote.className = "persistent-pause-note";
-      pauseNote.hidden = true;
-
-      const track = document.createElement("div");
-      track.className = "persistent-progress-track";
-      const fill = document.createElement("div");
-      fill.className = "persistent-progress-fill";
-      track.append(fill);
-
-      bar.append(top, pauseNote, track);
-
-      // Natural conversational stream right in the main chat column (after .agent-work-progress, before .message-content)
+      // Natural conversational stream in the main chat column
       const stream = document.createElement("div");
       stream.className = "persistent-chat-stream";
       stream.hidden = true;
@@ -700,33 +899,14 @@
       const liveDraft = document.createElement("div");
       liveDraft.className = "persistent-live-draft markdown";
       liveDraft.hidden = true;
-      const liveFooter = document.createElement("div");
-      liveFooter.className = "persistent-live-footer";
-      liveFooter.hidden = true;
-      const liveFooterDot = document.createElement("span");
-      liveFooterDot.className = "persistent-pulse-dot";
-      liveFooterDot.setAttribute("aria-hidden", "true");
-      const liveFooterText = document.createElement("span");
-      liveFooterText.className = "persistent-live-footer-text";
-      const liveFooterPause = document.createElement("button");
-      liveFooterPause.type = "button";
-      liveFooterPause.className = "persistent-link-btn";
-      liveFooterPause.addEventListener("click", () => pauseBtn.click());
-      const liveFooterInspect = document.createElement("button");
-      liveFooterInspect.type = "button";
-      liveFooterInspect.className = "persistent-link-btn";
-      liveFooterInspect.textContent = "상세";
-      liveFooterInspect.addEventListener("click", () => openStatusInspector(run.id));
-      liveFooter.append(liveFooterDot, liveFooterText, liveFooterPause, liveFooterInspect);
-      stream.append(feedList, liveDraft, liveFooter);
+      stream.append(feedList, liveDraft);
 
       entry = {
-        bar, stream, feedList, liveDraft, liveFooter, liveFooterDot, liveFooterText, liveFooterPause,
-        article, run, phase, iter, pct, pivots, pauseBtn, pauseNote, fill,
-        feedSig: "", liveDraftText: "", lastDraftRender: 0,
+        doneSummary, doneBadge, doneMeta, stream, feedList, liveDraft,
+        article, run, feedSig: "", liveDraftText: "", lastDraftRender: 0,
       };
       mounted.set(run.id, entry);
-      card.querySelector(".agent-progress-row")?.after(bar);
+      card.querySelector(".agent-progress-row")?.after(doneSummary);
       if (article) {
         const msgContent = article.querySelector(".message-content");
         if (msgContent) msgContent.before(stream);
@@ -735,8 +915,8 @@
     } else {
       entry.run = run;
       entry.article = article || entry.article;
-      if (!entry.bar.isConnected) {
-        card.querySelector(".agent-progress-row")?.after(entry.bar);
+      if (!entry.doneSummary.isConnected) {
+        card.querySelector(".agent-progress-row")?.after(entry.doneSummary);
       }
       if (entry.article && !entry.stream.isConnected) {
         const msgContent = entry.article.querySelector(".message-content");
@@ -747,13 +927,15 @@
     updateEntry(entry);
   }
 
-  /* 5. Send Live Message from the Normal Main Chat Composer (#prompt) */
-  async function sendLiveMessage(chatId, text) {
+  /* 6. Send Live Message from the Normal Main Chat Composer (#prompt) */
+  async function sendLiveMessage(chatId, text, options = {}) {
     const run = activeByChat.get(chatId);
     if (!run || terminal.has(run.status)) {
       throw new Error("현재 실행 중인 Persistent 작업이 없습니다.");
     }
-    const interruptNow = $("p-live-interrupt") ? $("p-live-interrupt").checked : true;
+    // Safe Steer by default (finishes current step cleanly without discarding compute);
+    // user can click "즉시 반영" on the dock chip or press Ctrl/Cmd+Enter for immediate interrupt!
+    const interruptNow = !!options.interruptNow || !!run.persistent?.paused;
     const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(run.id)}/persistent/steer`, {
       message: text,
       interrupt_now: interruptNow,
@@ -768,10 +950,11 @@
       }
       updateEntry(entry);
     }
+    renderDock();
     return data?.persistent;
   }
 
-  /* 6. Status Inspector Modal */
+  /* 7. Status Inspector Modal */
   async function renderStatusInspector() {
     if (!inspectRunId) return;
     const notice = $("persistent-status-notice");
@@ -807,25 +990,18 @@
       spans[2].textContent = `${(run.usage?.total_tokens || 0).toLocaleString()} 토큰 (입력 ${(run.usage?.input_tokens || 0).toLocaleString()} · 출력 ${(run.usage?.output_tokens || 0).toLocaleString()})`;
 
       if (!done) {
-        const hint = document.createElement("p");
-        hint.className = "persistent-steer-status";
-        hint.textContent = "실행 중 질문이나 방향 수정은 하단 기본 대화 입력창에서 바로 보낼 수 있습니다.";
         const ctrlRow = document.createElement("div");
         ctrlRow.className = "persistent-steer-actions";
         const pauseToggle = document.createElement("button");
         pauseToggle.type = "button";
         pauseToggle.className = "persistent-btn-secondary";
-        pauseToggle.textContent = p.paused ? "실행 재개" : "일시 정지";
+        pauseToggle.textContent = p.paused ? "실행 재개" : "일시 정지 (토큰 미사용)";
         pauseToggle.onclick = async () => {
-          const ep = p.paused ? "resume" : "pause";
-          await window.GPTAgent.api(
-            `/api/runs/${encodeURIComponent(inspectRunId)}/persistent/${ep}`,
-            ep === "pause" ? { interrupt_now: true } : {},
-          );
+          await togglePauseForRun(activeByChat.get(run.chat_id) || { id: inspectRunId, persistent: p });
           await renderStatusInspector();
         };
         ctrlRow.append(pauseToggle);
-        info.append(ctrlRow, hint);
+        info.append(ctrlRow);
       }
       body.append(info);
 
@@ -876,7 +1052,7 @@
         const list = document.createElement("div");
         list.className = "persistent-status-evals";
         for (const ev of p.evaluations.slice().reverse()) {
-          list.append(renderEvalCard({ ...ev, text: ev.summary, meta: ev }, p.max_iterations));
+          list.append(renderMilestone({ ...ev, text: ev.summary, meta: ev }, p.max_iterations, true));
         }
         evSec.append(list);
       } else {
@@ -921,6 +1097,10 @@
   statusDialog.addEventListener("close", () => { clearInterval(inspectTimer); inspectTimer = null; });
 
   window.addEventListener("gpt-agent-ready", loadSettings);
+  window.addEventListener("gpt-agent-chat", ({ detail }) => {
+    currentDockChatId = detail?.chatId || null;
+    renderDock();
+  });
   window.addEventListener("gpt-agent-run-started", ({ detail }) => {
     if (detail?.run?.persistent) syncActiveRegistry(detail.run);
   });
@@ -941,7 +1121,6 @@
       if (run) run.persistent = event.data;
       if (entry) {
         entry.run.persistent = event.data;
-        // Clear live draft once backend commits a new feed item
         const feedLen = (event.data.feed || []).length;
         if (feedLen > (entry.lastFeedLen || 0)) {
           entry.lastFeedLen = feedLen;
@@ -970,7 +1149,12 @@
     openSettings,
     openStatusInspector,
     sendLiveMessage,
-    syncLiveComposer,
+    enqueueFollowUp,
+    shiftFollowUp,
+    syncLiveDock(chatId) {
+      currentDockChatId = chatId || null;
+      renderDock();
+    },
     activeRunForChat(chatId) {
       const run = activeByChat.get(chatId);
       if (!run || terminal.has(run.status)) return null;

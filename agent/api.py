@@ -129,6 +129,11 @@ def post(handler, path, body):
             handler.json({'persistent':manager.pause_persistent(parts[3], body)}); return True
         if action == 'resume':
             handler.json({'persistent':manager.resume_persistent(parts[3])}); return True
+    if len(parts) == 7 and parts[1:3] == ['api', 'runs'] and parts[4:6] == ['persistent', 'steer']:
+        if parts[6] == 'cancel':
+            handler.json({'persistent':manager.cancel_persistent_steer(parts[3], body)}); return True
+        if parts[6] == 'interrupt':
+            handler.json({'persistent':manager.escalate_persistent_steer(parts[3], body)}); return True
     if path=='/api/runs/headless':
         if not handler.server.auth.authenticated(handler.headers.get('Cookie')):
             raise APIError('로그인이 필요합니다.',401)

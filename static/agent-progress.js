@@ -155,18 +155,20 @@
       if(!article)continue;
       view(state);
       if(state.card.parentElement!==article)article.querySelector(".message-content").before(state.card);
-      if(state.run.persistent)window.GPTPersistent?.mount(state.card,state.run);
-      if(state.run.workers_enabled)window.GPTWorkerUI.mount(state.card,state.run);
       const entries=[...state.entries.values()].sort((a,b)=>a.seq-b.seq),last=entries.at(-1);
       const done=terminal.has(state.run.status);
       drawApprovals(state,done);showResources(state);
       state.card.classList.toggle("is-finished",done);
+      state.card.classList.toggle("is-persistent",!!state.run.persistent);
       const label=state.connectionLost?"진행 상황 연결 확인 필요":done?ended[state.run.status]:last?.kind==="message"?"작업 중":last?.text||"작업 준비 중";
       state.label.textContent=label;state.lastLabel=label;
       const finish=done?Date.parse(state.run.updated_at):Date.now();
-      state.elapsed.textContent=duration((finish-Date.parse(state.run.created_at))/1000);
+      const elapsedSeconds=Math.max(0,Math.floor((finish-Date.parse(state.run.created_at))/1000));
+      state.elapsed.textContent=duration(elapsedSeconds);
+      if(state.run.persistent)window.GPTPersistent?.mount(state.card,state.run,{activity:label,elapsedSeconds});
+      if(state.run.workers_enabled)window.GPTWorkerUI.mount(state.card,state.run);
       const message=[...entries].reverse().find(entry=>entry.kind==="message");
-      state.message.textContent=message?.text||"";state.message.hidden=!message||done;
+      state.message.textContent=message?.text||"";state.message.hidden=!!state.run.persistent||!message||done;
       const plan=state.run.plan||empty;
       if(state.drawnPlan!==plan) {
         state.plan.replaceChildren(...plan.map(step=>{

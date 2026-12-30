@@ -544,13 +544,61 @@ class PersistentController:
             self.save(run_id, state, emit=True, event_type='persistent.steered')
             self.store.event(run_id, 'progress.report', {
                 'phase': 'steer',
-                'text': ('즉시 방향 수정 요청: ' if interrupt_now else '방향 수정 예약: ') + (entry['message'][:180]),
-                'kind': 'message',
+                'text': ('즉시 방향 수정 요청: ' if interrupt_now else '다음 스텝 반영 예약: ') + (entry['message'][:180]),
+                'kind': 'activity',
             })
             self.wake_event(run_id).set()
             if interrupt_now:
                 self.steer_signal(run_id).set()
                 interrupt_cb(run_id)
+            return public_state(state)
+
+    def cancel_steer(self, run_id, steer_id):
+        if not isinstance(steer_id, str) or not steer_id.strip():
+            raise APIError('취소할 메시지 ID를 확인하세요.')
+        with self.lock:
+            state = self.get(run_id)
+            if not state:
+                raise APIError('Persistent 실행 중인 작업이 아닙니다.', 404)
+            steerings = state.get('steerings', [])
+            target = next((item for item in steerings if item.get('id') == steer_id), None)
+            if not target:
+                raise APIError('대기 중인 메시지를 찾을 수 없습니다.', 404)
+            if target.get('status') != 'pending':
+                raise APIError('이미 반영된 메시지는 취소할 수 없습니다.', 409)
+            state['steerings'] = [item for item in steerings if item.get('id') != steer_id]
+            state['feed'] = [
+                item for item in state.get('feed', [])
+                if not (item.get('kind') == 'user' and (item.get('meta') or {}).get('steer_id') == steer_id)
+            ]
+            self.save(run_id, state, emit=True, event_type='persistent.state')
+            return public_state(state)
+
+    def escalate_steer(self, run_id, steer_id, interrupt_cb):
+        if not isinstance(steer_id, str) or not steer_id.strip():
+            raise APIError('즉시 반영할 메시지 ID를 확인하세요.')
+        with self.lock:
+            state = self.get(run_id)
+            if not state:
+                raise APIError('Persistent 실행 중인 작업이 아닙니다.', 404)
+            target = next((item for item in state.get('steerings', []) if item.get('id') == steer_id), None)
+            if not target:
+                raise APIError('대기 중인 메시지를 찾을 수 없습니다.', 404)
+            if target.get('status') != 'pending':
+                return public_state(state)
+            target['interrupt_now'] = True
+            for feed_item in state.get('feed', []):
+                meta = feed_item.get('meta') or {}
+                if feed_item.get('kind') == 'user' and meta.get('steer_id') == steer_id:
+                    meta['interrupt_now'] = True
+                    feed_item['meta'] = meta
+            if state.get('paused'):
+                state['paused'] = False
+                state['pause_reason'] = ''
+            self.save(run_id, state, emit=True, event_type='persistent.steered')
+            self.wake_event(run_id).set()
+            self.steer_signal(run_id).set()
+            interrupt_cb(run_id)
             return public_state(state)
 
     def pause(self, run_id, body, interrupt_cb):

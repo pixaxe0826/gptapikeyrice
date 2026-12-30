@@ -568,6 +568,54 @@ class PersistentRunnerTests(TestCase):
         self.assertEqual(user_items[0]['text'], '지금까지 어떤 파일을 수정했어?')
         self.assertEqual(user_items[0]['meta']['status'], 'applied')
 
+    def test_cancel_and_escalate_pending_steer(self):
+        entered = threading.Event()
+        escalated_seen = threading.Event()
+
+        class Transport:
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream, purpose='tool_loop'):
+                if purpose == 'persistent_eval':
+                    return eval_response('achieved', 100, 'achieved', '즉시 반영 업그레이드 후 완료')
+                self.calls += 1
+                if self.calls == 1:
+                    entered.set()
+                    deadline = time.monotonic() + 8
+                    while time.monotonic() < deadline:
+                        if cancelled():
+                            raise Cancelled()
+                        time.sleep(0.02)
+                    raise AssertionError('Expected escalated steer to interrupt in-flight generation')
+                joined = '\n'.join(str(m.get('content', '')) for m in history)
+                if 'JSON 형식으로 바꿔 줘' in joined and '취소할 지시' not in joined:
+                    escalated_seen.set()
+                return make_response(text='JSON 형식으로 변경해 완료했습니다.')
+
+        self.manager.transport = Transport()
+        run_id = self.start_persistent(prompt='출력 포맷 작업')
+        self.assertTrue(entered.wait(5))
+
+        # Queue 2 safe steers (interrupt_now=False), cancel the first, escalate the second!
+        s1 = self.manager.steer_persistent(run_id, {'message': '취소할 지시', 'interrupt_now': False})
+        s1_id = s1['steerings'][-1]['id']
+        after_cancel = self.manager.cancel_persistent_steer(run_id, {'steer_id': s1_id})
+        self.assertEqual(after_cancel['steerings'], [])
+        self.assertEqual([f for f in after_cancel['feed'] if f['kind'] == 'user'], [])
+
+        s2 = self.manager.steer_persistent(run_id, {'message': 'JSON 형식으로 바꿔 줘', 'interrupt_now': False})
+        s2_id = s2['steerings'][-1]['id']
+        self.manager.escalate_persistent_steer(run_id, {'steer_id': s2_id})
+        self.assertTrue(escalated_seen.wait(5))
+
+        final = self.finish(run_id)
+        self.assertEqual(final['status'], 'completed')
+        pstate = self.manager.persistent_status(run_id)
+        self.assertEqual(len(pstate['steerings']), 1)
+        self.assertEqual(pstate['steerings'][0]['message'], 'JSON 형식으로 바꿔 줘')
+        self.assertEqual(pstate['steerings'][0]['status'], 'applied')
+
 
 if __name__ == '__main__':
     import unittest
