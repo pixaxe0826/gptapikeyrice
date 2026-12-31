@@ -1,10 +1,12 @@
 "use strict";
 (() => {
   const a=window.GPTAgent,w=window.GPTWorkspace,$=id=>document.getElementById(id);
-  let projects=[],assignments={},pending=new Map(),selected=null,chats=[],activeId=null,busy=new Set(),loading=null,signature='',navSignature='',assignmentRevision=0;
+  let projects=[],assignments={},pending=new Map(),selected=null,chats=[],activeId=null,busy=new Set(),unread=new Set(),errored=new Set(),searchQuery='',onSelectChat=null,loading=null,signature='',navSignature='',assignmentRevision=0,lastExpandedForChat=null;
+  let expanded=new Set();
   try{selected=JSON.parse(localStorage.getItem('gpt-local.project-view.v1')||'null');}catch{}
+  try{const savedExp=JSON.parse(localStorage.getItem('gpt-local.project-expanded.v1')||'[]');if(Array.isArray(savedExp))expanded=new Set(savedExp.filter(x=>typeof x==='string'));}catch{}
   const section=document.createElement('section');section.className='project-navigation';
-  section.innerHTML='<div class="project-navigation-heading"><span>프로젝트</span><button id="project-create" aria-label="프로젝트 만들기">＋</button></div><nav id="project-list" aria-label="프로젝트 목록"></nav><button id="project-all" class="project-all">전체 대화</button>';
+  section.innerHTML='<div class="project-navigation-heading"><span>프로젝트</span><button id="project-create" aria-label="프로젝트 만들기">＋</button></div><nav id="project-list" aria-label="프로젝트 목록"></nav>';
   $('new-chat').after(section);
   const home=document.createElement('section');home.id='project-home';home.hidden=true;
   home.innerHTML='<div class="project-home-heading"><h1 id="project-home-title"></h1><button id="project-edit">설정</button></div><p id="project-home-description"></p><code id="project-home-root"></code><div class="project-home-actions"><button id="project-new-chat" class="primary-button">새 채팅</button><button id="project-files">파일</button><button id="project-add-chats">채팅 가져오기</button></div><div id="project-home-chats"></div>';
@@ -24,15 +26,26 @@
   document.body.append(importDialog);
   function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
   function persist(){try{localStorage.setItem('gpt-local.project-view.v1',JSON.stringify(selected));}catch{}}
+  function persistExpanded(){try{localStorage.setItem('gpt-local.project-expanded.v1',JSON.stringify([...expanded]));}catch{}}
   function project(id){return projects.find(p=>p.id===id);}
   function listed(){return projects.filter(p=>p.listed||Object.values(assignments).filter(id=>id===p.id).length>1);}
   function visibleId(chat){const id=assignments[chat]||pending.get(chat);return listed().some(p=>p.id===id)?id:null;}
+  function chatMatchesQuery(chat,q){
+    if(!q)return true;
+    return (chat.title||'').toLowerCase().includes(q)
+      ||(chat.messages||[]).some(m=>(m.content||'').toLowerCase().includes(q)
+        ||(m.annotations||[]).some(a=>(a.quote||'').toLowerCase().includes(q)||(a.comment||'').toLowerCase().includes(q)));
+  }
   function signal(){window.dispatchEvent(new CustomEvent('gpt-projects-changed'));}
   function ingest(data){
     const next=JSON.stringify({projects:data.projects,assignments:data.assignments});
     if(next===signature)return;
     signature=next;projects=data.projects;assignments=data.assignments||{};
     for(const [chat,id] of pending)if(assignments[chat]===id)pending.delete(chat);
+    const listedIds=new Set(listed().map(p=>p.id));
+    let expChanged=false;
+    for(const id of [...expanded])if(!listedIds.has(id)){expanded.delete(id);expChanged=true;}
+    if(expChanged)persistExpanded();
     if(selected&&!project(selected)){selected=null;persist();}
     render();signal();
   }
@@ -42,22 +55,111 @@
     loading=a.api('/api/projects').then(data=>{if(revision===assignmentRevision)ingest(data);}).finally(()=>{loading=null;});
     return loading;
   }
+  function toggleExpand(id){
+    if(expanded.has(id))expanded.delete(id);
+    else expanded.add(id);
+    persistExpanded();
+    navSignature='';
+    render();
+  }
   function choose(id){
+    if(id&&!expanded.has(id)){expanded.add(id);persistExpanded();}
     selected=id;persist();navSignature='';render();
     window.dispatchEvent(new CustomEvent('gpt-project-navigate'));
     w.setViewProject?.(id);
   }
+  function clearSelection(){
+    if(!selected)return;
+    selected=null;persist();navSignature='';render();
+    w.setViewProject?.(null);
+  }
+  function openProjectChat(chatId){
+    if(onSelectChat)onSelectChat(chatId);
+    else window.dispatchEvent(new CustomEvent('gpt-open-source',{detail:{chat_id:chatId}}));
+  }
   function render(){
-    const stamp=JSON.stringify([selected,listed().map(p=>[p.id,p.name,chats.filter(c=>(assignments[c.id]||pending.get(c.id))===p.id).length,busy.size?chats.filter(c=>(assignments[c.id]||pending.get(c.id))===p.id&&busy.has(c.id)).length:0])]);
+    const listedProjects=listed();
+    const q=searchQuery.trim().toLowerCase();
+    const stamp=JSON.stringify([
+      selected,activeId,q,[...expanded].sort(),
+      listedProjects.map(p=>{
+        const members=chats.filter(c=>(assignments[c.id]||pending.get(c.id))===p.id);
+        const shown=q?members.filter(c=>chatMatchesQuery(c,q)):members;
+        return [p.id,p.name,members.length,shown.map(c=>[c.id,c.title,!!c.pinned,busy.has(c.id),unread.has(c.id),errored.has(c.id)])];
+      }),
+    ]);
     if(stamp!==navSignature){
       navSignature=stamp;$('project-list').replaceChildren();
-      for(const p of listed()){
-        const members=chats.filter(c=>(assignments[c.id]||pending.get(c.id))===p.id),working=members.filter(c=>busy.has(c.id)).length;
-        const row=el('button',undefined,'project-nav-row'+(selected===p.id?' active':''));
-        row.dataset.projectId=p.id;row.title=p.root;row.append(el('span',p.name),el('small',working?working+' 작업 중':String(members.length)));
-        row.onclick=()=>choose(p.id);$('project-list').append(row);
+      for(const p of listedProjects){
+        const members=chats.filter(c=>(assignments[c.id]||pending.get(c.id))===p.id);
+        const shown=q?members.filter(c=>chatMatchesQuery(c,q)):members;
+        const working=members.filter(c=>busy.has(c.id)).length;
+        const isExpanded=q?shown.length>0:expanded.has(p.id);
+        const hasActiveChild=!!activeId&&members.some(c=>c.id===activeId);
+
+        const group=el('div',undefined,'project-group'+(isExpanded?' is-expanded':'')+(hasActiveChild?' has-active-chat':''));
+        const head=el('div',undefined,'project-row-head'+(selected===p.id&&!activeId?' is-active-home':''));
+
+        const toggle=el('button',undefined,'project-toggle');
+        toggle.type='button';
+        toggle.innerHTML='<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.2 2.5 7.8 6l-3.6 3.5"/></svg>';
+        toggle.setAttribute('aria-expanded',String(isExpanded));
+        toggle.setAttribute('aria-label',p.name+(isExpanded?' 대화 접기':' 대화 펼치기'));
+        toggle.title=isExpanded?'접기':'펼치기';
+        toggle.onclick=e=>{e.stopPropagation();toggleExpand(p.id);};
+
+        const row=el('button',undefined,'project-nav-row'+(selected===p.id&&!activeId?' active':''));
+        row.type='button';
+        row.dataset.projectId=p.id;row.title=p.root;
+        const countLabel=working?(working+' 작업 중'):(q?`${shown.length}/${members.length}`:String(members.length));
+        row.append(el('span',p.name),el('small',countLabel));
+        row.onclick=()=>choose(p.id);
+
+        const addBtn=el('button','＋','project-add-chat');
+        addBtn.type='button';
+        addBtn.title=p.name+'에서 새 채팅';
+        addBtn.setAttribute('aria-label',p.name+'에서 새 채팅');
+        addBtn.onclick=e=>{e.stopPropagation();choose(p.id);setTimeout(()=>document.getElementById('prompt')?.focus(),0);};
+
+        head.append(toggle,row,addBtn);
+        group.append(head);
+
+        if(isExpanded){
+          const list=el('div',undefined,'project-chat-list');
+          list.setAttribute('role','group');
+          list.setAttribute('aria-label',p.name+' 대화 목록');
+          if(!shown.length){
+            list.append(el('p','대화 없음','project-chat-empty'));
+          }else{
+            for(const chat of shown){
+              const chatRow=el('div',undefined,'chat-row project-chat-row'+(chat.id===activeId?' active':''));
+              chatRow.dataset.chatId=chat.id;
+              const btn=el('button',chat.title);
+              btn.type='button';
+              btn.title=chat.title;
+              btn.setAttribute('aria-label',chat.title);
+              if(chat.pinned){const pin=el('span','⌖','chat-pin');pin.setAttribute('aria-hidden','true');btn.prepend(pin);}
+              if(chat.id===activeId)btn.setAttribute('aria-current','page');
+              btn.onclick=()=>openProjectChat(chat.id);
+              chatRow.append(btn);
+              if(busy.has(chat.id)||unread.has(chat.id)||errored.has(chat.id)){
+                const st=el('span',undefined,'chat-indicator '+(busy.has(chat.id)?'generating':errored.has(chat.id)?'failed':'complete'));
+                st.title=busy.has(chat.id)?'생성 중':errored.has(chat.id)?'오류':'새 응답';
+                st.setAttribute('role','status');st.setAttribute('aria-label',st.title);
+                chatRow.append(st);
+              }
+              const more=el('button','⋯','chat-more');
+              more.type='button';more.title='채팅 관리';
+              more.setAttribute('aria-label',chat.title+' 더 보기');more.setAttribute('aria-haspopup','menu');
+              more.onclick=e=>{e.stopPropagation();window.GPTChatActions?.openFor(chat.id,more);};
+              chatRow.append(more);
+              list.append(chatRow);
+            }
+          }
+          group.append(list);
+        }
+        $('project-list').append(group);
       }
-      $('project-all').classList.toggle('active',!selected);
     }
     const p=project(selected),show=!activeId&&!!p;
     home.hidden=!show;$('welcome').hidden=!!activeId||show;
@@ -145,20 +247,43 @@
   }
   $('project-create').onclick=()=>openSettings();$('project-edit').onclick=()=>openSettings(project(selected));$('project-form-close').onclick=()=>modal.close();
   $('project-move-close').onclick=()=>move.close();$('project-import-close').onclick=()=>importDialog.close();
-  $('project-all').onclick=()=>choose(null);$('project-new-chat').onclick=()=>window.dispatchEvent(new CustomEvent('gpt-project-new-chat'));
+  $('project-new-chat').onclick=()=>window.dispatchEvent(new CustomEvent('gpt-project-new-chat'));
   $('project-files').onclick=()=>{w.setViewProject?.(selected);w.open(true);w.selectTab('files');};
   $('project-add-chats').onclick=importChats;
   const controller=window.GPTProjects={
-    get selectedProject(){return selected;},get ready(){return ready;},get listedProjects(){return listed();},get:project,refresh,assign,openSettings,moveChat,choose,
+    get selectedProject(){return selected;},get ready(){return ready;},get listedProjects(){return listed();},get:project,refresh,assign,openSettings,moveChat,choose,clearSelection,toggleExpand,
     projectForChat(id){return id?(pending.get(id)||assignments[id]||null):selected;},
     adoptChat(id, preferred = null){
       const target = (preferred && listed().some(p => p.id === preferred)) ? preferred : selected;
       if(target)pending.set(id,target);
     },
     async ensureMembership(id){if(pending.has(id)){try{await assign(id,pending.get(id));}catch(error){pending.delete(id);throw error;}}},
-    visibleChats(rows){return selected?rows.filter(c=>(pending.get(c.id)||assignments[c.id])===selected):rows;},
-    selectForChat(id){if(selected&&id&&(pending.get(id)||assignments[id])!==selected){selected=visibleId(id);persist();navSignature='';}},
-    update(rows,current,busyIds){chats=rows;activeId=current;busy=new Set(busyIds);render();},
+    // Default sidebar chat list ALWAYS shows standalone chats (never listed-project chats),
+    // even while a project chat or Persistent chat is open.
+    visibleChats(rows){return rows.filter(c=>!visibleId(c.id));},
+    selectForChat(id){
+      if(!id)return;
+      const pid=visibleId(id);
+      if(pid){
+        if(lastExpandedForChat!==id){
+          lastExpandedForChat=id;
+          if(!expanded.has(pid)){expanded.add(pid);persistExpanded();}
+        }
+        if(selected!==pid){selected=pid;persist();}
+        navSignature='';
+      }else if(selected){
+        lastExpandedForChat=null;
+        selected=null;persist();navSignature='';
+      }
+    },
+    update(rows,current,busyIds,opts={}){
+      chats=rows;activeId=current;busy=new Set(busyIds);
+      unread=opts.unread instanceof Set?opts.unread:new Set();
+      errored=opts.chatErrors instanceof Map?new Set(opts.chatErrors.keys()):new Set();
+      searchQuery=typeof opts.query==='string'?opts.query:'';
+      if(typeof opts.onSelect==='function')onSelectChat=opts.onSelect;
+      render();
+    },
     chatTitle(id){return chats.find(c=>c.id===id)?.title||'';}
   };
   const ready=a.ready.then(enabled=>enabled?refresh():false).catch(error=>{w.notice(error.message);return false;});

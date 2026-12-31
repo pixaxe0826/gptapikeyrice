@@ -219,12 +219,12 @@
   function renderSidebar() {
     const busyIds=chats.filter(chat=>isBusy(chat)).map(chat=>chat.id);
     const normalChats=chats.filter(chat=>!chat.archived).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||Date.parse(b.updated_at)-Date.parse(a.updated_at));
-    window.GPTProjects?.update(normalChats,activeId,busyIds);
-    window.GPTChatActions?.update(chats,activeId,busyIds);
-    const scopedChats=window.GPTProjects?.visibleChats(normalChats)||normalChats;
     const rawQuery=($("chat-search")?.value||"").trim();
     const query=rawQuery.toLowerCase();
     if($("chat-search-clear"))$("chat-search-clear").hidden=!rawQuery;
+    window.GPTProjects?.update(normalChats,activeId,busyIds,{query,unread,chatErrors,onSelect:selectChat});
+    window.GPTChatActions?.update(chats,activeId,busyIds);
+    const scopedChats=window.GPTProjects?.visibleChats(normalChats)||normalChats;
     const visibleChats=query
       ? scopedChats.filter(chat=>
           (chat.title||"").toLowerCase().includes(query)
@@ -1992,7 +1992,7 @@
     } catch (error) { showError(error.message); }
   });
 
-  $("new-chat").addEventListener("click", newChat);
+  $("new-chat").addEventListener("click", () => { window.GPTProjects?.clearSelection?.(); newChat(); });
   window.addEventListener('gpt-project-navigate',newChat);
   window.addEventListener('gpt-project-new-chat',newChat);
   window.addEventListener('gpt-projects-changed',()=>{rememberDraft();window.GPTProjects?.selectForChat(activeId);renderConversation();});
@@ -2050,7 +2050,7 @@
   });
   document.addEventListener("keydown", event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
-      event.preventDefault(); newChat();
+      event.preventDefault(); window.GPTProjects?.clearSelection?.(); newChat();
     }
   });
   $("stop").addEventListener("click", async () => {

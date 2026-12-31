@@ -112,7 +112,7 @@ kbd { margin-left: auto; color: var(--faint); font-size: 11px; font-family: inhe
 .message-edit-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .message-edit-actions button { padding: 7px 13px; border-radius: 8px; font-size: var(--font-sm); font-weight: 500; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); }
 .message-edit-actions .primary-button { border: 0; background: var(--accent); color: var(--accent-text); }
-.chat-list { flex: 1; overflow-y: auto; min-height: 60px; }
+.chat-list { flex: 1 1 120px; overflow-y: auto; min-height: 110px; }
 .empty-history { margin: 14px 10px; font-size: var(--font-sm); color: var(--muted); line-height: 1.7; }
 .chat-row { display: flex; align-items: center; border-radius: 8px; margin: 2px 0; }
 .chat-row.active { background: var(--hover); }

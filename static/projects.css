@@ -1,15 +1,29 @@
-.project-navigation { margin: 18px 0 0; max-height: 35vh; display: flex; flex-direction: column; min-height: 65px; }
-.project-navigation-heading { display: flex; justify-content: space-between; align-items: center; padding: 0 10px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.project-navigation { margin: 12px 0 0; max-height: 28vh; display: flex; flex-direction: column; min-height: 36px; flex-shrink: 1; }
+.project-navigation-heading { display: flex; justify-content: space-between; align-items: center; padding: 0 10px 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .project-navigation-heading button { background: none; border: 0; color: var(--muted); font-size: 20px; padding: 0 5px; border-radius: 6px; }
 .project-navigation-heading button:hover { color: var(--text); background: var(--hover); }
-#project-list { overflow: auto; }
-.project-nav-row { width: 100%; display: flex; align-items: center; gap: 6px; border: 0; border-radius: 8px; background: transparent; padding: 10px; color: var(--muted); font-size: var(--font-ui); text-align: left; }
+#project-list { overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.project-group { display: flex; flex-direction: column; }
+.project-row-head { display: flex; align-items: center; gap: 2px; border-radius: 8px; padding: 0 2px; }
+.project-row-head:hover { background: var(--hover); }
+.project-row-head.is-active-home { background: var(--hover); }
+.project-toggle { flex-shrink: 0; width: 24px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.project-toggle svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.14s ease; }
+.project-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.project-toggle:hover { color: var(--text); background: var(--surface-2); }
+.project-nav-row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; border: 0; border-radius: 7px; background: transparent; padding: 7px 6px 7px 2px; color: var(--muted); font-size: var(--font-ui); text-align: left; cursor: pointer; }
 .project-nav-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .project-nav-row small { font-size: 11.5px; color: var(--faint); white-space: nowrap; }
-.project-nav-row:hover, .project-nav-row.active, .project-all.active { background: var(--hover); color: var(--text); font-weight: 600; }
-.project-all { background: transparent; border: 0; border-radius: 8px; text-align: left; color: var(--muted); font-size: var(--font-ui); padding: 9px 10px; margin-top: 4px; }
-.project-all:hover { background: var(--hover); color: var(--text); }
-.project-navigation + .sidebar-label { margin-top: 18px; }
+.project-row-head:hover .project-nav-row, .project-nav-row.active, .project-group.has-active-chat > .project-row-head .project-nav-row { color: var(--text); font-weight: 600; }
+.project-add-chat { flex-shrink: 0; width: 24px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 14px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; opacity: 0; cursor: pointer; }
+.project-row-head:hover .project-add-chat, .project-row-head:focus-within .project-add-chat, .project-row-head.is-active-home .project-add-chat { opacity: 1; }
+.project-add-chat:hover { color: var(--text); background: var(--surface-2); }
+.project-chat-list { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px 13px; padding-left: 8px; border-left: 1px solid var(--line); }
+.project-chat-row { margin: 1px 0; }
+.project-chat-row > button:first-child { padding-top: 7px; padding-bottom: 7px; font-size: var(--font-sm); }
+.project-chat-empty { margin: 4px 8px; font-size: 12px; color: var(--faint); }
+.project-navigation + .sidebar-search { margin-top: 10px; }
+.project-navigation + .sidebar-label { margin-top: 14px; }
 .chat-move { border: 0; background: none; color: var(--muted); padding: 7px 4px; font-size: 15px; opacity: 0; }
 .chat-move:hover { color: var(--text); }
 .chat-row:hover .chat-move, .chat-move:focus-visible { opacity: 1; }
