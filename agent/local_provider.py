@@ -8,6 +8,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import re
+import shlex
+import subprocess
 import threading
 import time
 from urllib import error, request
@@ -36,7 +38,21 @@ DEFAULT_CONFIG = {
     'lightweight_tools': True,
     'send_reasoning_effort': False,
     'default_model': '',
+    # On-demand V100 model loading (odyssey -> V100 signal)
+    'on_demand_load': False,
+    'auto_load_on_select': True,
+    'loader_mode': 'ssh',  # 'ssh' | 'http' | 'poll_only'
+    'ssh_target': '',
+    'ssh_port': 22,
+    'ssh_identity_file': '',
+    'ssh_load_command': '',
+    'ssh_unload_command': '',
+    'control_url': '',
+    'control_unload_url': '',
+    'load_timeout_seconds': 300,
+    'catalog_models': [],
 }
+SSH_TARGET_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._@:\[\]-]{0,159}$')
 
 # Compact core tool subset for local models so schema size stays small and tool-call accuracy stays high.
 LOCAL_LIGHTWEIGHT_TOOLS = frozenset({
@@ -126,7 +142,7 @@ def validate_local_config(body, *, base=None):
         if not 15 <= sec <= 1800:
             raise APIError('요청 타임아웃은 15~1800초 사이로 입력하세요.')
         cfg['timeout_seconds'] = sec
-    for flag in ('enable_tools', 'lightweight_tools', 'send_reasoning_effort'):
+    for flag in ('enable_tools', 'lightweight_tools', 'send_reasoning_effort', 'on_demand_load', 'auto_load_on_select'):
         if flag in body:
             if type(body[flag]) is not bool:
                 raise APIError(f'{flag} 설정을 확인하세요.')
@@ -140,17 +156,650 @@ def validate_local_config(body, *, base=None):
             except ValueError as exc:
                 raise APIError(str(exc)) from None
         cfg['default_model'] = dm
+    if 'loader_mode' in body:
+        lmode = body['loader_mode']
+        if lmode not in ('ssh', 'http', 'poll_only'):
+            raise APIError('신호 전송 방식은 ssh, http, poll_only 중 하나여야 합니다.')
+        cfg['loader_mode'] = lmode
+    if 'ssh_target' in body:
+        target = str(body['ssh_target'] or '').strip()
+        if target and not SSH_TARGET_RE.fullmatch(target):
+            raise APIError('SSH 대상 형식을 확인하세요. 예: v100 또는 user@192.168.0.50')
+        cfg['ssh_target'] = target
+    if 'ssh_port' in body:
+        try:
+            port = int(body['ssh_port'])
+        except (TypeError, ValueError):
+            raise APIError('SSH 포트를 정수로 입력하세요.') from None
+        if not 1 <= port <= 65535:
+            raise APIError('SSH 포트는 1~65535 사이로 입력하세요.')
+        cfg['ssh_port'] = port
+    if 'ssh_identity_file' in body:
+        ident = str(body['ssh_identity_file'] or '').strip()
+        if ident and (len(ident) > 512 or ident.startswith('-') or any(ord(ch) < 32 for ch in ident)):
+            raise APIError('SSH 키 파일 경로 형식을 확인하세요.')
+        cfg['ssh_identity_file'] = ident
+    for cmd_key in ('ssh_load_command', 'ssh_unload_command'):
+        if cmd_key in body:
+            cmd = str(body[cmd_key] or '').strip()
+            if cmd and (len(cmd) > 1024 or any(ch in cmd for ch in ('\x00', '\r', '\n'))):
+                raise APIError('SSH 명령은 1024자 이하의 한 줄 명령으로 입력하세요.')
+            cfg[cmd_key] = cmd
+    for url_key in ('control_url', 'control_unload_url'):
+        if url_key in body:
+            raw_u = str(body[url_key] or '').strip()
+            cfg[url_key] = normalize_base_url(raw_u) if raw_u else ''
+    if 'load_timeout_seconds' in body:
+        try:
+            lt = int(body['load_timeout_seconds'])
+        except (TypeError, ValueError):
+            raise APIError('로딩 대기 시간을 초 단위 정수로 입력하세요.') from None
+        if not 15 <= lt <= 1800:
+            raise APIError('로딩 대기 시간은 15~1800초 사이로 입력하세요.')
+        cfg['load_timeout_seconds'] = lt
+    if 'catalog_models' in body:
+        cfg['catalog_models'] = normalize_catalog_models(body['catalog_models'])
     return cfg
 
 
+def normalize_catalog_models(value) -> list[dict]:
+    """Parse catalog models from list[dict|str] or newline-delimited 'model_id|context_window' text."""
+    if value is None or value == '':
+        return []
+    raw_items = value.splitlines() if isinstance(value, str) else value
+    if not isinstance(raw_items, list):
+        raise APIError('모델 카탈로그 형식을 확인하세요.')
+    out = []
+    seen = set()
+    for item in raw_items:
+        raw_id = ''
+        ctx = None
+        if isinstance(item, str):
+            line = item.split('#', 1)[0].strip()
+            if not line:
+                continue
+            if '|' in line:
+                raw_id, ctx_part = [p.strip() for p in line.split('|', 1)]
+                if ctx_part:
+                    try:
+                        ctx = int(ctx_part)
+                    except ValueError:
+                        raise APIError(f'모델 카탈로그 컨텍스트 숫자 오류: {line}') from None
+            else:
+                raw_id = line
+        elif isinstance(item, dict):
+            raw_id = str(item.get('id') or item.get('raw_id') or '').strip()
+            if item.get('context_window') is not None and item.get('context_window') != '':
+                try:
+                    ctx = int(item['context_window'])
+                except (TypeError, ValueError):
+                    raise APIError('모델 카탈로그 컨텍스트 크기는 정수여야 합니다.') from None
+        else:
+            continue
+        if not raw_id:
+            continue
+        clean_id = strip_local_prefix(raw_id)
+        try:
+            validate_model(LOCAL_PREFIX + clean_id)
+        except ValueError as exc:
+            raise APIError(f'잘못된 로컬 모델 이름({raw_id}): {exc}') from None
+        if ctx is not None and not 2048 <= ctx <= 1_048_576:
+            raise APIError(f'모델({clean_id}) 컨텍스트 크기는 2,048~1,048,576 사이여야 합니다.')
+        key = clean_id.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = {'id': clean_id}
+        if ctx is not None:
+            entry['context_window'] = ctx
+        out.append(entry)
+        if len(out) >= 50:
+            break
+    return out
+
+
+def _model_matches(target_raw: str, live_raw_ids: list[str]) -> bool:
+    want = strip_local_prefix(target_raw).strip().lower()
+    if not want:
+        return bool(live_raw_ids)
+    for item in live_raw_ids:
+        live = strip_local_prefix(item).strip().lower()
+        if not live:
+            continue
+        if live == want or live.endswith('/' + want) or want.endswith('/' + live):
+            return True
+    return False
+
+
+class LocalModelLoader:
+    """On-demand V100 model loader: signals V100 over SSH or HTTP and polls until ready."""
+
+    def __init__(self, owner: 'LocalAIModels'):
+        self.owner = owner
+        self.lock = threading.RLock()
+        self.generation = 0
+        self.state = 'idle'  # idle | unloaded | loading | ready | unloading | error
+        self.target_model = ''
+        self.loaded_models: list[str] = []
+        self.started_at = 0.0
+        self.finished_at = 0.0
+        self.last_probe_at = 0.0
+        self.message = ''
+        self.error = ''
+        self.log_lines: list[str] = []
+        self._cancel_event: threading.Event | None = None
+        self._proc: subprocess.Popen | None = None
+        self._thread: threading.Thread | None = None
+        self.poll_interval = 1.0  # seconds; overridable in tests
+
+    def is_loading_or_unloading(self) -> bool:
+        with self.lock:
+            return self.state in ('loading', 'unloading')
+
+    def _can_load(self, cfg: dict) -> bool:
+        mode = cfg.get('loader_mode', 'ssh')
+        if mode == 'ssh':
+            return bool(cfg.get('ssh_target') and cfg.get('ssh_load_command'))
+        if mode == 'http':
+            return bool(cfg.get('control_url'))
+        return mode == 'poll_only'
+
+    def _can_unload(self, cfg: dict) -> bool:
+        mode = cfg.get('loader_mode', 'ssh')
+        if mode == 'ssh':
+            return bool(cfg.get('ssh_target') and cfg.get('ssh_unload_command'))
+        if mode == 'http':
+            return bool(cfg.get('control_unload_url') or cfg.get('control_url'))
+        return False
+
+    def _normalize_target(self, model: str | None, cfg: dict) -> tuple[str, str]:
+        raw = strip_local_prefix(model or '').strip()
+        if not raw:
+            if cfg.get('default_model'):
+                raw = cfg['default_model']
+            elif cfg.get('catalog_models'):
+                raw = cfg['catalog_models'][0]['id']
+            elif self.target_model:
+                raw = strip_local_prefix(self.target_model)
+        if not raw:
+            return '', ''
+        full = LOCAL_PREFIX + raw
+        validate_model(full)
+        return full, raw
+
+    def _snapshot_locked(self, cfg: dict, requested_model: str = '') -> dict:
+        target = requested_model or self.target_model
+        raw_target = strip_local_prefix(target) if target else ''
+        live_raw = [strip_local_prefix(m) for m in self.loaded_models]
+        matched = bool(raw_target and _model_matches(raw_target, live_raw)) if raw_target else bool(live_raw)
+        elapsed = 0.0
+        if self.state in ('loading', 'unloading') and self.started_at > 0:
+            elapsed = round(max(0.0, time.monotonic() - self.started_at), 1)
+        elif self.finished_at > self.started_at > 0:
+            elapsed = round(self.finished_at - self.started_at, 1)
+
+        if not cfg.get('enabled'):
+            effective_state = 'disabled'
+            ready = False
+        elif not cfg.get('on_demand_load') and self.state not in ('loading', 'unloading'):
+            effective_state = 'ready' if matched else 'idle'
+            ready = True
+        elif self.state in ('loading', 'unloading'):
+            if self.state == 'loading' and target and self.target_model and target.lower() != self.target_model.lower():
+                effective_state = 'loading'
+                ready = False
+            else:
+                effective_state = self.state
+                ready = False
+        elif matched:
+            effective_state = 'ready'
+            ready = True
+        elif self.state == 'error' and (not target or target.lower() == self.target_model.lower()):
+            effective_state = 'error'
+            ready = False
+        else:
+            effective_state = 'unloaded'
+            ready = False
+
+        return {
+            'enabled': bool(cfg.get('enabled')),
+            'on_demand_load': bool(cfg.get('on_demand_load')),
+            'auto_load_on_select': bool(cfg.get('auto_load_on_select', True)),
+            'loader_mode': cfg.get('loader_mode', 'ssh'),
+            'can_load': self._can_load(cfg),
+            'can_unload': self._can_unload(cfg),
+            'model': target,
+            'target_model': self.target_model,
+            'state': effective_state,
+            'ready': ready,
+            'loaded_models': list(self.loaded_models),
+            'message': self.message,
+            'error': self.error if effective_state == 'error' else '',
+            'log_tail': '\n'.join(self.log_lines[-6:]),
+            'elapsed_seconds': elapsed,
+        }
+
+    def _probe_live(self, cfg: dict, timeout: float = 2.5) -> tuple[bool, list[dict]]:
+        try:
+            items, _ = self.owner._fetch_models_from(cfg['base_url'], self.owner.api_key(), timeout=timeout)
+            return True, items
+        except APIError:
+            return False, []
+
+    def _update_loaded_from_items(self, items: list[dict]):
+        ids = [m['id'] for m in items]
+        with self.lock:
+            self.loaded_models = ids
+            self.last_probe_at = time.monotonic()
+        # Keep owner cache fresh with merged catalog entries
+        self.owner._store_live_cache(items)
+
+    def status(self, model: str | None = None, *, probe: bool = True, force_probe: bool = False) -> dict:
+        cfg = self.owner.load()
+        try:
+            full_model, raw_model = self._normalize_target(model, cfg)
+        except ValueError as exc:
+            raise APIError(str(exc)) from None
+
+        with self.lock:
+            if not cfg.get('enabled'):
+                return self._snapshot_locked(cfg, full_model)
+            if self.state in ('loading', 'unloading'):
+                return self._snapshot_locked(cfg, full_model)
+            should_probe = probe and (force_probe or (time.monotonic() - self.last_probe_at >= 1.5))
+
+        if should_probe:
+            ok, items = self._probe_live(cfg, timeout=2.5)
+            with self.lock:
+                self.last_probe_at = time.monotonic()
+                if ok:
+                    self.loaded_models = [m['id'] for m in items]
+                    self.owner._store_live_cache(items)
+                    if full_model and _model_matches(raw_model, [m['raw_id'] for m in items]):
+                        if self.state == 'error' and self.target_model.lower() == full_model.lower():
+                            self.error = ''
+                        self.state = 'ready'
+                        self.target_model = full_model
+                        if not self.message or '로딩' in self.message or '언로드' in self.message:
+                            self.message = f'{raw_model} 준비 완료'
+                    elif self.state == 'ready':
+                        self.state = 'unloaded'
+                        self.message = ''
+                else:
+                    self.loaded_models = []
+                    if self.state == 'ready':
+                        self.state = 'unloaded'
+                        self.message = ''
+
+        with self.lock:
+            return self._snapshot_locked(cfg, full_model)
+
+    def _build_ssh_argv(self, cfg: dict, remote_cmd: str) -> list[str]:
+        argv = [
+            'ssh',
+            '-o', 'BatchMode=yes',
+            '-o', 'ConnectTimeout=10',
+            '-o', 'StrictHostKeyChecking=accept-new',
+        ]
+        port = int(cfg.get('ssh_port') or 22)
+        if port != 22:
+            argv += ['-p', str(port)]
+        ident = (cfg.get('ssh_identity_file') or '').strip()
+        if ident:
+            argv += ['-i', str(Path(ident).expanduser())]
+        argv += ['--', cfg['ssh_target'], remote_cmd]
+        return argv
+
+    def _render_command(self, template: str, raw_model: str) -> str:
+        if '{model}' in template:
+            return template.replace('{model}', shlex.quote(raw_model))
+        return template
+
+    def _append_log(self, gen: int, line: str):
+        text = line.strip()
+        if not text:
+            return
+        with self.lock:
+            if gen != self.generation:
+                return
+            self.log_lines.append(text[:300])
+            if len(self.log_lines) > 20:
+                self.log_lines = self.log_lines[-20:]
+
+    def _cancel_locked(self, next_state: str = 'unloaded', next_message: str = ''):
+        self.generation += 1
+        if self._cancel_event:
+            self._cancel_event.set()
+            self._cancel_event = None
+        proc = self._proc
+        self._proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        self.state = next_state
+        if next_message:
+            self.message = next_message
+
+    def cancel(self) -> dict:
+        cfg = self.owner.load()
+        with self.lock:
+            self._cancel_locked(next_state='unloaded', next_message='로컬 모델 로딩을 취소했습니다.')
+            self.error = ''
+            return self._snapshot_locked(cfg, self.target_model)
+
+    def close(self):
+        with self.lock:
+            self._cancel_locked(next_state='idle', next_message='')
+
+    def start_load(self, model: str | None = None, *, force: bool = False) -> dict:
+        cfg = self.owner.load()
+        if not cfg.get('enabled') or not cfg.get('base_url'):
+            raise APIError('먼저 설정 → 공급자 키에서 로컬 AI 서버를 활성화하세요.', 400)
+        try:
+            full_model, raw_model = self._normalize_target(model, cfg)
+        except ValueError as exc:
+            raise APIError(str(exc)) from None
+        if not full_model:
+            raise APIError('로딩할 로컬 모델을 선택하거나 카탈로그에 등록하세요.', 400)
+
+        with self.lock:
+            if not force and self.state == 'loading' and self.target_model.lower() == full_model.lower():
+                return self._snapshot_locked(cfg, full_model)
+
+        # Quick readiness check before sending a redundant load signal
+        if not force:
+            ok, items = self._probe_live(cfg, timeout=2.0)
+            if ok:
+                self._update_loaded_from_items(items)
+                if _model_matches(raw_model, [m['raw_id'] for m in items]):
+                    with self.lock:
+                        self.state = 'ready'
+                        self.target_model = full_model
+                        self.error = ''
+                        self.message = f'{raw_model} 이미 준비 완료 상태입니다.'
+                        self.finished_at = time.monotonic()
+                        return self._snapshot_locked(cfg, full_model)
+
+        mode = cfg.get('loader_mode', 'ssh')
+        if mode == 'ssh' and (not cfg.get('ssh_target') or not cfg.get('ssh_load_command')):
+            raise APIError('SSH 대상과 모델 로드 명령을 설정 → 공급자 키 → 로컬 AI 서버에서 먼저 입력하세요.', 400)
+        if mode == 'http' and not cfg.get('control_url'):
+            raise APIError('HTTP 로드 제어 URL을 설정 → 공급자 키 → 로컬 AI 서버에서 먼저 입력하세요.', 400)
+
+        with self.lock:
+            self._cancel_locked(next_state='loading')
+            gen = self.generation
+            cancel_ev = threading.Event()
+            self._cancel_event = cancel_ev
+            self.target_model = full_model
+            self.started_at = time.monotonic()
+            self.finished_at = 0.0
+            self.error = ''
+            self.log_lines = []
+            self.message = (
+                f'V100 서버({cfg["ssh_target"]})로 {raw_model} SSH 로딩 신호 전송 중…'
+                if mode == 'ssh'
+                else (
+                    f'V100 제어 API로 {raw_model} 로딩 신호 전송 중…'
+                    if mode == 'http'
+                    else f'{raw_model} 서버 준비 상태 대기 중…'
+                )
+            )
+            t = threading.Thread(
+                target=self._run_load_worker,
+                args=(gen, cfg, full_model, raw_model, cancel_ev),
+                daemon=True,
+                name=f'local-ai-load-{gen}',
+            )
+            self._thread = t
+            t.start()
+            return self._snapshot_locked(cfg, full_model)
+
+    def _run_load_worker(self, gen: int, cfg: dict, full_model: str, raw_model: str, cancel_ev: threading.Event):
+        mode = cfg.get('loader_mode', 'ssh')
+        timeout_sec = int(cfg.get('load_timeout_seconds') or 300)
+        deadline = time.monotonic() + timeout_sec
+        trigger_err = [None]
+        trigger_done = threading.Event()
+        api_key = self.owner.api_key()
+
+        def trigger_ssh():
+            try:
+                remote_cmd = self._render_command(cfg['ssh_load_command'], raw_model)
+                argv = self._build_ssh_argv(cfg, remote_cmd)
+                proc = subprocess.Popen(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                )
+                with self.lock:
+                    if gen != self.generation or cancel_ev.is_set():
+                        proc.terminate()
+                        return
+                    self._proc = proc
+                    self.message = f'SSH 로딩 신호 전송 완료 · V100에서 {raw_model} 준비 대기 중…'
+                assert proc.stdout is not None
+                try:
+                    for line in proc.stdout:
+                        if cancel_ev.is_set():
+                            break
+                        self._append_log(gen, line)
+                finally:
+                    try:
+                        proc.stdout.close()
+                    except OSError:
+                        pass
+                rc = proc.wait()
+                with self.lock:
+                    if self._proc is proc:
+                        self._proc = None
+                if rc != 0 and not cancel_ev.is_set():
+                    with self.lock:
+                        tail = self.log_lines[-1] if self.log_lines else ''
+                    trigger_err[0] = f'SSH 로드 명령 실패 (종료 코드 {rc})' + (f': {tail}' if tail else '')
+            except FileNotFoundError:
+                trigger_err[0] = 'odyssey 호스트에서 ssh 실행 파일을 찾지 못했습니다.'
+            except OSError as exc:
+                trigger_err[0] = f'SSH 실행 오류: {exc}'
+            finally:
+                trigger_done.set()
+
+        def trigger_http():
+            try:
+                payload = json.dumps({
+                    'action': 'load',
+                    'model': raw_model,
+                    'full_model': full_model,
+                    'base_url': cfg['base_url'],
+                }, ensure_ascii=False).encode('utf-8')
+                headers = {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'User-Agent': 'GPTLocalAgent/2.0',
+                }
+                if api_key:
+                    headers['Authorization'] = 'Bearer ' + api_key
+                req = request.Request(cfg['control_url'], data=payload, method='POST', headers=headers)
+                opener = _build_opener()
+                with opener.open(req, timeout=max(30, timeout_sec)) as resp:
+                    raw_body = resp.read(65536).decode('utf-8', errors='replace')
+                if raw_body.strip():
+                    try:
+                        parsed = json.loads(raw_body)
+                        msg = parsed.get('message') or parsed.get('status') or ''
+                        if msg:
+                            self._append_log(gen, str(msg))
+                    except ValueError:
+                        self._append_log(gen, raw_body.strip()[:200])
+                with self.lock:
+                    if gen == self.generation and self.state == 'loading':
+                        self.message = f'V100 로딩 신호 수신 완료 · {raw_model} 준비 대기 중…'
+            except error.HTTPError as exc:
+                detail = ''
+                try:
+                    detail = exc.read(1024).decode('utf-8', errors='replace').strip()[:200]
+                except OSError:
+                    pass
+                exc.close()
+                trigger_err[0] = f'V100 제어 API 오류 (HTTP {exc.code})' + (f': {detail}' if detail else '')
+            except (error.URLError, OSError, TimeoutError):
+                trigger_err[0] = f'V100 제어 API({cfg["control_url"]})에 연결하지 못했습니다. SSH 터널을 확인하세요.'
+            finally:
+                trigger_done.set()
+
+        if mode == 'ssh':
+            threading.Thread(target=trigger_ssh, daemon=True, name=f'local-ai-ssh-{gen}').start()
+        elif mode == 'http':
+            threading.Thread(target=trigger_http, daemon=True, name=f'local-ai-http-{gen}').start()
+        else:
+            trigger_done.set()
+
+        # Poll inference endpoint until the requested model appears in /models
+        while not cancel_ev.is_set():
+            with self.lock:
+                if gen != self.generation:
+                    return
+            if trigger_err[0]:
+                # Before failing, check once whether the model actually came up anyway
+                ok, items = self._probe_live(cfg, timeout=2.0)
+                if ok and _model_matches(raw_model, [m['raw_id'] for m in items]):
+                    self._update_loaded_from_items(items)
+                    with self.lock:
+                        if gen == self.generation:
+                            self.state = 'ready'
+                            self.error = ''
+                            self.finished_at = time.monotonic()
+                            self.message = f'{raw_model} 준비 완료 · 바로 입력할 수 있습니다.'
+                    return
+                with self.lock:
+                    if gen == self.generation:
+                        self.state = 'error'
+                        self.error = trigger_err[0]
+                        self.message = trigger_err[0]
+                        self.finished_at = time.monotonic()
+                return
+
+            ok, items = self._probe_live(cfg, timeout=2.5)
+            if ok:
+                self._update_loaded_from_items(items)
+                if _model_matches(raw_model, [m['raw_id'] for m in items]):
+                    with self.lock:
+                        if gen == self.generation:
+                            self.state = 'ready'
+                            self.error = ''
+                            self.finished_at = time.monotonic()
+                            self.message = f'{raw_model} 로딩 완료 · 바로 입력할 수 있습니다.'
+                    return
+
+            if time.monotonic() >= deadline:
+                with self.lock:
+                    if gen == self.generation:
+                        self.state = 'error'
+                        self.error = f'{raw_model} 로딩이 {timeout_sec}초 내에 완료되지 않았습니다.'
+                        self.message = self.error
+                        self.finished_at = time.monotonic()
+                        proc = self._proc
+                        self._proc = None
+                        if proc is not None and proc.poll() is None:
+                            try:
+                                proc.terminate()
+                            except OSError:
+                                pass
+                return
+
+            cancel_ev.wait(self.poll_interval)
+
+    def unload(self, model: str | None = None) -> dict:
+        cfg = self.owner.load()
+        if not cfg.get('enabled'):
+            raise APIError('로컬 AI 서버가 비활성화되어 있습니다.', 400)
+        mode = cfg.get('loader_mode', 'ssh')
+        if not self._can_unload(cfg):
+            raise APIError('설정에서 모델 언로드 명령 또는 제어 URL을 먼저 입력하세요.', 400)
+        raw_model = strip_local_prefix(model or self.target_model or cfg.get('default_model') or '').strip()
+
+        with self.lock:
+            self._cancel_locked(next_state='unloading', next_message='V100 모델 언로드 신호 전송 중…')
+            self.error = ''
+
+        try:
+            if mode == 'ssh':
+                remote_cmd = self._render_command(cfg['ssh_unload_command'], raw_model)
+                argv = self._build_ssh_argv(cfg, remote_cmd)
+                res = subprocess.run(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    timeout=30,
+                )
+                if res.returncode != 0:
+                    detail = (res.stdout or '').strip().splitlines()[-1] if (res.stdout or '').strip() else ''
+                    raise APIError(f'SSH 언로드 명령 실패 (종료 코드 {res.returncode})' + (f': {detail[:180]}' if detail else ''), 502)
+            elif mode == 'http':
+                url = cfg.get('control_unload_url') or cfg['control_url']
+                payload = json.dumps({'action': 'unload', 'model': raw_model}, ensure_ascii=False).encode('utf-8')
+                headers = {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'User-Agent': 'GPTLocalAgent/2.0',
+                }
+                api_key = self.owner.api_key()
+                if api_key:
+                    headers['Authorization'] = 'Bearer ' + api_key
+                req = request.Request(url, data=payload, method='POST', headers=headers)
+                opener = _build_opener()
+                try:
+                    with opener.open(req, timeout=30) as resp:
+                        resp.read(8192)
+                except error.HTTPError as exc:
+                    exc.close()
+                    raise APIError(f'V100 언로드 API 오류 (HTTP {exc.code})', 502) from None
+                except (error.URLError, OSError, TimeoutError):
+                    raise APIError(f'V100 언로드 API({url})에 연결하지 못했습니다.', 502) from None
+        except subprocess.TimeoutExpired:
+            with self.lock:
+                self.state = 'error'
+                self.error = '언로드 명령이 30초 내에 완료되지 않았습니다.'
+            raise APIError(self.error, 504) from None
+        except APIError as exc:
+            with self.lock:
+                self.state = 'error'
+                self.error = exc.message
+            raise
+
+        with self.lock:
+            self.loaded_models = []
+            self.last_probe_at = time.monotonic()
+            self.state = 'unloaded'
+            self.error = ''
+            self.message = 'V100 모델을 언로드했습니다.'
+        self.owner.reset()
+        with self.lock:
+            return self._snapshot_locked(cfg, self.target_model)
+
+
 class LocalAIModels:
-    """Persistent configuration, encrypted optional API key, and /models discovery."""
+    """Persistent configuration, encrypted optional API key, /models discovery, and on-demand loader."""
 
     def __init__(self, data_dir: Path, key_store):
         self.path = Path(data_dir) / 'local-ai.json'
         self.key_store = key_store
         self.lock = threading.RLock()
         self.cache = None  # (timestamp, list[dict])
+        self.loader = LocalModelLoader(self)
+
+    def close(self):
+        self.loader.close()
 
     def load(self):
         with self.lock:
@@ -183,6 +832,7 @@ class LocalAIModels:
             **cfg,
             'configured': self.available(),
             'has_api_key': bool(self.key_store and self.key_store.path.exists()),
+            'loader': self.loader.status(probe=False),
         }
 
     def save(self, body):
@@ -284,6 +934,42 @@ class LocalAIModels:
             'models': models,
         }
 
+    def _merge_catalog_items(self, cfg: dict, live_items: list[dict]) -> list[dict]:
+        merged = []
+        seen = set()
+        for item in live_items:
+            entry = dict(item, loaded=True)
+            key = entry['id'].lower()
+            if key not in seen:
+                seen.add(key)
+                merged.append(entry)
+        for cat in cfg.get('catalog_models') or []:
+            raw_id = cat['id']
+            full_id = LOCAL_PREFIX + raw_id
+            if full_id.lower() in seen:
+                # Attach catalog context_window if server didn't report one
+                if isinstance(cat.get('context_window'), int):
+                    for m in merged:
+                        if m['id'].lower() == full_id.lower() and 'context_window' not in m:
+                            m['context_window'] = cat['context_window']
+                continue
+            seen.add(full_id.lower())
+            entry = {'id': full_id, 'provider': 'local', 'raw_id': raw_id, 'loaded': False}
+            if isinstance(cat.get('context_window'), int):
+                entry['context_window'] = cat['context_window']
+            merged.append(entry)
+        if cfg.get('default_model'):
+            dm_id = LOCAL_PREFIX + cfg['default_model']
+            if dm_id.lower() not in seen:
+                merged.insert(0, {'id': dm_id, 'provider': 'local', 'raw_id': cfg['default_model'], 'loaded': False})
+        return merged
+
+    def _store_live_cache(self, live_items: list[dict]):
+        cfg = self.load()
+        merged = self._merge_catalog_items(cfg, live_items)
+        with self.lock:
+            self.cache = (time.monotonic(), merged)
+
     def models(self, refresh=False):
         with self.lock:
             cfg = self.load()
@@ -292,17 +978,15 @@ class LocalAIModels:
             if not refresh and self.cache and time.monotonic() - self.cache[0] < 300:
                 return deepcopy(self.cache[1])
             self.cache = None
+        probe_timeout = 3.5 if cfg.get('on_demand_load') else 10.0
         try:
-            items, _ = self._fetch_models_from(cfg['base_url'], self.api_key(), timeout=10.0)
+            live_items, _ = self._fetch_models_from(cfg['base_url'], self.api_key(), timeout=probe_timeout)
         except APIError:
-            if cfg.get('default_model'):
-                items = [{'id': LOCAL_PREFIX + cfg['default_model'], 'provider': 'local', 'raw_id': cfg['default_model']}]
+            if cfg.get('catalog_models') or cfg.get('default_model') or cfg.get('on_demand_load'):
+                live_items = []
             else:
                 raise
-        if cfg.get('default_model'):
-            dm_id = LOCAL_PREFIX + cfg['default_model']
-            if not any(m['id'] == dm_id for m in items):
-                items.insert(0, {'id': dm_id, 'provider': 'local', 'raw_id': cfg['default_model']})
+        items = self._merge_catalog_items(cfg, live_items)
         with self.lock:
             self.cache = (time.monotonic(), items)
         return deepcopy(items)
@@ -311,8 +995,13 @@ class LocalAIModels:
         cfg = self.load()
         if model and self.cache:
             for item in self.cache[1]:
-                if item['id'] == model and isinstance(item.get('context_window'), int):
+                if item['id'].lower() == model.lower() and isinstance(item.get('context_window'), int):
                     return item['context_window']
+        if model:
+            want = strip_local_prefix(model).lower()
+            for cat in cfg.get('catalog_models') or []:
+                if cat['id'].lower() == want and isinstance(cat.get('context_window'), int):
+                    return cat['context_window']
         return int(cfg.get('context_window') or DEFAULT_CONFIG['context_window'])
 
 
@@ -664,6 +1353,8 @@ class LocalAITransport:
         cfg = self.local_models.load()
         if not cfg.get('enabled') or not cfg.get('base_url'):
             raise APIError('먼저 설정 → 공급자 키에서 로컬 AI 서버를 활성화하고 주소를 저장하세요.', 401)
+        if self.local_models.loader.is_loading_or_unloading():
+            raise APIError('로컬 모델이 아직 V100에 로딩 중입니다. 준비 완료 후 다시 시도하세요.', 503)
 
         full_model = validate_model(config['model'])
         raw_model = strip_local_prefix(full_model)

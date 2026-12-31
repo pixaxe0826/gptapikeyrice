@@ -332,6 +332,7 @@
         $("data-format-fact").textContent = data.storage.chat_format;
       }
       if (data.vault_error) showError(data.vault_error);
+      if (data.local_ai) window.GPTLocalLoader?.setConfigHint?.(data.local_ai);
       if (configured || claudeConfigured || localConfigured) await loadModels();
       return true;
     } catch (err) { showError(err.message); return false; }
@@ -515,6 +516,16 @@
     updateControls();
     window.GPTContextMeter?.refresh?.();
   });
+  window.addEventListener("gpt-local-model-ready", async () => {
+    await loadModels(false);
+    window.GPTContextMeter?.refresh?.();
+    renderQuickModelList();
+    updateControls();
+  });
+  window.GPTLocalLoader?.registerControlsHook?.(() => {
+    updateControls();
+    renderQuickModelList();
+  });
   async function saveEnteredKey() {
     const key = $("api-key").value.trim();
     if (!key) return false;
@@ -550,6 +561,7 @@
       storePrefs();
       updateModelLabels();
       window.GPTContextMeter?.refresh?.(model);
+      window.GPTLocalLoader?.syncModel?.(model, { autoLoad: true, forceProbe: true, resetHold: true });
       $("model-saved").textContent = "저장됨";
       return true;
     } catch (error) {
@@ -661,13 +673,27 @@
         const nameSpan = document.createElement("span");
         nameSpan.textContent = model;
         btn.append(nameSpan);
+        const rightMeta = document.createElement("span");
+        rightMeta.className = "quick-model-meta";
+        if (providerFor(model) === "local") {
+          const entry = all.find(m => m.id === model);
+          const loadedSet = window.GPTLocalLoader?.getLoadedSet?.() || new Set();
+          const isLoaded = loadedSet.size ? loadedSet.has(model.toLowerCase()) : entry?.loaded === true;
+          if (isLoaded || window.GPTLocalLoader?.isOnDemandEnabled?.()) {
+            const pill = document.createElement("small");
+            pill.className = "quick-model-state" + (isLoaded ? " is-ready" : "");
+            pill.textContent = isLoaded ? "준비됨" : "대기";
+            rightMeta.append(pill);
+          }
+        }
         if (model === selected) {
           const chk = document.createElement("span");
           chk.className = "quick-model-check";
           chk.textContent = "✓";
           chk.setAttribute("aria-hidden", "true");
-          btn.append(chk);
+          rightMeta.append(chk);
         }
+        if (rightMeta.childNodes.length) btn.append(rightMeta);
         btn.addEventListener("click", async () => {
           if (model === selected) return;
           setQuickStatus("모델 변경 중…");
@@ -1534,6 +1560,7 @@
     $("open-model-settings").title = `${model} · 모델·추론 수준 빠르게 변경`;
     $("effort-badge").textContent = effortLabels[currentEffort()] || currentEffort();
     $("effort-badge").hidden = currentEffort() === "default";
+    window.GPTLocalLoader?.syncModel?.(model, { autoLoad: true });
   }
   function nearBottom() {
     const area = $("scroll-area");
@@ -1716,20 +1743,25 @@
   function updateControls() {
     const busy = isBusy();
     const archived=!!current()?.archived;
+    const localBlocked = !!window.GPTLocalLoader?.isBlocked?.();
     const livePersistent = window.GPTPersistent?.activeRunForChat?.(activeId) || null;
-    const canLiveChat = !!livePersistent && !archived && startupReady;
+    const canLiveChat = !!livePersistent && !archived && startupReady && !localBlocked;
     const staged = currentAttachments();
     const hasUploading = staged.some(item => item.uploading);
     const hasActionableAnn = !!window.GPTAnnotations?.hasActionableDraft?.(activeId);
     const hasMentions = !busy && !!(window.GPTMentions?.getDraft?.(activeId)?.length);
     const hasInput = !!$("prompt").value.trim() || hasActionableAnn || hasMentions || (!busy && staged.some(item => !item.uploading && item.id));
-    $("send").disabled = (busy && !canLiveChat) || archived || !startupReady || hasUploading || !hasInput;
-    $("prompt").readOnly=archived;
-    $("prompt").placeholder = canLiveChat
-      ? "실행 중 질문이나 지시 입력… (Enter 다음 스텝 반영 · Tab 완료 후 대기열)"
-      : "메시지 또는 코드";
+    $("send").disabled = (busy && !canLiveChat) || archived || !startupReady || localBlocked || hasUploading || !hasInput;
+    $("prompt").disabled = localBlocked;
+    $("prompt").readOnly = archived;
+    $("prompt").placeholder = localBlocked
+      ? (window.GPTLocalLoader.blockPlaceholder?.() || "로컬 모델 로딩 중… 준비되면 입력창이 활성화됩니다.")
+      : (canLiveChat
+        ? "실행 중 질문이나 지시 입력… (Enter 다음 스텝 반영 · Tab 완료 후 대기열)"
+        : "메시지 또는 코드");
+    $("composer").classList.toggle("is-model-locked", localBlocked);
     $("send").hidden = busy && !canLiveChat;
-    $("send").title = canLiveChat ? "다음 스텝에 반영 (Steer)" : "전송";
+    $("send").title = localBlocked ? "로컬 모델 준비 대기 중" : (canLiveChat ? "다음 스텝에 반영 (Steer)" : "전송");
     $("stop").hidden = !busy;
     $("stop").disabled = !runs.has(activeId) && !(window.GPTAgent?.enabled && remoteActive.has(activeId));
     window.GPTPersistent?.syncLiveDock?.(activeId, livePersistent, canLiveChat);
@@ -1738,15 +1770,18 @@
       $("run-mode").value = mode;
       $("run-mode").dispatchEvent(new Event("input"));
     }
-    $("run-mode").disabled = busy || archived;
-    $("use-subagents").disabled = busy || archived;
+    $("run-mode").disabled = busy || archived || localBlocked;
+    $("use-subagents").disabled = busy || archived || localBlocked;
     $("use-subagents").checked = (current() ? current().subagents : draftSubagents) ?? defaultSubagents;
-    if ($("use-persistent")) $("use-persistent").disabled = busy || archived;
+    if ($("use-persistent")) $("use-persistent").disabled = busy || archived || localBlocked;
     $("new-chat").disabled = false;
     $("settings").disabled = false;
     $("open-model-settings").disabled = false;
     if ($("connection")) $("connection").disabled = false;
-    $("attach").disabled = busy || archived;
+    $("attach").disabled = busy || archived || localBlocked;
+    for (const btn of document.querySelectorAll("#starter-actions .suggestion")) {
+      btn.disabled = busy || archived || localBlocked;
+    }
     $("clear-history").disabled = anyBusy();
     $("clear-history-help").hidden = !$("clear-history").disabled;
     $("export").disabled = !current()?.messages.length;
@@ -1825,6 +1860,10 @@
       return;
     }
     if (!readyFor(current()?.model||defaultModel)) { openSettings("keys"); return; }
+    if (window.GPTLocalLoader?.isBlocked?.()) {
+      showError(window.GPTLocalLoader.blockPlaceholder?.() || "로컬 모델이 준비될 때까지 기다려 주세요.");
+      return;
+    }
     await window.GPTProjects?.ready;
     if(isBusy()||!vaultReady)return;
     let chat = current();

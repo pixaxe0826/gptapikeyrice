@@ -219,6 +219,8 @@ class ChatServer(LocalHTTPServer):
             raise
 
     def server_close(self):
+        if hasattr(self, 'local_ai'):
+            self.local_ai.close()
         if hasattr(self, 'agent'):
             self.agent.close()
         if hasattr(self, 'notifications'):
@@ -424,6 +426,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.json({"configured":self.server.claude.available()});return
             if path == "/api/providers/local":
                 self.json(self.server.local_ai.public_settings());return
+            if path == "/api/providers/local/status":
+                q = parse_qs(urlsplit(self.path).query)
+                model = q.get("model", [None])[0]
+                probe = q.get("probe", ["1"])[0] != "0"
+                force = q.get("force", ["0"])[0] == "1"
+                self.json(self.server.local_ai.loader.status(model=model, probe=probe, force_probe=force));return
             if path == "/api/usage/local":
                 self.json(self.server.usage.summary(parse_qs(urlsplit(self.path).query).get("period", ["current"])[0]))
                 return
@@ -619,6 +627,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(self.server.local_ai.save(body))
             elif path == "/api/providers/local/test":
                 self.json(self.server.local_ai.test_connection(body))
+            elif path == "/api/providers/local/load":
+                self.json(self.server.local_ai.loader.start_load(body.get("model"), force=body.get("force") is True))
+            elif path == "/api/providers/local/unload":
+                self.json(self.server.local_ai.loader.unload(body.get("model")))
+            elif path == "/api/providers/local/cancel":
+                self.json(self.server.local_ai.loader.cancel())
             elif path == "/api/providers/local/delete":
                 self.json(self.server.local_ai.delete())
             elif path == "/api/admin-key":
