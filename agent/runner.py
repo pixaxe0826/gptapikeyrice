@@ -20,7 +20,7 @@ from .worker_checks import WorkerChecks
 from .replay import model_result
 from .policy import PermissionDenied
 from .evidence import clean, evidence_level
-from .context import ContextLoad, with_run_context
+from .context import ContextLoad, apply_manual_compaction, context_metrics, with_run_context
 from .read_progress import FINISH_WITH_FINDINGS, stalled_read_windows
 from .persistent import (
     EVALUATION_TOOL, EVALUATOR_INSTRUCTIONS, PersistentController, SteerInterrupt,
@@ -51,6 +51,9 @@ Never read app credentials or unrelated private data.
 For multi-step work, send brief progress commentary before the first tools and at meaningful changes.
 State what you learned and your next action without guesses, repeated plans or private reasoning.
 Keep commentary and answers in the user's language.
+When requirements have meaningful ambiguity or multiple valid design directions, call ask_user_question with crisp multiple-choice options (putting the recommended option first) instead of guessing.
+When producing standalone diagrams (Mermaid), interactive HTML widgets, SVG, or substantial reports/plans meant to be reviewed side-by-side, you may use create_artifact / update_artifact.
+Use lsp_diagnostics, lsp_definition, lsp_references, lsp_hover, and lsp_symbols when navigating or verifying code symbols and types.
 '''
 
 
@@ -63,7 +66,11 @@ def _message_hash(m):
         [[a.get('id'), a.get('kind'), a.get('message_id'), a.get('quote'), a.get('comment')] for a in m.get('annotations', [])],
         ensure_ascii=False,
     ) if m.get('annotations') else ''
-    return hashlib.sha256((m['role'] + '\n' + m['content'] + '\n' + att_sig + '\n' + ann_sig).encode()).hexdigest()
+    men_sig = json.dumps(
+        [[x.get('kind'), x.get('ref')] for x in m.get('mentions', [])],
+        ensure_ascii=False,
+    ) if m.get('mentions') else ''
+    return hashlib.sha256((m['role'] + '\n' + m['content'] + '\n' + att_sig + '\n' + ann_sig + '\n' + men_sig).encode()).hexdigest()
 
 
 class EmptyRouter:
@@ -175,17 +182,26 @@ class RunManager:
             if mode not in ('plan', 'act'):
                 raise APIError('계획 또는 실행 모드를 선택하세요.')
             from .annotations import format_annotations_for_model, summarize_annotations_prompt
+            from .mentions import resolve_mentions_for_model
+            project_id=body.get('project_id')
+            if hasattr(self.router,'prepare_project'):
+                project_id=self.router.prepare_project(project_id,chat_id)
             def build_msg(m):
                 text = format_annotations_for_model(m['content'], m.get('annotations')) if m['role'] == 'user' and m.get('annotations') else m['content']
+                if m['role'] == 'user' and m.get('mentions') and hasattr(self.router, 'files'):
+                    text = resolve_mentions_for_model(text, m.get('mentions'), self.router, project_id=project_id, chat_id=chat_id)
                 if m['role'] == 'user' and m.get('attachments') and hasattr(self.router, 'attachments'):
                     return self.router.attachments.build_model_message(m['role'], text, m.get('attachments'))
                 return {'role': m['role'], 'content': text}
-            history=[build_msg(m) for m in visible]
+            manual_comp = self.store.latest_compaction(chat_id)
+            history, manual_comp_applied = apply_manual_compaction(visible, manual_comp, build_msg)
             last_msg = visible[-1]
             prompt_text = last_msg['content']
             if last_msg.get('annotations'):
                 ann_summary = summarize_annotations_prompt(last_msg['annotations'])
                 prompt_text = (prompt_text.strip() + '\n' + ann_summary).strip() if prompt_text.strip() else ann_summary
+            if not prompt_text.strip() and last_msg.get('mentions'):
+                prompt_text = '참조 항목(' + ', '.join(m['label'] for m in last_msg['mentions'][:5]) + ')을 확인해 주세요.'
             if not prompt_text.strip() and last_msg.get('attachments'):
                 att_names = ', '.join(a['name'] for a in last_msg['attachments'][:5])
                 prompt_text = f'첨부 파일({att_names})을 확인해 주세요.'
@@ -198,13 +214,20 @@ class RunManager:
                     'source_message_id':last_msg['id'],'prompt':prompt_text,
                     'source_attachments':last_msg.get('attachments', []),
                     'use_knowledge':bool(body.get('use_knowledge',True)), 'mode':mode}
+            if body.get('unattended') is True:
+                config['unattended'] = True
+            if body.get('max_cost_usd') is not None:
+                try:
+                    config['max_cost_usd'] = float(body['max_cost_usd'])
+                except (TypeError, ValueError):
+                    pass
+            if body.get('automation_id'):
+                config['automation_id'] = str(body['automation_id'])
             config['message_offset']=chat.get('message_offset',0)
             config['history_message_offset']=config['message_offset']
-            project_id=body.get('project_id')
-            if hasattr(self.router,'prepare_project'):
-                project_id=self.router.prepare_project(project_id,chat_id)
             previous=self.store.latest(chat_id,completed=True)
-            if previous and previous['config']['model']==config['model'] and previous['project_id']==project_id:
+            comp_is_newer = bool(manual_comp_applied and manual_comp and (not previous or manual_comp['created_at'] > previous['updated_at']))
+            if previous and not comp_is_newer and previous['config']['model']==config['model'] and previous['project_id']==project_id:
                 old_ids=previous['config'].get('message_ids',[])
                 previous_window=self.server.vault.page(chat_id,previous['config'].get('message_offset',0),len(old_ids))['messages'] if old_ids else []
                 current_ids=[m['id'] for m in previous_window]
@@ -582,6 +605,8 @@ class RunManager:
             'step': public['step'],
             'usage': public['usage'],
             'max_cost_usd': public.get('max_cost_usd'),
+            'context': public.get('context'),
+            'pending_questions': public.get('pending_questions', []),
             'active_command': active_cmd,
             'pending_steers': self.pending_run_steers(run_id),
         }
@@ -708,6 +733,7 @@ class RunManager:
                             self.progress.report(run_id, 'steer', f"실행 중 메시지 반영: {applied_steers[-1]['message'][:140]}")
                         self.store.event(run_id, 'round.start', {'step': step})
                 context_load.observe(len(history), response)
+                self.store.event(run_id, 'context.usage', context_metrics(history + response['items'], config, load=context_load))
                 response_id=response['id']
                 if self.store.receipt(run_id,step,response_id,response.get('model') or config['model'],response.get('usage',{})):
                     self._record_usage(run_id,response_id,response.get('model') or config['model'],response.get('usage',{}))
@@ -1244,6 +1270,7 @@ class RunManager:
                         continue
 
                     context_load.observe(len(history), response)
+                    self.store.event(run_id, 'context.usage', context_metrics(history + response['items'], config, load=context_load))
                     response_id = response['id']
                     if self.store.receipt(run_id, step, response_id, response.get('model') or config['model'], response.get('usage', {})):
                         self._record_usage(run_id, response_id, response.get('model') or config['model'], response.get('usage', {}))

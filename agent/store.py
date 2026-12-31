@@ -108,6 +108,88 @@ class RunStore:
             db.executescript(DDL)
             from .persistent import DDL as PERSISTENT_DDL
             db.executescript(PERSISTENT_DDL)
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS chat_compactions(
+                    id TEXT PRIMARY KEY,
+                    chat_id TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    focus TEXT NOT NULL DEFAULT '',
+                    before_tokens INTEGER NOT NULL DEFAULT 0,
+                    after_tokens INTEGER NOT NULL DEFAULT 0,
+                    cutoff_message_id TEXT,
+                    retained_count INTEGER NOT NULL DEFAULT 0,
+                    model TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS chat_compactions_chat ON chat_compactions(chat_id, created_at);
+                CREATE TABLE IF NOT EXISTS user_questions(
+                    id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    questions TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    answers TEXT,
+                    created_at TEXT NOT NULL,
+                    answered_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS user_questions_run ON user_questions(run_id, created_at);
+                CREATE TABLE IF NOT EXISTS rich_artifacts(
+                    id TEXT PRIMARY KEY,
+                    chat_id TEXT,
+                    project_id TEXT,
+                    run_id TEXT,
+                    title TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    language TEXT NOT NULL DEFAULT '',
+                    current_version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS rich_artifacts_chat ON rich_artifacts(chat_id, updated_at);
+                CREATE INDEX IF NOT EXISTS rich_artifacts_project ON rich_artifacts(project_id, updated_at);
+                CREATE TABLE IF NOT EXISTS rich_artifact_versions(
+                    artifact_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(artifact_id, version)
+                );
+                CREATE TABLE IF NOT EXISTS automations(
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    project_id TEXT,
+                    cron_expr TEXT NOT NULL,
+                    timezone TEXT NOT NULL DEFAULT 'local',
+                    mode TEXT NOT NULL DEFAULT 'act',
+                    model TEXT NOT NULL DEFAULT '',
+                    reasoning_effort TEXT NOT NULL DEFAULT 'default',
+                    persistent INTEGER NOT NULL DEFAULT 0,
+                    max_cost_usd REAL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    notify_webhook INTEGER NOT NULL DEFAULT 1,
+                    next_run_at TEXT,
+                    last_run_at TEXT,
+                    last_status TEXT NOT NULL DEFAULT '',
+                    last_chat_id TEXT,
+                    last_run_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS automation_runs(
+                    id TEXT PRIMARY KEY,
+                    automation_id TEXT NOT NULL,
+                    chat_id TEXT,
+                    run_id TEXT,
+                    status TEXT NOT NULL,
+                    trigger TEXT NOT NULL,
+                    error TEXT NOT NULL DEFAULT '',
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS automation_runs_auto ON automation_runs(automation_id, started_at);
+            ''')
 
     @contextmanager
     def connect(self):
@@ -269,6 +351,38 @@ class RunStore:
             totals['cache_measured_input_tokens'] = sum(total for total, read, _ in observed if read is not None)
         return totals
 
+    def save_compaction(self, chat_id, summary, *, focus='', before_tokens=0, after_tokens=0,
+                        cutoff_message_id=None, retained_count=0, model=''):
+        cid = str(uuid4())
+        stamp = now()
+        with self.connect() as db:
+            db.execute(
+                '''INSERT INTO chat_compactions
+                   (id, chat_id, summary, focus, before_tokens, after_tokens,
+                    cutoff_message_id, retained_count, model, created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)''',
+                (cid, chat_id, summary, focus, int(before_tokens), int(after_tokens),
+                 cutoff_message_id, int(retained_count), model, stamp),
+            )
+        return {
+            'id': cid, 'chat_id': chat_id, 'summary': summary, 'focus': focus,
+            'before_tokens': int(before_tokens), 'after_tokens': int(after_tokens),
+            'cutoff_message_id': cutoff_message_id, 'retained_count': int(retained_count),
+            'model': model, 'created_at': stamp,
+        }
+
+    def latest_compaction(self, chat_id):
+        with self.connect() as db:
+            row = db.execute(
+                'SELECT * FROM chat_compactions WHERE chat_id=? ORDER BY created_at DESC LIMIT 1',
+                (chat_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_compactions(self, chat_id):
+        with self.connect() as db:
+            db.execute('DELETE FROM chat_compactions WHERE chat_id=?', (chat_id,))
+
     def public(self, run_id):
         value = self.get(run_id)
         result = {k:value[k] for k in ('id','chat_id','answer_id','project_id','status','content','note','step','created_at','updated_at','cancel_requested')}
@@ -315,4 +429,24 @@ class RunStore:
             if pstate:
                 from .persistent import public_state
                 result['persistent'] = public_state(json.loads(pstate['state']))
+            ctx = db.execute(
+                "SELECT payload FROM events WHERE run_id=? AND type='context.usage' ORDER BY seq DESC LIMIT 1",
+                (run_id,),
+            ).fetchone()
+            if ctx:
+                result['context'] = json.loads(ctx['payload'])
+            pending_qs = db.execute(
+                """SELECT id, title, questions, status, created_at
+                   FROM user_questions WHERE run_id=? AND status='pending' ORDER BY created_at ASC""",
+                (run_id,),
+            ).fetchall()
+            if pending_qs:
+                result['pending_questions'] = [
+                    {
+                        'id': row['id'], 'title': row['title'],
+                        'questions': json.loads(row['questions']),
+                        'status': row['status'], 'created_at': row['created_at'],
+                    }
+                    for row in pending_qs
+                ]
         return result

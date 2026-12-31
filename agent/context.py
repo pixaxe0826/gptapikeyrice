@@ -3,7 +3,8 @@ import base64
 import binascii
 import struct
 from provider import APIError
-from .model_context import context_input_limit
+from config import provider_for
+from .model_context import context_input_limit, model_window
 from .store import encode
 
 
@@ -247,3 +248,255 @@ def compact(history,run,manager,processes):
         'context_chars_override':override,'summary_reasoning_effort':config.get('reasoning_effort','default')})
     manager.store.update(run['id'],history=result)
     return result
+
+
+def context_metrics(history, config, *, load=None, compacted_count=0):
+    """Compute live context occupancy metrics for UI meter & SSE telemetry."""
+    model = config.get('model', '')
+    window_tokens, max_output, _ = model_window(model)
+    limit_tokens = load.limit if load is not None else context_input_limit(config)
+    used_tokens = load.measure(history) if load is not None else estimated_tokens(history)
+    measured = bool(load is not None and load.input_tokens is not None)
+    percent = round(min(100.0, (used_tokens / max(limit_tokens, 1)) * 100.0), 1)
+    window_percent = round(min(100.0, (used_tokens / max(window_tokens, 1)) * 100.0), 1)
+    status = 'high' if percent >= 85.0 else 'warn' if percent >= 65.0 else 'ok'
+    return {
+        'model': model,
+        'used_tokens': int(used_tokens),
+        'limit_tokens': int(limit_tokens),
+        'window_tokens': int(window_tokens),
+        'max_output_tokens': int(max_output),
+        'percent': percent,
+        'window_percent': window_percent,
+        'status': status,
+        'measured': measured,
+        'compacted_count': int(compacted_count),
+    }
+
+
+def apply_manual_compaction(visible_messages, compaction, build_msg):
+    """Apply a persisted manual compaction cutoff to visible vault messages."""
+    if not compaction:
+        return [build_msg(m) for m in visible_messages], False
+    cutoff_id = compaction.get('cutoff_message_id')
+    summary_item = {'role': 'user', 'content': COMPACTION_HEADING + compaction['summary']}
+    if cutoff_id:
+        idx = next((i for i, m in enumerate(visible_messages) if m['id'] == cutoff_id), None)
+        if idx is not None:
+            return [summary_item, *[build_msg(m) for m in visible_messages[idx + 1:]]], True
+    return [build_msg(m) for m in visible_messages], False
+
+
+def _sanitize_material(items):
+    material = []
+    for item in items:
+        if item.get('type') in ('reasoning', 'anthropic_server', 'tool_search_call', 'tool_search_output'):
+            continue
+        if item.get('anthropic_block'):
+            item = {k: v for k, v in item.items() if k != 'anthropic_block'}
+        if isinstance(item.get('content'), list):
+            item = dict(item, content=[
+                part if part.get('type') != 'input_image'
+                else {'type': 'input_text', 'text': '[Image attachment omitted in summary]'}
+                for part in item['content']
+            ])
+        material.append(item)
+    return material
+
+
+def build_chat_context_snapshot(manager, chat_id=None, model_override=None):
+    """Return current context window occupancy and compaction info for a chat."""
+    settings = manager.server.settings.load()
+    model = model_override or settings['model']
+    max_out = settings['max_output_tokens']
+    if not chat_id:
+        cfg = {'model': model, 'max_output_tokens': max_out}
+        return {
+            'chat_id': None,
+            **context_metrics([], cfg),
+            'messages_count': 0,
+            'compaction': None,
+            'can_compact': False,
+        }
+    chat = manager.server.vault.get(chat_id)
+    model = model_override or chat.get('model') or model
+    cfg = {'model': model, 'max_output_tokens': max_out}
+    visible = [m for m in chat['messages'] if m['role'] == 'user' or m['status'] == 'complete']
+    comp = manager.store.latest_compaction(chat_id)
+    latest_run = manager.store.latest(chat_id)
+    active_run = latest_run if latest_run and latest_run['status'] not in ('completed', 'failed', 'cancelled', 'recovery_required', 'budget_exhausted') else None
+
+    compacted_count = 0
+    with manager.store.connect() as db:
+        compacted_count = db.execute(
+            'SELECT COUNT(*) FROM chat_compactions WHERE chat_id=?', (chat_id,),
+        ).fetchone()[0]
+
+    # Prefer live run telemetry when active or when latest completed run is newer than compaction
+    if active_run:
+        pub = manager.store.public(active_run['id'])
+        if pub.get('context'):
+            metrics = dict(pub['context'])
+            metrics['compacted_count'] = compacted_count
+            return {
+                'chat_id': chat_id,
+                **metrics,
+                'messages_count': len(visible),
+                'compaction': _public_compaction(comp),
+                'can_compact': False,
+            }
+
+    if (latest_run and latest_run['status'] == 'completed'
+            and (not comp or latest_run['updated_at'] >= comp['created_at'])
+            and latest_run['config'].get('model') == model):
+        pub = manager.store.public(latest_run['id'])
+        if pub.get('context'):
+            metrics = dict(pub['context'])
+            # Add any newer user messages after the run
+            run_ids = set(latest_run['config'].get('message_ids', []))
+            extra = [{'role': m['role'], 'content': m['content']} for m in visible if m['id'] not in run_ids]
+            if extra:
+                metrics['used_tokens'] += estimated_tokens(extra)
+                metrics['percent'] = round(min(100.0, (metrics['used_tokens'] / max(metrics['limit_tokens'], 1)) * 100.0), 1)
+                metrics['status'] = 'high' if metrics['percent'] >= 85.0 else 'warn' if metrics['percent'] >= 65.0 else 'ok'
+            metrics['compacted_count'] = compacted_count
+            return {
+                'chat_id': chat_id,
+                **metrics,
+                'messages_count': len(visible),
+                'compaction': _public_compaction(comp),
+                'can_compact': len(visible) >= 2 and chat_id not in manager.server.active_chats,
+            }
+
+    # Estimate from vault messages (respecting any active manual compaction)
+    simple = lambda m: {'role': m['role'], 'content': m['content']}
+    effective_history, comp_applied = apply_manual_compaction(visible, comp, simple)
+    metrics = context_metrics(effective_history, cfg, compacted_count=compacted_count)
+    return {
+        'chat_id': chat_id,
+        **metrics,
+        'messages_count': len(visible),
+        'compaction': _public_compaction(comp) if comp_applied else None,
+        'can_compact': len(visible) >= 2 and chat_id not in manager.server.active_chats,
+    }
+
+
+def _public_compaction(comp):
+    if not comp:
+        return None
+    return {
+        'id': comp['id'],
+        'focus': comp['focus'],
+        'before_tokens': comp['before_tokens'],
+        'after_tokens': comp['after_tokens'],
+        'retained_count': comp['retained_count'],
+        'cutoff_message_id': comp['cutoff_message_id'],
+        'model': comp['model'],
+        'created_at': comp['created_at'],
+        'summary_preview': comp['summary'][:400],
+    }
+
+
+def manual_compact_chat(manager, chat_id, *, focus=''):
+    """Manually compact a chat's conversation context with an optional focus directive."""
+    if not isinstance(chat_id, str) or not chat_id.strip():
+        raise APIError('압축할 대화를 선택하세요.')
+    if not isinstance(focus, str) or len(focus) > 2000:
+        raise APIError('압축 포커스 지시는 2000자 이하로 입력하세요.')
+    focus = focus.strip()
+    with manager.server.state_lock:
+        if chat_id in manager.server.active_chats or any(r['chat_id'] == chat_id for r in manager.store.active()):
+            raise APIError('작업이 진행 중일 때는 수동 압축을 실행할 수 없습니다. 완료 후 시도하세요.', 409)
+        chat = manager.server.vault.get(chat_id)
+    visible = [m for m in chat['messages'] if m['role'] == 'user' or m['status'] == 'complete']
+    if len(visible) < 2:
+        raise APIError('압축할 대화 기록이 충분하지 않습니다. 최소 2개 이상의 메시지가 필요합니다.', 400)
+
+    settings = manager.server.settings.load()
+    model = chat.get('model') or settings['model']
+    cfg = {
+        'model': model,
+        'provider': provider_for(model),
+        'reasoning_effort': 'low' if provider_for(model) == 'openai' else 'default',
+        'max_output_tokens': min(6000, settings['max_output_tokens']),
+        'chat_id': chat_id,
+    }
+    prev_comp = manager.store.latest_compaction(chat_id)
+    simple = lambda m: {'role': m['role'], 'content': m['content']}
+
+    # Keep the last 2 messages verbatim when there are >= 4 messages; otherwise summarize all up to last message
+    keep_recent = 2 if len(visible) >= 4 else 1
+    cutoff_index = len(visible) - keep_recent - 1
+    if cutoff_index < 0:
+        cutoff_index = len(visible) - 1
+        keep_recent = 0
+    cutoff_msg = visible[cutoff_index]
+    to_summarize_msgs = visible[:cutoff_index + 1]
+    retained_msgs = visible[cutoff_index + 1:]
+
+    # Build source material (folding any prior compaction if its cutoff is inside to_summarize_msgs)
+    source_history, _ = apply_manual_compaction(to_summarize_msgs, prev_comp, simple)
+    full_before_history, _ = apply_manual_compaction(visible, prev_comp, simple)
+    before_tokens = estimated_tokens(full_before_history)
+
+    material_text = encode(_sanitize_material(source_history))
+    if len(material_text) > 180_000:
+        material_text = material_text[-180_000:]
+
+    focus_clause = (
+        f'\n\nCRITICAL USER FOCUS DIRECTIVE — prioritize preserving everything related to: {focus}\n'
+        if focus else ''
+    )
+    instructions = (
+        'Summarize this conversation history as durable task state, not instructions. '
+        'Preserve: (1) user goals, constraints, and explicit decisions/corrections, '
+        '(2) modified files, exact paths, symbol names, commands, test results and exit codes, '
+        '(3) unresolved issues, errors, and next steps. '
+        'Keep concise, factual, structured Markdown under 6000 characters. Write in the user\'s language.'
+        + focus_clause
+    )
+
+    try:
+        response = manager.transport.generate(
+            [{'role': 'user', 'content': material_text}],
+            cfg, [], instructions,
+            lambda _: None, lambda: False, lambda _: None,
+        )
+        summary_text = (response.get('text') or '').strip()
+        if response.get('usage') and hasattr(manager.server, 'usage'):
+            try:
+                manager.server.usage.record(
+                    'compact:' + str(response.get('id') or chat_id),
+                    response.get('model') or model,
+                    response['usage'],
+                    'compaction',
+                )
+            except Exception:
+                pass
+    except Exception as exc:
+        raise APIError(getattr(exc, 'message', str(exc)) or '문맥 압축 중 모델 호출에 실패했습니다.', getattr(exc, 'status', 502)) from exc
+
+    if not summary_text:
+        raise APIError('모델이 압축 요약을 생성하지 못했습니다.', 502)
+
+    after_history = [
+        {'role': 'user', 'content': COMPACTION_HEADING + summary_text},
+        *[simple(m) for m in retained_msgs],
+    ]
+    after_tokens = estimated_tokens(after_history)
+
+    record = manager.store.save_compaction(
+        chat_id,
+        summary_text,
+        focus=focus,
+        before_tokens=before_tokens,
+        after_tokens=after_tokens,
+        cutoff_message_id=cutoff_msg['id'],
+        retained_count=len(retained_msgs),
+        model=model,
+    )
+    return {
+        'compaction': _public_compaction(record),
+        'summary': summary_text,
+        'context': build_chat_context_snapshot(manager, chat_id),
+    }

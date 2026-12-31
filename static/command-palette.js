@@ -9,11 +9,11 @@
   palette.append(status,list); composer.before(palette);
   input.setAttribute("aria-haspopup","listbox");input.setAttribute("aria-controls",list.id);
   const groupLabels={execution:"명령 환경",git:"Git",github:"GitHub",browser:"미리보기",web:"웹 검색",
-    recall:"이전 대화와 기억",verification:"검증",mcp:"MCP 서버",skills:"플러그인 스킬"};
+    recall:"이전 대화와 기억",verification:"검증",lsp:"LSP·진단",mcp:"MCP 서버",skills:"플러그인 스킬"};
   const requests={execution:"이 프로젝트의 실행 환경을 확인해 줘.",git:"현재 브랜치와 변경 사항을 확인해 줘.",
     github:"이 프로젝트의 GitHub PR과 체크 상태를 보여 줘.",browser:"웹 페이지를 미리보기로 열어 줘.",
     web:"관련 웹 출처를 찾고 요약해 줘.",recall:"이 프로젝트의 이전 대화에서 관련 결정을 찾아 줘.",
-    verification:"답변에 포함된 로컬 인용을 검증해 줘.",mcp:"이 프로젝트에 연결된 MCP 도구를 알려 줘.",skills:"사용할 수 있는 플러그인 스킬을 알려 줘."};
+    verification:"답변에 포함된 로컬 인용을 검증해 줘.",lsp:"이 프로젝트의 주요 코드 파일에 대한 LSP 진단과 심볼을 확인해 줘.",mcp:"이 프로젝트에 연결된 MCP 도구를 알려 줘.",skills:"사용할 수 있는 플러그인 스킬을 알려 줘."};
   let items=[], active=0, generation=0, data=null, key=null;
   function close() {
     palette.hidden=true;

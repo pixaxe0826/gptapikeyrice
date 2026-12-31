@@ -21,6 +21,8 @@ PLAN_TOOLS = frozenset({
     'repository_rules', 'repo_map', 'update_plan', 'list_evidence', 'get_evidence', 'finish_answer',
     'finish_with_decisions', 'verify_local_citations', 'fetch_url', 'web_search',
     'memory_search', 'read_chat', 'search_chats', 'load_skill',
+    'ask_user_question', 'create_artifact', 'update_artifact',
+    'lsp_diagnostics', 'lsp_definition', 'lsp_references', 'lsp_hover', 'lsp_symbols',
     'github_list_repos', 'github_search_repos', 'github_read_file', 'github_read_tree',
     'github_list_prs', 'github_read_pr', 'github_pr_files', 'github_comments', 'github_reviews', 'github_checks',
 })

@@ -205,7 +205,11 @@ class ChatServer(LocalHTTPServer):
             self.agent.router = ToolRouter(self.agent, directory, ROOT)
             self.agent.activate_workers()
             self.notifications = Notifications(self, directory)
-            self.agent.store.on_transition = self.notifications.enqueue
+            def _on_transition(run_id, status):
+                self.notifications.enqueue(run_id, status)
+                if hasattr(self.agent.router, 'automations'):
+                    self.agent.router.automations.on_run_transition(run_id, status)
+            self.agent.store.on_transition = _on_transition
         except Exception:
             if hasattr(self,'agent'):self.agent.close()
             super().server_close()
@@ -253,9 +257,27 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
                          "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                         "connect-src 'self'; frame-src http://127.0.0.1:* "+getattr(self.server,"preview_origin","")+"; font-src 'self'; base-uri 'none'; "
+                         "connect-src 'self'; frame-src 'self' http://127.0.0.1:* "+getattr(self.server,"preview_origin","")+"; font-src 'self'; base-uri 'none'; "
                          "frame-ancestors 'none'; form-action 'self'; object-src 'none'")
         super().end_headers()
+
+    def send_sandboxed_html(self, data: bytes):
+        """Serve an isolated HTML artifact intended ONLY for <iframe sandbox='allow-scripts'>."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+            "img-src data:; font-src data:; base-uri 'none'; frame-ancestors 'self'; object-src 'none'",
+        )
+        BaseHTTPRequestHandler.end_headers(self)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def json(self, value: dict, status: int = 200):
         if status==401 and self.server.auth.required and not self.server.auth.authorized(self.headers.get('Cookie')):

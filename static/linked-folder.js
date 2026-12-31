@@ -976,6 +976,10 @@
   window.GPTLinkedFolder = {
     open: openDialog,
     status: () => ({ ...serverStatus, hasBrowserHandle: !!dirHandle, needsRegrant: !dirHandle && !!savedHandle }),
+    listCachedFiles: () => cachedTree.map((entry) => ({
+      ...entry,
+      display: (serverStatus.name ? serverStatus.name + "/" : "") + entry.path,
+    })),
     async ensureReady() {
       if (dirHandle && !bridgeRunning) {
         await registerBrowserBridge();

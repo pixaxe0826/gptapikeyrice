@@ -892,6 +892,25 @@
       if (!excerpt) return;
       addQuickReply({ messageId: message.id, quote: excerpt });
     },
+    addCodeComment({ path, line, quote, comment }) {
+      const msgs = activeChatRef?.messages || [];
+      const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant" && m.id);
+      const targetMsgId = lastAssistant?.id || crypto.randomUUID();
+      const cleanQuote = (quote || `${path || "code"}:L${line || 1}`).trim();
+      const cleanComment = (comment || "").trim();
+      if (!cleanQuote || !cleanComment) return null;
+      const added = addItem({
+        kind: "comment",
+        message_id: targetMsgId,
+        quote: cleanQuote,
+        comment: cleanComment,
+      });
+      if (added) {
+        const promptEl = $("prompt");
+        promptEl?.focus();
+      }
+      return added;
+    },
     renderSentCards,
     syncHighlights,
     formatForLiveText,
