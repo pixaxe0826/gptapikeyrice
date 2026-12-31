@@ -201,7 +201,10 @@
     void load();
     try{
       const options=await agent.api("/api/models");
-      $("worker-model-options").replaceChildren(...(options.models||[]).map(model=>new Option(model.id,model.id)));
+      const filter=window.GPTModelFilter;
+      const ids=(options.models||[]).map(model=>model.id).filter(id=>!filter||filter.isDisplayedModel(id));
+      const sorted=filter?filter.sortModelsNewest(ids):ids;
+      $("worker-model-options").replaceChildren(...sorted.map(id=>new Option(id,id)));
     }catch{}
   });
 })();

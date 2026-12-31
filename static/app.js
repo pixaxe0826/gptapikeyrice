@@ -400,18 +400,51 @@
     } catch (error) { $("reasoning-hint").textContent = error.message; }
   }
 
-  const nonChatModel = /(?:^|[-_:])(?:tts|transcrib\w*|transcription|whisper|audio|realtime|embedding\w*|image\w*|moderation|dall-e|sora|speech|voice|instruct|rerank)(?:$|[-_.:])/i;
-  let otherModelsOpen = false;
+  const excludedModelVariant = /(?:^|[-_:])(?:live|healthcare|tts|transcrib\w*|transcription|whisper|audio|realtime|embedding\w*|image\w*|moderation|dall-e|sora|speech|voice|instruct|rerank|search-api)(?:$|[-_.:])/i;
+  function isDisplayedModel(model) {
+    const id = String(model || "").trim().toLowerCase();
+    if (!id || excludedModelVariant.test(id)) return false;
+    const gpt = id.match(/^gpt-(\d+)(?:\.(\d+))?(?:[-.]|$)/);
+    if (gpt) return Number(gpt[1]) >= 6;
+    const claude = id.match(/^claude-(fable|mythos|opus|sonnet|haiku)-(?:(preview)|(\d+)(?:[-.](\d+))?)(?:[-.]|$)/);
+    if (claude) {
+      if (claude[2] === "preview") return claude[1] === "mythos" || claude[1] === "fable";
+      return Number(claude[3]) >= 5;
+    }
+    return false;
+  }
+  function modelSortKey(model) {
+    const id = String(model || "").toLowerCase();
+    const gpt = id.match(/^gpt-(\d+)(?:\.(\d+))?(?:-([a-z]+))?/);
+    if (gpt) {
+      const tier = { astra: 4, sol: 3, terra: 2, luna: 1 }[gpt[3]] || 0;
+      return [Number(gpt[1]), Number(gpt[2] || 0), tier, id];
+    }
+    const claude = id.match(/^claude-(fable|mythos|opus|sonnet|haiku)-(\d+)(?:[-.](\d+))?/);
+    if (claude) {
+      const tier = { mythos: 5, opus: 4, fable: 3, sonnet: 2, haiku: 1 }[claude[1]] || 0;
+      return [Number(claude[2]), Number(claude[3] || 0), tier, id];
+    }
+    return [0, 0, 0, id];
+  }
+  function sortModelsNewest(models) {
+    return [...models].sort((a, b) => {
+      const ka = modelSortKey(a), kb = modelSortKey(b);
+      for (let i = 0; i < 3; i++) if (kb[i] !== ka[i]) return kb[i] - ka[i];
+      return a.localeCompare(b);
+    });
+  }
+  window.GPTModelFilter = { isDisplayedModel, sortModelsNewest };
   function drawModels() {
     const selected = $("model-id").value;
     const query = $("model-search").value.trim().toLowerCase();
     const list = $("model-list");
     const focused = list.contains(document.activeElement) ? document.activeElement.value : null;
     const all = modelData?.models || [];
-    const names = [...new Set([selected, ...all.map(model => model.id)])].filter(model => model.toLowerCase().includes(query));
-    const chat = names.filter(model => !nonChatModel.test(model));
-    const other = names.filter(model => nonChatModel.test(model));
-    const recent = [...new Set([selected, ...prefs.recentModels])].filter(model => chat.includes(model));
+    const filteredIds = [...new Set([selected, ...all.map(model => model.id)])]
+      .filter(model => model && (model === selected || isDisplayedModel(model)));
+    const names = filteredIds.filter(model => model.toLowerCase().includes(query));
+    const recent = [...new Set([selected, ...prefs.recentModels])].filter(model => names.includes(model));
     list.replaceChildren();
     function group(title, models) {
       const options = document.createElement("div"), heading = document.createElement("span");
@@ -431,32 +464,15 @@
     }
     const groups = [
       ["최근 사용", recent],
-      ["OpenAI", chat.filter(model => providerFor(model) === "openai" && !recent.includes(model))],
-      ["Anthropic", chat.filter(model => providerFor(model) === "anthropic" && !recent.includes(model))],
+      ["OpenAI", sortModelsNewest(names.filter(model => providerFor(model) === "openai" && !recent.includes(model)))],
+      ["Anthropic", sortModelsNewest(names.filter(model => providerFor(model) === "anthropic" && !recent.includes(model)))],
     ];
     for (const [title, models] of groups) if (models.length) list.append(group(title, models));
-    if (other.length) {
-      const options = group("기타 모델", other);
-      options.id = "other-model-options";
-      options.firstElementChild.remove();
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "settings-other-models";
-      button.setAttribute("aria-controls", options.id);
-      button.textContent = `기타 모델 · ${other.length}`;
-      const reveal = open => {
-        options.hidden = !open;
-        button.setAttribute("aria-expanded", String(open));
-      };
-      reveal(otherModelsOpen || !!query || other.includes(selected));
-      button.onclick = () => { otherModelsOpen = options.hidden; reveal(otherModelsOpen); };
-      list.append(button, options);
-    }
     if (!names.length) list.textContent = "검색 결과가 없습니다.";
     if (focused) [...list.querySelectorAll("input")].find(input => input.value === focused)?.focus({preventScroll:true});
     const note = $("models-status");
     note.classList.toggle("is-error", !!modelError);
-    note.textContent = modelError || (modelData ? all.length + "개 모델을 확인했습니다."
+    note.textContent = modelError || (modelData ? filteredIds.length + "개 최신 모델을 표시합니다. (GPT-6+ · Claude 5+)"
       : configured || claudeConfigured ? "모델 목록을 불러오는 중입니다." : "공급자 키를 연결하면 모델 목록을 가져옵니다.");
     $("refresh-models").disabled = !configured && !claudeConfigured;
     $("refresh-models").title = $("refresh-models").disabled ? "공급자 키를 먼저 연결하세요." : "";
@@ -577,7 +593,8 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "quick-effort-pill";
-        btn.textContent = effortLabels[value] || value;
+        btn.textContent = value === "default" ? "기본" : (effortLabels[value] || value);
+        btn.title = effortLabels[value] || value;
         btn.setAttribute("aria-pressed", String(value === chosen));
         btn.disabled = disabledAll || (value !== "default" && profile.known && !profile.levels.includes(value));
         btn.addEventListener("click", async () => {
@@ -603,16 +620,13 @@
     const query = ($("quick-model-search")?.value || "").trim().toLowerCase();
     const all = modelData?.models || [];
     const names = [...new Set([selected, defaultModel, ...prefs.recentModels, ...all.map(m => m.id)])]
-      .filter(Boolean)
+      .filter(m => m && (m === selected || isDisplayedModel(m)))
       .filter(m => m.toLowerCase().includes(query));
-    const chatModels = names.filter(m => !nonChatModel.test(m));
-    const otherModels = query ? names.filter(m => nonChatModel.test(m)) : [];
-    const recent = [...new Set([selected, ...prefs.recentModels])].filter(m => chatModels.includes(m));
+    const recent = [...new Set([selected, ...prefs.recentModels])].filter(m => names.includes(m));
     const groups = [
       ["최근 사용", recent],
-      ["OpenAI", chatModels.filter(m => providerFor(m) === "openai" && !recent.includes(m))],
-      ["Anthropic", chatModels.filter(m => providerFor(m) === "anthropic" && !recent.includes(m))],
-      ...(otherModels.length ? [["기타 모델", otherModels]] : []),
+      ["OpenAI", sortModelsNewest(names.filter(m => providerFor(m) === "openai" && !recent.includes(m)))],
+      ["Anthropic", sortModelsNewest(names.filter(m => providerFor(m) === "anthropic" && !recent.includes(m)))],
     ];
     list.replaceChildren();
     const locked = modelSaving || quickLocked();

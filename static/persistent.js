@@ -381,7 +381,10 @@
     settingsDialog.showModal();
     try {
       const data = await window.GPTAgent.api("/api/models");
-      $("persistent-model-datalist").replaceChildren(...(data.models || []).map(m => new Option(m.id, m.id)));
+      const filter = window.GPTModelFilter;
+      const ids = (data.models || []).map(m => m.id).filter(id => !filter || filter.isDisplayedModel(id));
+      const sorted = filter ? filter.sortModelsNewest(ids) : ids;
+      $("persistent-model-datalist").replaceChildren(...sorted.map(id => new Option(id, id)));
     } catch { /* Optional autocomplete. */ }
   }
 
