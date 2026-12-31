@@ -572,6 +572,107 @@ class HarnessUpgradeTests(unittest.TestCase):
             finally:
                 server.server_close()
 
+    def test_claude_cached_request_never_caches_deferred_tools_and_fallbacks_400(self):
+        from agent.anthropic import cached_request, tools_for
+
+        # 1. Deferred tools + tool_search must NEVER receive cache_control; cache_control goes on last non-deferred core tool
+        raw_tools = [
+            {'type': 'function', 'name': 'read_file', 'description': 'read', 'parameters': {'type': 'object', 'properties': {}}},
+            {'type': 'function', 'name': 'run_command', 'description': 'run', 'parameters': {'type': 'object', 'properties': {}}},
+            {'type': 'tool_search', 'execution': 'server'},
+            {'type': 'function', 'name': 'git_status', 'description': 'git', 'parameters': {'type': 'object', 'properties': {}}, 'defer_loading': True},
+            {'type': 'function', 'name': 'browser_open', 'description': 'web', 'parameters': {'type': 'object', 'properties': {}}, 'defer_loading': True},
+        ]
+        body = {
+            'tools': tools_for(raw_tools),
+            'system': 'sys',
+            'messages': [{'role': 'user', 'content': [{'type': 'text', 'text': 'hello'}]}],
+        }
+        cached = cached_request(body)
+        for tool in cached['tools']:
+            if tool.get('defer_loading'):
+                self.assertNotIn('cache_control', tool)
+            if str(tool.get('type', '')).startswith('tool_search_tool_'):
+                self.assertNotIn('cache_control', tool)
+        self.assertIn('cache_control', cached['tools'][1])  # run_command (last non-deferred core tool)
+
+        # Edge case: all tools deferred -> no cache_control added, no crash
+        all_deferred = cached_request({
+            'tools': [{'name': 'only_deferred', 'input_schema': {}, 'defer_loading': True}],
+            'messages': [{'role': 'user', 'content': [{'type': 'text', 'text': 'hi'}]}],
+        })
+        self.assertNotIn('cache_control', all_deferred['tools'][0])
+
+        # 2. 400 fallback for tool_search / defer_loading rejection strips tool_search & defer_loading and retries once
+        models = type('M', (), {'key': lambda self: 'sk-ant-test', 'details': lambda self, m: MODEL_INFO})()
+        transport = ClaudeTransport(models)
+        sent = []
+        calls = [0]
+
+        def fake_open_tool_search_400(req, timeout=180):
+            calls[0] += 1
+            sent.append(json.loads(req.data.decode('utf-8')))
+            if calls[0] == 1:
+                raise HTTPError(
+                    req.full_url, 400, 'Bad Request', {},
+                    io.BytesIO(b'{"error":{"type":"invalid_request_error","message":"tools.2: tool_search_tool_bm25_20251119 requires beta header secret-payload"}}'),
+                )
+            return claude_stream([{'type': 'text', 'text': 'Fallback OK'}])
+
+        with patch('agent.anthropic.request.build_opener') as opener:
+            opener.return_value.open.side_effect = fake_open_tool_search_400
+            res = transport.generate(
+                [{'role': 'user', 'content': 'go'}],
+                {'model': 'claude-fable-5-2', 'reasoning_effort': 'high', 'max_output_tokens': 4096, 'show_thinking': False},
+                raw_tools, 'sys', lambda t: None, lambda: False, lambda u: None,
+            )
+        self.assertEqual(res['text'], 'Fallback OK')
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(any(t.get('defer_loading') for t in sent[0]['tools']))
+        self.assertFalse(any(t.get('defer_loading') for t in sent[1]['tools']))
+        self.assertFalse(any(str(t.get('type', '')).startswith('tool_search_tool_') for t in sent[1]['tools']))
+
+        # 3. 400 fallback for thinking.display='summarized' switches to 'omitted' and retries once
+        sent.clear()
+        calls[0] = 0
+
+        def fake_open_display_400(req, timeout=180):
+            calls[0] += 1
+            sent.append(json.loads(req.data.decode('utf-8')))
+            if calls[0] == 1:
+                raise HTTPError(
+                    req.full_url, 400, 'Bad Request', {},
+                    io.BytesIO(b'{"error":{"type":"invalid_request_error","message":"thinking.display: summarized is not supported for this model private-secret"}}'),
+                )
+            return claude_stream([{'type': 'text', 'text': 'Display fallback OK'}])
+
+        with patch('agent.anthropic.request.build_opener') as opener:
+            opener.return_value.open.side_effect = fake_open_display_400
+            res = transport.generate(
+                [{'role': 'user', 'content': 'go'}],
+                {'model': 'claude-fable-5-2', 'reasoning_effort': 'high', 'max_output_tokens': 4096, 'show_thinking': True},
+                [], 'sys', lambda t: None, lambda: False, lambda u: None,
+            )
+        self.assertEqual(res['text'], 'Display fallback OK')
+        self.assertEqual(sent[0]['thinking']['display'], 'summarized')
+        self.assertEqual(sent[1]['thinking']['display'], 'omitted')
+
+        # 4. Safe diagnostic hint without leaking raw provider details
+        with patch('agent.anthropic.request.build_opener') as opener:
+            opener.return_value.open.side_effect = HTTPError(
+                'https://api.anthropic.com/v1/messages', 400, 'Bad Request', {},
+                io.BytesIO(b'{"error":{"type":"invalid_request_error","message":"prompt is too long: 999999 tokens > 200000 private-secret"}}'),
+            )
+            with self.assertRaises(APIError) as ctx:
+                transport.generate(
+                    [{'role': 'user', 'content': 'go'}],
+                    {'model': 'claude-fable-5-2', 'reasoning_effort': 'high', 'max_output_tokens': 4096},
+                    [], 'sys', lambda t: None, lambda: False, lambda u: None,
+                )
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertIn('문맥', ctx.exception.message)
+        self.assertNotIn('private-secret', ctx.exception.message)
+
 
 if __name__ == '__main__':
     unittest.main()

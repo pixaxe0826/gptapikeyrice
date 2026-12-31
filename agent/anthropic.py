@@ -33,20 +33,36 @@ class ThinkingPrefixMismatch(APIError):
         self.position = message_index, block_index
 
 
-def thinking_mismatch(exc):
-    # Never journal the provider's error body. Only recognize this specific 400.
+def _classify_anthropic_400(exc):
+    """Never journal or return raw provider error bodies; classify known 400 causes safely."""
     try:
         detail = json.loads(exc.read(8192))['error']
-        if detail['type'] != 'invalid_request_error':
-            return None
-        match = re.match(
-            r'messages\.(\d{1,8})\.content\.(\d{1,8}): Invalid `signature` in `thinking` block\. '
-            r'The block is bound to a different conversation\.', detail['message'])
-        if match:
-            return ThinkingPrefixMismatch(*map(int, match.groups()))
+        if not isinstance(detail, dict):
+            return None, None, None
+        err_type = detail.get('type')
+        message = detail.get('message')
+        if not isinstance(message, str):
+            return None, None, None
+        if err_type == 'invalid_request_error':
+            match = re.match(
+                r'messages\.(\d{1,8})\.content\.(\d{1,8}): Invalid `signature` in `thinking` block\. '
+                r'The block is bound to a different conversation\.', message)
+            if match:
+                return ThinkingPrefixMismatch(*map(int, match.groups())), 'thinking_mismatch', None
+        low = message.lower()
+        if any(tok in low for tok in ('tool_search', 'defer_loading', 'advanced-tool-use')):
+            return None, 'tool_search', 'Claude 모델 또는 API 설정이 도구 검색(tool_search/defer_loading)을 지원하지 않습니다.'
+        if 'cache_control' in low:
+            return None, 'cache_control', 'Claude 프롬프트 캐시(cache_control) 설정이 도구·메시지 구성과 충돌했습니다.'
+        if ('display' in low or 'summarized' in low) and ('thinking' in low or 'display' in low):
+            return None, 'thinking_display', 'Claude 추론 요약 표시(display) 옵션이 현재 모델·대화 구성과 맞지 않습니다.'
+        if any(tok in low for tok in ('prompt is too long', 'too many tokens', 'maximum context length')):
+            return None, 'context_length', 'Claude 입력 문맥이 모델 한도를 초과했습니다. 대화를 나누거나 첨부 크기를 줄이세요.'
+        if 'input_schema' in low or re.search(r'\btools\.\d+\b', low):
+            return None, 'tools', 'Claude 도구 스키마 설정을 확인하세요.'
     except (OSError, HTTPException, ValueError, KeyError, TypeError):
         pass
-    return None
+    return None, None, None
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -65,17 +81,21 @@ def open_request(key,path,body=None,timeout=25):
     except error.HTTPError as exc:
         status=exc.code
         retry_after = parse_retry_after(exc.headers)
+        mismatch, error_category, safe_hint = None, None, None
         try:
-            mismatch = thinking_mismatch(exc) if status == 400 and path == '/messages' else None
+            if status == 400 and path == '/messages':
+                mismatch, error_category, safe_hint = _classify_anthropic_400(exc)
         finally:
             exc.close()
         if mismatch:
             raise mismatch from None
-        messages={400:'Claude 모델, 문맥 또는 도구 설정을 확인하세요.',401:'Anthropic API 키를 확인하세요.',
+        messages={400:safe_hint or 'Claude 모델, 문맥 또는 도구 설정을 확인하세요.',401:'Anthropic API 키를 확인하세요.',
                   403:'이 Claude 모델 또는 도구에 접근할 수 없습니다.',404:'Claude 모델을 찾을 수 없습니다.',
                   429:'Anthropic 요청 한도 또는 크레딧을 확인하세요.',529:'Anthropic 서비스가 혼잡합니다.'}
         err = APIError(messages.get(status,'Anthropic API 요청이 실패했습니다.'),status)
         err.upstream_status = status
+        if error_category:
+            err.error_category = error_category
         if retry_after is not None:
             err.retry_after = retry_after
         raise err from None
@@ -284,7 +304,16 @@ def cached_request(body):
     payload = deepcopy(body)
     marker = {'type': 'ephemeral'}
     if payload.get('tools'):
-        payload['tools'][-1]['cache_control'] = marker
+        # Anthropic forbids cache_control on tools with defer_loading=True; prefer the last
+        # standard non-deferred tool so server tool_search entries never reject caching.
+        non_deferred = [tool for tool in payload['tools'] if not tool.get('defer_loading')]
+        cacheable_tool = next(
+            (tool for tool in reversed(non_deferred)
+             if not str(tool.get('type', '')).startswith('tool_search_tool_')),
+            non_deferred[-1] if non_deferred else None,
+        )
+        if cacheable_tool is not None:
+            cacheable_tool['cache_control'] = marker
     if payload.get('system'):
         payload['system'] = [dict(text_block(payload['system']), cache_control=marker)]
     messages = payload['messages']
@@ -425,6 +454,24 @@ def normalize(message):
     return dict(receipt,items=items,calls=calls,text=''.join(text),stop_reason=stop)
 
 
+def _strip_tool_search(tools):
+    """Return a copy of Claude tools without tool_search server entries or defer_loading flags."""
+    cleaned = []
+    changed = False
+    for tool in tools or []:
+        if str(tool.get('type', '')).startswith('tool_search_tool_'):
+            changed = True
+            continue
+        if tool.get('defer_loading'):
+            item = dict(tool)
+            item.pop('defer_loading', None)
+            cleaned.append(item)
+            changed = True
+        else:
+            cleaned.append(tool)
+    return cleaned, changed
+
+
 class ClaudeTransport:
     def __init__(self, models):
         self.models=models
@@ -442,11 +489,14 @@ class ClaudeTransport:
         if tools:body['tools']=tools_for(tools)
         receipts=[]
         repaired = None
+        tool_search_fallback_used = False
+        display_fallback_used = False
         max_retries = len(RETRY_BACKOFFS)
         try:
             for _ in range(5):
                 message = None
-                for attempt in range(max_retries + 1):
+                attempt = 0
+                while True:
                     if cancelled():raise Cancelled()
                     emitted = [False]
                     def tracked_delta(text):
@@ -454,17 +504,7 @@ class ClaudeTransport:
                             emitted[0] = True
                         on_delta(text)
                     try:
-                        try:
-                            upstream=open_request(key,'/messages',cached_request(body),timeout=180)
-                        except ThinkingPrefixMismatch as exc:
-                            if receipts:
-                                raise  # Never restart a paused server tool.
-                            repaired = repaired_history(history, body['messages'], exc.position)
-                            if repaired is None:
-                                raise
-                            if cancelled():raise Cancelled()
-                            body['messages'] = messages_for(repaired)
-                            upstream=open_request(key,'/messages',cached_request(body),timeout=180)
+                        upstream=open_request(key,'/messages',cached_request(body),timeout=180)
                         set_upstream(upstream)
                         try:
                             message=collect(upstream,tracked_delta,cancelled,on_thinking=on_thinking)
@@ -474,17 +514,38 @@ class ClaudeTransport:
                         break
                     except Cancelled:
                         raise
-                    except ThinkingPrefixMismatch:
-                        raise
+                    except ThinkingPrefixMismatch as exc:
+                        if receipts or repaired is not None:
+                            raise  # Never restart a paused server tool or loop endlessly.
+                        repaired = repaired_history(history, body['messages'], exc.position)
+                        if repaired is None:
+                            raise
+                        body['messages'] = messages_for(repaired)
+                        continue
                     except APIError as exc:
                         status = getattr(exc, 'upstream_status', exc.status)
-                        retryable = status in RETRYABLE_STATUSES or getattr(exc, 'transient', False)
+                        category = getattr(exc, 'error_category', None)
                         has_receipt = bool(getattr(exc, 'receipt', None))
+                        if status == 400 and not receipts and not emitted[0] and not has_receipt:
+                            if category in ('tool_search', 'cache_control') and not tool_search_fallback_used and body.get('tools'):
+                                stripped, changed = _strip_tool_search(body['tools'])
+                                if changed:
+                                    tool_search_fallback_used = True
+                                    body['tools'] = stripped
+                                    continue
+                            if (category == 'thinking_display' and not display_fallback_used
+                                    and isinstance(body.get('thinking'), dict)
+                                    and body['thinking'].get('display') == 'summarized'):
+                                display_fallback_used = True
+                                body['thinking'] = dict(body['thinking'], display='omitted')
+                                continue
+                        retryable = status in RETRYABLE_STATUSES or getattr(exc, 'transient', False)
                         if not retryable or emitted[0] or has_receipt or attempt >= max_retries:
                             raise
                         delay = retry_delay(attempt, exc)
+                        attempt += 1
                         if on_retry:
-                            on_retry(attempt + 1, max_retries, delay, exc)
+                            on_retry(attempt, max_retries, delay, exc)
                         sleep_cancellable(delay, cancelled)
                 if message['stop_reason']!='pause_turn':
                     result=normalize(message)
