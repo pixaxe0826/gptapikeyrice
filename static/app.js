@@ -896,12 +896,21 @@
     const text = (link.textContent || "").trim();
     if (!/^(?:https?:\/\/|www\.)/i.test(text)) return;
     const rawHref = (link.getAttribute("href") || "").trim();
-    // Only trim GFM autolinks whose href mirrors their text; never overwrite explicit Markdown links.
+    let decodedHref = rawHref;
+    try { decodedHref = decodeURI(rawHref); } catch {}
+    // Only trim GFM autolinks whose href mirrors their text (including percent-encoded trailing Korean particles).
     const isAutolink = rawHref === text
+      || decodedHref === text
       || rawHref === "http://" + text
+      || decodedHref === "http://" + text
       || rawHref === "https://" + text
-      || rawHref === text + "/";
+      || decodedHref === "https://" + text
+      || rawHref === text + "/"
+      || decodedHref === text + "/";
     if (!isAutolink) return;
+    // Preserve explicit Unicode path segments (e.g. https://ko.wikipedia.org/wiki/파이썬) that follow '/'.
+    const cjkIdx = text.search(/[\u3000-\u303F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/);
+    if (cjkIdx > 0 && text[cjkIdx - 1] === "/" && rawHref !== text) return;
     const { clean, tail } = trimUrlTail(text);
     const url = normalizeExternalUrl(clean);
     if (!url) return;
@@ -1526,6 +1535,7 @@
     $("knowledge").disabled = !vaultReady;
     if ($("settings-dialog")?.open) syncSettingsBusyLock();
   }
+  let lastEnterSubmitAt = 0;
   function clearStrayNewline(chatKey) {
     requestAnimationFrame(() => {
       if ((activeId || "new") === chatKey && $("prompt").value === "\n") {
@@ -1951,10 +1961,22 @@
     }else{renderSidebar();updateControls();if(activeId===pref.id)document.title=pref.title+' · GPT Local';}
   });
   $("composer").addEventListener("submit", event => { event.preventDefault(); sendMessage(); });
-  $("prompt").addEventListener("input", () => { rememberDraft(); resizeInput(); });
+  $("prompt").addEventListener("beforeinput", event => {
+    if ((event.inputType === "insertLineBreak" || event.data === "\n") && performance.now() - lastEnterSubmitAt < 250) {
+      event.preventDefault();
+    }
+  });
+  $("prompt").addEventListener("input", () => {
+    if ($("prompt").value === "\n" && performance.now() - lastEnterSubmitAt < 250) {
+      $("prompt").value = "";
+    }
+    rememberDraft();
+    resizeInput();
+  });
   $("prompt").addEventListener("keydown", event => {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter" && !event.shiftKey) {
+      lastEnterSubmitAt = performance.now();
       event.preventDefault();
       sendMessage(undefined, { interruptNow: event.ctrlKey || event.metaKey });
     }
