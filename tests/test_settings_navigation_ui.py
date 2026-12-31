@@ -83,6 +83,7 @@ class SettingsNavigationUITests(unittest.TestCase):
                 page.get_by_role('button', name='로그인', exact=True).click()
                 page.wait_for_url(server.origin + '/')
                 page.locator('#open-model-settings').click()
+                page.locator('#quick-model-full-settings').click()
                 expect(page.locator('html')).to_have_attribute('data-theme', theme)
 
             def nav(page, key):
@@ -166,6 +167,7 @@ class SettingsNavigationUITests(unittest.TestCase):
                                         page.locator('#confirm-ok').click()
                                         expect(page.locator('#settings-dialog')).to_be_hidden()
                                         page.locator('#open-model-settings').click()
+                                        page.locator('#quick-model-full-settings').click()
                                         expect(page.locator('#output-limit')).not_to_have_value('8192')
                                         nav(page, 'notifications')
                                         page.locator('#browser-events').get_by_role('switch', name='작업 완료').check()

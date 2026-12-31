@@ -33,8 +33,22 @@ PRESETS = [
 ]
 
 
+TIMEZONES = [
+    {'id': 'Asia/Seoul', 'label': 'Asia/Seoul (한국 · KST)'},
+    {'id': 'UTC', 'label': 'UTC (협정 세계시)'},
+    {'id': 'Asia/Tokyo', 'label': 'Asia/Tokyo (일본 · JST)'},
+    {'id': 'America/Los_Angeles', 'label': 'America/Los_Angeles (미국 서부)'},
+    {'id': 'America/New_York', 'label': 'America/New_York (미국 동부)'},
+    {'id': 'Europe/London', 'label': 'Europe/London (영국)'},
+    {'id': 'local', 'label': '서버 로컬 시간대'},
+]
+DEFAULT_TIMEZONE = 'Asia/Seoul'
+
+
 def _resolve_tz(tz_name):
-    if not tz_name or tz_name == 'local':
+    if not tz_name:
+        tz_name = DEFAULT_TIMEZONE
+    if tz_name == 'local':
         return datetime.now().astimezone().tzinfo or timezone.utc
     if tz_name.upper() == 'UTC':
         return timezone.utc
@@ -139,7 +153,7 @@ def _day_matches(parsed, dt):
     return dom_ok or dow_ok
 
 
-def next_run_after(expr, after_dt=None, *, tz_name='local'):
+def next_run_after(expr, after_dt=None, *, tz_name=DEFAULT_TIMEZONE):
     """Compute the next UTC datetime strictly after after_dt matching cron expr."""
     parsed = parse_cron(expr)
     tz = _resolve_tz(tz_name)
@@ -175,7 +189,7 @@ def next_run_after(expr, after_dt=None, *, tz_name='local'):
     raise APIError('크론 표현식에 일치하는 다음 실행 시각을 찾을 수 없습니다.')
 
 
-def next_occurrences(expr, count=3, *, tz_name='local', after_dt=None):
+def next_occurrences(expr, count=3, *, tz_name=DEFAULT_TIMEZONE, after_dt=None):
     times = []
     cursor = after_dt or datetime.now(timezone.utc)
     for _ in range(count):
@@ -255,6 +269,8 @@ class Automations:
             'automations': [self._serialize(r) for r in rows],
             'recent_runs': [dict(r) for r in run_rows],
             'presets': PRESETS,
+            'timezones': TIMEZONES,
+            'default_timezone': DEFAULT_TIMEZONE,
         }
 
     def get(self, automation_id):
@@ -280,7 +296,7 @@ class Automations:
         name = (body.get('name') or '').strip()
         prompt = (body.get('prompt') or '').strip()
         cron_expr = (body.get('cron_expr') or '').strip()
-        tz_name = (body.get('timezone') or 'local').strip() or 'local'
+        tz_name = (body.get('timezone') or DEFAULT_TIMEZONE).strip() or DEFAULT_TIMEZONE
         mode = body.get('mode') or 'act'
         model = (body.get('model') or '').strip()
         effort = (body.get('reasoning_effort') or 'default').strip() or 'default'

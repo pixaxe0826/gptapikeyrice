@@ -152,6 +152,7 @@ for line in sys.stdin:
                         if theme == 'light':
                             page.locator('#agent-close').click()
                             page.locator('#open-model-settings').click()
+                            page.locator('#quick-model-full-settings').click()
                             nav('display')
                             page.locator('#settings-theme').select_option('dark')
                             page.locator('#close-settings').click()

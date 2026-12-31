@@ -299,11 +299,14 @@
   }
   function setKeyState(value) {
     configured = value;
-    $("connection").classList.toggle("ready", value);
-    $("connection").replaceChildren();
-    $("connection").append(document.createElement("i"));
-    if (!value) $("connection").append(document.createTextNode("키 연결"));
-    $("connection").title = value ? "API 키 저장됨" : "API 키 설정";
+    const conn = $("connection");
+    if (conn) {
+      conn.classList.toggle("ready", value);
+      conn.replaceChildren();
+      conn.append(document.createElement("i"));
+      if (!value) conn.append(document.createTextNode("키 연결"));
+      conn.title = value ? "API 키 저장됨" : "API 키 설정";
+    }
     $("key-dot").classList.toggle("ready", value);
     settingsUI.checked($("openai-key-status"), $("saved-label"), value);
     $("delete-key").hidden = !value;
@@ -474,7 +477,7 @@
       if (ticket !== modelTicket) return;
       modelData = null; modelError = error.message;
     } finally {
-      if (ticket === modelTicket) { $("refresh-models").disabled = false; drawModels(); }
+      if (ticket === modelTicket) { $("refresh-models").disabled = false; drawModels(); renderQuickModelList(); }
     }
   }
   window.addEventListener("gpt-anthropic-key",async event=>{
@@ -518,6 +521,7 @@
       prefs.recentModels = [model, ...prefs.recentModels.filter(item => item !== model)].slice(0, 5);
       storePrefs();
       updateModelLabels();
+      window.GPTContextMeter?.refresh?.(model);
       $("model-saved").textContent = "저장됨";
       return true;
     } catch (error) {
@@ -530,7 +534,147 @@
       $("save-key").disabled = false;
       drawModels();
       loadEfforts($("model-id").value);
+      renderQuickModelList();
+      renderQuickEffortPills();
     }
+  }
+  let quickEffortTicket = 0;
+  function closeQuickModelPopover() {
+    const pop = $("quick-model-popover");
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    $("open-model-settings")?.setAttribute("aria-expanded", "false");
+  }
+  function quickLocked() {
+    return !!settingsChatId && isBusy(chats.find(c => c.id === settingsChatId));
+  }
+  function setQuickStatus(text, isError = false) {
+    const el = $("quick-model-status");
+    if (!el) return;
+    el.textContent = text || "";
+    el.dataset.error = String(!!isError);
+  }
+  async function renderQuickEffortPills(targetModel) {
+    const host = $("quick-effort-pills");
+    const hint = $("quick-effort-hint");
+    if (!host || $("quick-model-popover")?.hidden) return;
+    const model = targetModel || current()?.model || defaultModel;
+    const ticket = ++quickEffortTicket;
+    host.replaceChildren();
+    hint.textContent = "불러오는 중…";
+    try {
+      if (!effortProfiles.has(model)) {
+        effortProfiles.set(model, await readJSON("/api/reasoning?model=" + encodeURIComponent(model)));
+      }
+      if (ticket !== quickEffortTicket) return;
+      const profile = effortProfiles.get(model);
+      const chosen = current()?.model === model ? currentEffort() : (settingsEfforts.get(model) || reasoningByModel[model] || "default");
+      const levels = ["default", ...(profile.levels || [])];
+      if (!levels.includes(chosen)) levels.push(chosen);
+      const disabledAll = modelSaving || quickLocked() || (profile.known && !profile.levels.length && chosen === "default");
+      host.replaceChildren();
+      for (const value of levels) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "quick-effort-pill";
+        btn.textContent = effortLabels[value] || value;
+        btn.setAttribute("aria-pressed", String(value === chosen));
+        btn.disabled = disabledAll || (value !== "default" && profile.known && !profile.levels.includes(value));
+        btn.addEventListener("click", async () => {
+          if (value === chosen) return;
+          setQuickStatus("저장 중…");
+          const ok = await storeModel(model, value, outputLimit);
+          if (ok) setQuickStatus("적용됨 · " + (effortLabels[value] || value));
+          else setQuickStatus($("settings-error")?.textContent || "저장 실패", true);
+        });
+        host.append(btn);
+      }
+      hint.textContent = quickLocked()
+        ? "진행 중인 작업이 끝난 뒤 변경할 수 있습니다."
+        : (profile.known && !profile.levels.length ? "이 모델은 추론 수준 선택을 지원하지 않습니다." : "");
+    } catch (error) {
+      if (ticket === quickEffortTicket) hint.textContent = error.message || "추론 수준을 불러오지 못했습니다.";
+    }
+  }
+  function renderQuickModelList() {
+    const list = $("quick-model-list");
+    if (!list || $("quick-model-popover")?.hidden) return;
+    const selected = current()?.model || defaultModel;
+    const query = ($("quick-model-search")?.value || "").trim().toLowerCase();
+    const all = modelData?.models || [];
+    const names = [...new Set([selected, defaultModel, ...prefs.recentModels, ...all.map(m => m.id)])]
+      .filter(Boolean)
+      .filter(m => m.toLowerCase().includes(query));
+    const chatModels = names.filter(m => !nonChatModel.test(m));
+    const otherModels = query ? names.filter(m => nonChatModel.test(m)) : [];
+    const recent = [...new Set([selected, ...prefs.recentModels])].filter(m => chatModels.includes(m));
+    const groups = [
+      ["최근 사용", recent],
+      ["OpenAI", chatModels.filter(m => providerFor(m) === "openai" && !recent.includes(m))],
+      ["Anthropic", chatModels.filter(m => providerFor(m) === "anthropic" && !recent.includes(m))],
+      ...(otherModels.length ? [["기타 모델", otherModels]] : []),
+    ];
+    list.replaceChildren();
+    const locked = modelSaving || quickLocked();
+    let count = 0;
+    for (const [title, models] of groups) {
+      if (!models.length) continue;
+      const heading = document.createElement("div");
+      heading.className = "quick-model-group-title";
+      heading.textContent = title;
+      list.append(heading);
+      for (const model of models) {
+        count++;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "quick-model-option";
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", String(model === selected));
+        btn.disabled = locked;
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = model;
+        btn.append(nameSpan);
+        if (model === selected) {
+          const chk = document.createElement("span");
+          chk.className = "quick-model-check";
+          chk.textContent = "✓";
+          chk.setAttribute("aria-hidden", "true");
+          btn.append(chk);
+        }
+        btn.addEventListener("click", async () => {
+          if (model === selected) return;
+          setQuickStatus("모델 변경 중…");
+          const nextEffort = settingsEfforts.get(model) || reasoningByModel[model] || "default";
+          const ok = await storeModel(model, nextEffort, outputLimit);
+          if (ok) setQuickStatus("적용됨 · " + model);
+          else setQuickStatus($("settings-error")?.textContent || "저장 실패", true);
+        });
+        list.append(btn);
+      }
+    }
+    if (!count) {
+      const empty = document.createElement("p");
+      empty.className = "setting-help";
+      empty.style.margin = "6px";
+      empty.textContent = "일치하는 모델이 없습니다.";
+      list.append(empty);
+    }
+  }
+  async function toggleQuickModelPopover() {
+    const pop = $("quick-model-popover");
+    if (!pop) { openSettings(); return; }
+    if (!pop.hidden) { closeQuickModelPopover(); return; }
+    settingsChatId = current()?.archived ? null : activeId;
+    settingsEfforts = new Map(Object.entries(reasoningByModel));
+    if (current()) settingsEfforts.set(current().model, currentEffort());
+    $("quick-model-search").value = "";
+    setQuickStatus(quickLocked() ? "작업 완료 후 변경 가능" : "");
+    pop.hidden = false;
+    $("open-model-settings")?.setAttribute("aria-expanded", "true");
+    renderQuickModelList();
+    renderQuickEffortPills();
+    if (!modelData && (configured || claudeConfigured)) loadModels(false);
+    $("quick-model-search")?.focus();
   }
   $("model-list").addEventListener("change", event => {
     if (event.target.name !== "account-model") return;
@@ -1572,7 +1716,7 @@
     $("new-chat").disabled = false;
     $("settings").disabled = false;
     $("open-model-settings").disabled = false;
-    $("connection").disabled = false;
+    if ($("connection")) $("connection").disabled = false;
     $("attach").disabled = busy || archived;
     $("clear-history").disabled = anyBusy();
     $("clear-history-help").hidden = !$("clear-history").disabled;
@@ -2163,8 +2307,34 @@
     sendMessage("act");
   };
   $("settings").onclick = () => openSettings();
-  $("open-model-settings").onclick = () => openSettings();
-  $("connection").onclick = () => openSettings("keys");
+  $("open-model-settings").onclick = (event) => {
+    event.stopPropagation();
+    toggleQuickModelPopover();
+  };
+  $("quick-model-close")?.addEventListener("click", closeQuickModelPopover);
+  $("quick-model-refresh")?.addEventListener("click", async () => {
+    setQuickStatus("목록 새로고침 중…");
+    await loadModels(true);
+    setQuickStatus(modelError || "목록 갱신됨", !!modelError);
+  });
+  $("quick-model-search")?.addEventListener("input", renderQuickModelList);
+  $("quick-model-full-settings")?.addEventListener("click", () => {
+    closeQuickModelPopover();
+    openSettings("model");
+  });
+  document.addEventListener("click", (event) => {
+    const pop = $("quick-model-popover");
+    if (pop && !pop.hidden && !event.target.closest?.(".quick-model-wrap")) {
+      closeQuickModelPopover();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("quick-model-popover")?.hidden) {
+      closeQuickModelPopover();
+      $("open-model-settings")?.focus();
+    }
+  });
+  if ($("connection")) $("connection").onclick = () => openSettings("keys");
   window.addEventListener("gpt-settings-open", ({detail}) => openSettings(detail.section, detail.integration));
   const openAIForm = $("openai-key-form");
   const openAIKeyDraft = settingsUI.track(openAIForm);

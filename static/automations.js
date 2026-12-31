@@ -41,6 +41,10 @@
         <span>크론 스케줄 (분 시 일 월 요일)</span>
         <input name="cron_expr" required placeholder="0 9 * * *">
         <div class="automation-presets" data-role="presets"></div>
+        <label class="setting-field" style="margin-top:6px;">
+          <span>시간대</span>
+          <select name="timezone"></select>
+        </label>
         <ul class="automation-next-list" data-role="next-runs"></ul>
       </div>
       <div class="settings-grid">
@@ -72,6 +76,18 @@
     formCard.querySelector("input[name='name']").value = editing?.name || "";
     formCard.querySelector("textarea[name='prompt']").value = editing?.prompt || "";
     formCard.querySelector("input[name='cron_expr']").value = editing?.cron_expr || "0 9 * * *";
+    const tzSelect = formCard.querySelector("select[name='timezone']");
+    const tzOptions = state.timezones?.length ? state.timezones : [
+      { id: "Asia/Seoul", label: "Asia/Seoul (한국 · KST)" },
+      { id: "UTC", label: "UTC (협정 세계시)" },
+      { id: "local", label: "서버 로컬 시간대" },
+    ];
+    for (const tz of tzOptions) tzSelect.add(new Option(tz.label, tz.id));
+    const desiredTz = editing?.timezone || state.default_timezone || "Asia/Seoul";
+    if (![...tzSelect.options].some((o) => o.value === desiredTz)) {
+      tzSelect.add(new Option(desiredTz, desiredTz));
+    }
+    tzSelect.value = desiredTz;
     formCard.querySelector("select[name='mode']").value = editing?.mode === "plan" ? "plan" : "act";
     formCard.querySelector("input[name='max_cost_usd']").value = editing?.max_cost_usd ?? "";
     formCard.querySelector("input[name='persistent']").checked = !!editing?.persistent;
@@ -85,12 +101,13 @@
 
     async function validateCronPreview() {
       const expr = cronInput.value.trim();
+      const tz = tzSelect.value || "Asia/Seoul";
       if (!expr) { nextList.replaceChildren(); return; }
       try {
-        const res = await api("/api/automations/validate", { cron_expr: expr });
+        const res = await api("/api/automations/validate", { cron_expr: expr, timezone: tz });
         nextList.replaceChildren();
         const liHead = document.createElement("li");
-        liHead.textContent = `주기: ${res.summary} · 다음 예정: ${(res.next_runs || []).map(fmtDate).join(", ")}`;
+        liHead.textContent = `주기: ${res.summary} (${tz === "Asia/Seoul" ? "KST" : tz}) · 다음 예정: ${(res.next_runs || []).map(fmtDate).join(", ")}`;
         nextList.append(liHead);
       } catch (err) {
         nextList.replaceChildren();
@@ -111,6 +128,7 @@
       presetsWrap.append(b);
     }
     cronInput.addEventListener("change", validateCronPreview);
+    tzSelect.addEventListener("change", validateCronPreview);
     validateCronPreview();
 
     formCard.querySelector("[data-act='cancel-edit']")?.addEventListener("click", () => {
@@ -127,6 +145,7 @@
         name: String(fd.get("name") || "").trim(),
         prompt: String(fd.get("prompt") || "").trim(),
         cron_expr: String(fd.get("cron_expr") || "").trim(),
+        timezone: String(fd.get("timezone") || state.default_timezone || "Asia/Seoul"),
         mode: String(fd.get("mode") || "act"),
         persistent: formCard.querySelector("input[name='persistent']").checked,
         enabled: formCard.querySelector("input[name='enabled']").checked,
@@ -194,7 +213,7 @@
         s.textContent = text;
         badges.append(s);
       };
-      addBadge(item.summary || item.cron_expr);
+      addBadge((item.summary || item.cron_expr) + " · " + (item.timezone === "Asia/Seoul" ? "KST" : (item.timezone || "UTC")));
       addBadge(item.persistent ? "Persistent" : String(item.mode || "act").toUpperCase());
       addBadge(item.next_run_at ? `다음: ${fmtDate(item.next_run_at)}` : "일시 정지");
       if (item.last_status) addBadge(`최근: ${item.last_status}`);

@@ -80,6 +80,7 @@ class ProductionFollowupsUITests(unittest.TestCase):
                                         page.get_by_role('button', name='로그인', exact=True).click()
                                         page.wait_for_url(server.origin + '/')
                                         page.locator('#open-model-settings').click()
+                                        page.locator('#quick-model-full-settings').click()
                                         expect(page.locator('html')).to_have_attribute('data-theme', theme)
                                         expect(page.get_by_role('radio', name='claude-sonnet-4-6')).to_be_visible()
                                         other = page.locator('.settings-other-models')

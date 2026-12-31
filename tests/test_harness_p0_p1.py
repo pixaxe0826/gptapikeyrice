@@ -106,6 +106,28 @@ class HarnessP0P1Tests(unittest.TestCase):
                 self.assertEqual(after['compacted_count'], 1)
                 self.assertLess(after['used_tokens'], before['used_tokens'])
 
+                # Verify manual_compact_chat uses real live run context (incl. tool history) for before_tokens
+                run_id_chat = str(uuid4())
+                a_id = str(uuid4())
+                server.vault.save({'id': run_id_chat, 'title': '실측 압축 테스트', 'model': 'gpt-6.1-sol', 'messages': [
+                    {'id': str(uuid4()), 'role': 'user', 'content': '짧은 질문', 'status': 'complete'},
+                    {'id': a_id, 'role': 'assistant', 'content': '짧은 답변', 'status': 'complete'},
+                ]})
+                run_rec, _ = router.store.create(
+                    run_id_chat, a_id, str(uuid4()),
+                    {'model': 'gpt-6.1-sol', 'reasoning_effort': 'default', 'message_ids': []},
+                    [{'role': 'user', 'content': '짧은 질문'}, {'type': 'function_call', 'call_id': 'c1', 'name': 'read_file', 'arguments': '{}'},
+                     {'type': 'function_call_output', 'call_id': 'c1', 'output': 'x' * 15000}],
+                )
+                router.store.event(run_rec['id'], 'context.usage', {
+                    'model': 'gpt-6.1-sol', 'used_tokens': 6700, 'limit_tokens': 256000,
+                    'window_tokens': 1050000, 'percent': 2.6, 'status': 'ok', 'measured': True,
+                })
+                router.store.transition(run_rec['id'], 'completed')
+                res_tool = manual_compact_chat(server.agent, run_id_chat, focus='도구 결과 유지')
+                self.assertGreaterEqual(res_tool['compaction']['before_tokens'], 6700)
+                self.assertLess(res_tool['compaction']['after_tokens'], res_tool['compaction']['before_tokens'])
+
                 # Verify apply_manual_compaction replaces older messages with summary heading
                 comp = server.agent.store.latest_compaction(chat_id)
                 eff, applied = apply_manual_compaction(msgs, comp, lambda m: {'role': m['role'], 'content': m['content']})
@@ -399,6 +421,9 @@ class HarnessP0P1Tests(unittest.TestCase):
         sat = datetime(2026, 1, 3, 10, 0, tzinfo=timezone.utc)
         nxt = next_run_after('0 9 * * 1-5', sat, tz_name='UTC')
         self.assertEqual((nxt.year, nxt.month, nxt.day, nxt.hour, nxt.minute), (2026, 1, 5, 9, 0))
+        # Asia/Seoul (KST = UTC+9): Monday 09:00 KST is Monday 00:00 UTC
+        nxt_kst = next_run_after('0 9 * * 1-5', sat, tz_name='Asia/Seoul')
+        self.assertEqual((nxt_kst.year, nxt_kst.month, nxt_kst.day, nxt_kst.hour, nxt_kst.minute), (2026, 1, 5, 0, 0))
         self.assertEqual(len(next_occurrences('*/15 * * * *', 3, tz_name='UTC', after_dt=sat)), 3)
         with self.assertRaises(APIError):
             parse_cron('invalid cron')
@@ -414,12 +439,12 @@ class HarnessP0P1Tests(unittest.TestCase):
                     'name': '야간 점검',
                     'prompt': '프로젝트 상태를 요약해 줘.',
                     'cron_expr': '0 9 * * *',
-                    'timezone': 'UTC',
                     'project_id': project['id'],
                     'mode': 'plan',
                     'max_cost_usd': 1.5,
                     'enabled': True,
                 })
+                self.assertEqual(auto['timezone'], 'Asia/Seoul')
                 self.assertTrue(auto['enabled'])
                 self.assertIsNotNone(auto['next_run_at'])
 

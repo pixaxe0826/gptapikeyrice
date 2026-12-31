@@ -2,6 +2,19 @@
    Unified Rewind, Artifacts & Mermaid, Cron Automations, and LSP Diagnostics. */
 
 /* ---- P0-1: Context Window Meter & Compact Popover ---- */
+.composer-toolbar {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.composer-tools {
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.send-tools {
+  margin-left: auto;
+  flex-shrink: 0;
+}
 .ctx-meter-wrap {
   position: relative;
   display: inline-flex;
@@ -183,7 +196,8 @@
   transition: background 0.12s, border-color 0.12s;
 }
 .agent-question-opt:hover { background: var(--hover); border-color: var(--border-strong); }
-.agent-question-opt[aria-pressed="true"] {
+.agent-question-opt[aria-pressed="true"],
+.agent-question-opt[aria-pressed="true"]:hover {
   background: var(--accent);
   color: var(--accent-text);
   border-color: var(--accent);
@@ -748,3 +762,160 @@
 .lsp-diag-item button:hover { background: var(--hover); }
 .lsp-diag-item.is-error button { border-color: var(--danger-border); color: var(--danger); }
 .lsp-diag-item.is-warning button { border-color: var(--warning-border); color: var(--warning); }
+
+/* ---- Quick Model & Reasoning Switcher Popover ---- */
+.quick-model-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.quick-model-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(350px, calc(100vw - 24px));
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--dialog-bg);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.quick-model-popover[hidden] { display: none; }
+.quick-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.quick-model-head strong {
+  font-size: var(--font-ui);
+}
+.quick-model-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.quick-model-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.quick-model-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.quick-effort-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.quick-effort-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.3;
+  transition: background 0.12s, border-color 0.12s;
+}
+.quick-effort-pill:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+.quick-effort-pill[aria-pressed="true"],
+.quick-effort-pill[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.quick-model-hint {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+#quick-model-search {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--font-sm);
+}
+#quick-model-search:focus { border-color: var(--border-strong); }
+.quick-model-list {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.quick-model-group-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--faint);
+  padding: 6px 6px 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.quick-model-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: var(--font-sm);
+}
+.quick-model-option:hover:not(:disabled) { background: var(--hover); }
+.quick-model-option[aria-selected="true"] {
+  background: var(--surface-2);
+  font-weight: 600;
+}
+.quick-model-check {
+  color: var(--text);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.quick-model-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.quick-model-status {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quick-model-status[data-error="true"] { color: var(--danger); }
+.quick-model-settings-link {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.quick-model-settings-link:hover {
+  background: var(--hover);
+  color: var(--text);
+}

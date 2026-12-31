@@ -1161,8 +1161,8 @@ class ToolRouter:
             handler.json({'automation':self.automations.save(body)});return True
         if path=='/api/automations/validate':
             expr=body.get('cron_expr','')
-            tz=body.get('timezone','local')
-            handler.json({'ok':True,'summary':describe_cron(expr),'next_runs':next_occurrences(expr,3,tz_name=tz)});return True
+            tz=body.get('timezone') or 'Asia/Seoul'
+            handler.json({'ok':True,'timezone':tz,'summary':describe_cron(expr),'next_runs':next_occurrences(expr,3,tz_name=tz)});return True
         if path.startswith('/api/automations/'):
             parts=path.split('/')
             if len(parts)==5 and parts[4]=='toggle':

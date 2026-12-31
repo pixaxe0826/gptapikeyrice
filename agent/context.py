@@ -422,6 +422,8 @@ def manual_compact_chat(manager, chat_id, *, focus=''):
         'chat_id': chat_id,
     }
     prev_comp = manager.store.latest_compaction(chat_id)
+    before_snapshot = build_chat_context_snapshot(manager, chat_id)
+    latest_run = manager.store.latest(chat_id, completed=True)
     simple = lambda m: {'role': m['role'], 'content': m['content']}
 
     # Keep the last 2 messages verbatim when there are >= 4 messages; otherwise summarize all up to last message
@@ -434,12 +436,23 @@ def manual_compact_chat(manager, chat_id, *, focus=''):
     to_summarize_msgs = visible[:cutoff_index + 1]
     retained_msgs = visible[cutoff_index + 1:]
 
-    # Build source material (folding any prior compaction if its cutoff is inside to_summarize_msgs)
+    # Build source material: when the latest completed run has richer tool-call history newer than any prior compaction,
+    # include that sanitized run history so tool findings are preserved and before_tokens matches live context usage.
     source_history, _ = apply_manual_compaction(to_summarize_msgs, prev_comp, simple)
     full_before_history, _ = apply_manual_compaction(visible, prev_comp, simple)
-    before_tokens = estimated_tokens(full_before_history)
+    run_has_newer_tools = (
+        latest_run is not None
+        and (not prev_comp or latest_run['updated_at'] >= prev_comp['created_at'])
+        and any(item.get('type') == 'function_call' for item in latest_run.get('history', []))
+    )
+    if run_has_newer_tools:
+        # Summarize the full sanitized run history (excluding trailing retained user/assistant turns if present)
+        source_material = _sanitize_material(latest_run['history'])
+    else:
+        source_material = _sanitize_material(source_history)
+    before_tokens = max(estimated_tokens(full_before_history), int(before_snapshot.get('used_tokens') or 0))
 
-    material_text = encode(_sanitize_material(source_history))
+    material_text = encode(source_material)
     if len(material_text) > 180_000:
         material_text = material_text[-180_000:]
 
