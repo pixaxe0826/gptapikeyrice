@@ -313,6 +313,16 @@ class ToolRouter:
                 core.append(INTEGRATE_TOOL)
         if 'mcp' in selected:
             optional.extend(self.mcp.schemas(run, 127 - len(core) - len(optional)))
+        if provider_for(config.get('model')) == 'local' and hasattr(self.manager.server, 'local_ai'):
+            lcfg = self.manager.server.local_ai.load()
+            if not lcfg.get('enable_tools', True):
+                run['offered_tools'] = set()
+                run['tool_schemas'] = []
+                return []
+            if lcfg.get('lightweight_tools', True):
+                from .local_provider import LOCAL_LIGHTWEIGHT_TOOLS
+                core = [t for t in core if t.get('name') in LOCAL_LIGHTWEIGHT_TOOLS]
+                optional = [t for t in optional if t.get('name') in LOCAL_LIGHTWEIGHT_TOOLS]
         deferral = [{'type':'tool_search', 'execution':'server'}] if native and optional else []
         if deferral:
             optional = [dict(tool, defer_loading=True) for tool in optional]

@@ -254,6 +254,8 @@ def context_metrics(history, config, *, load=None, compacted_count=0):
     """Compute live context occupancy metrics for UI meter & SSE telemetry."""
     model = config.get('model', '')
     window_tokens, max_output, _ = model_window(model)
+    if isinstance(model, str) and model.lower().startswith('local/') and config.get('local_context_window'):
+        window_tokens = int(config['local_context_window'])
     limit_tokens = load.limit if load is not None else context_input_limit(config)
     used_tokens = load.measure(history) if load is not None else estimated_tokens(history)
     measured = bool(load is not None and load.input_tokens is not None)
@@ -309,8 +311,13 @@ def build_chat_context_snapshot(manager, chat_id=None, model_override=None):
     settings = manager.server.settings.load()
     model = model_override or settings['model']
     max_out = settings['max_output_tokens']
+    local_ctx = (
+        manager.server.local_ai.context_window(model)
+        if provider_for(model) == 'local' and hasattr(manager.server, 'local_ai')
+        else None
+    )
     if not chat_id:
-        cfg = {'model': model, 'max_output_tokens': max_out}
+        cfg = {'model': model, 'max_output_tokens': max_out, **({'local_context_window': local_ctx} if local_ctx else {})}
         return {
             'chat_id': None,
             **context_metrics([], cfg),
@@ -320,7 +327,12 @@ def build_chat_context_snapshot(manager, chat_id=None, model_override=None):
         }
     chat = manager.server.vault.get(chat_id)
     model = model_override or chat.get('model') or model
-    cfg = {'model': model, 'max_output_tokens': max_out}
+    local_ctx = (
+        manager.server.local_ai.context_window(model)
+        if provider_for(model) == 'local' and hasattr(manager.server, 'local_ai')
+        else None
+    )
+    cfg = {'model': model, 'max_output_tokens': max_out, **({'local_context_window': local_ctx} if local_ctx else {})}
     visible = [m for m in chat['messages'] if m['role'] == 'user' or m['status'] == 'complete']
     comp = manager.store.latest_compaction(chat_id)
     latest_run = manager.store.latest(chat_id)

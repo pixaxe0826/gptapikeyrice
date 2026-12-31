@@ -94,7 +94,8 @@ class RunManager:
         self.store=RunStore(data_dir)
         self.owner=OwnerLock(self.store.directory)
         claude=getattr(server,'claude',None)
-        self.transport=transport or (ProviderTransport(server.store,claude) if claude else ResponsesTransport(server.store))
+        local_ai=getattr(server,'local_ai',None)
+        self.transport=transport or (ProviderTransport(server.store,claude,local_ai) if (claude or local_ai) else ResponsesTransport(server.store))
         self.router=router or EmptyRouter()
         self.lock=threading.RLock()
         self.signals={}; self.upstreams={}
@@ -214,6 +215,8 @@ class RunManager:
                     'source_message_id':last_msg['id'],'prompt':prompt_text,
                     'source_attachments':last_msg.get('attachments', []),
                     'use_knowledge':bool(body.get('use_knowledge',True)), 'mode':mode}
+            if config['provider'] == 'local' and hasattr(self.server, 'local_ai'):
+                config['local_context_window'] = self.server.local_ai.context_window(config['model'])
             if body.get('unattended') is True:
                 config['unattended'] = True
             if body.get('max_cost_usd') is not None:

@@ -10,7 +10,14 @@ EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def provider_for(model):
-    return 'anthropic' if isinstance(model,str) and model.lower().startswith('claude-') else 'openai'
+    if not isinstance(model, str):
+        return 'openai'
+    low = model.lower()
+    if low.startswith('local/'):
+        return 'local'
+    if low.startswith('claude-'):
+        return 'anthropic'
+    return 'openai'
 
 
 def supports_tool_search(model):
@@ -33,6 +40,8 @@ def supports_tool_search(model):
 def reasoning_profile(model):
     """Documented levels (2026-11-02); unknown IDs remain explicitly unverified."""
     model = validate_model(model)
+    if provider_for(model) == "local":
+        return {"levels": ["none", "low", "medium", "high"], "known": False}
     if provider_for(model)=="anthropic":return {"levels":[],"known":False}
     base = model.split(":")[1] if model.startswith("ft:") and ":" in model[3:] else model
     base = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", base)
@@ -71,7 +80,9 @@ def validate_effort(value, model=None):
 
 
 def validate_model(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}", value):
+    if (not isinstance(value, str)
+            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}", value)
+            or ".." in value or "//" in value or value.endswith("/")):
         raise ValueError("모델 ID를 확인하세요. 예: gpt-6.1-sol")
     return value
 

@@ -8,7 +8,7 @@
   const HISTORY_KEY = "gpt-local.history.v1";
   const PREFS_KEY = "gpt-local.preferences.v1";
   const RECOVERY_KEY = "gpt-local.recovery.v2";
-  let chats = [], activeId = null, configured = false, claudeConfigured = false, vaultReady = false, toastTimer;
+  let chats = [], activeId = null, configured = false, claudeConfigured = false, localConfigured = false, vaultReady = false, toastTimer;
   let startupReady = false;
   const runs = new Map(), preparations = new Set(), drafts = new Map(), chatErrors = new Map(), unread = new Set();
   let remoteActive = new Set(), polling = false;
@@ -170,9 +170,9 @@
   const current = () => chats.find(c => c.id === activeId);
   const isBusy = (chat = current()) => !!chat && (runs.has(chat.id) || preparations.has(chat.id) || remoteActive.has(chat.id));
   const anyBusy = () => runs.size > 0 || preparations.size > 0 || remoteActive.size > 0;
-  const providerFor=model=>String(model||"").toLowerCase().startsWith("claude-")?"anthropic":"openai";
-  const providerLabel=model=>providerFor(model)==="anthropic"?"Anthropic":"OpenAI";
-  const readyFor=model=>providerFor(model)==="anthropic"?claudeConfigured:configured;
+  const providerFor=model=>{const m=String(model||"").toLowerCase();return m.startsWith("local/")?"local":m.startsWith("claude-")?"anthropic":"openai";};
+  const providerLabel=model=>({anthropic:"Anthropic",local:"Local AI"}[providerFor(model)]||"OpenAI");
+  const readyFor=model=>providerFor(model)==="local"?localConfigured:providerFor(model)==="anthropic"?claudeConfigured:configured;
   const currentEffort = () => current()?.reasoning_effort || reasoningByModel[defaultModel] || "default";
   function rememberDraft() { drafts.set(activeId || "new", $("prompt").value); }
   function chatError(chat, text) {
@@ -322,6 +322,7 @@
       if ($("show-thinking")) $("show-thinking").checked = data.show_thinking === true;
       updateModelLabels();
       claudeConfigured=data.anthropic_configured===true;
+      localConfigured=data.local_configured===true;
       setKeyState(data.configured);
       setAdminState(!!data.admin_configured);
       if (data.storage) {
@@ -331,7 +332,7 @@
         $("data-format-fact").textContent = data.storage.chat_format;
       }
       if (data.vault_error) showError(data.vault_error);
-      if (configured || claudeConfigured) await loadModels();
+      if (configured || claudeConfigured || localConfigured) await loadModels();
       return true;
     } catch (err) { showError(err.message); return false; }
   }
@@ -403,7 +404,9 @@
   const excludedModelVariant = /(?:^|[-_:])(?:live|healthcare|tts|transcrib\w*|transcription|whisper|audio|realtime|embedding\w*|image\w*|moderation|dall-e|sora|speech|voice|instruct|rerank|search-api)(?:$|[-_.:])/i;
   function isDisplayedModel(model) {
     const id = String(model || "").trim().toLowerCase();
-    if (!id || excludedModelVariant.test(id)) return false;
+    if (!id) return false;
+    if (id.startsWith("local/")) return true;
+    if (excludedModelVariant.test(id)) return false;
     const gpt = id.match(/^gpt-(\d+)(?:\.(\d+))?(?:[-.]|$)/);
     if (gpt) return Number(gpt[1]) >= 6;
     const claude = id.match(/^claude-(fable|mythos|opus|sonnet|haiku)-(?:(preview)|(\d+)(?:[-.](\d+))?)(?:[-.]|$)/);
@@ -464,6 +467,7 @@
     }
     const groups = [
       ["최근 사용", recent],
+      ["Local AI", names.filter(model => providerFor(model) === "local" && !recent.includes(model))],
       ["OpenAI", sortModelsNewest(names.filter(model => providerFor(model) === "openai" && !recent.includes(model)))],
       ["Anthropic", sortModelsNewest(names.filter(model => providerFor(model) === "anthropic" && !recent.includes(model)))],
     ];
@@ -472,13 +476,13 @@
     if (focused) [...list.querySelectorAll("input")].find(input => input.value === focused)?.focus({preventScroll:true});
     const note = $("models-status");
     note.classList.toggle("is-error", !!modelError);
-    note.textContent = modelError || (modelData ? filteredIds.length + "개 최신 모델을 표시합니다. (GPT-6+ · Claude 5+)"
-      : configured || claudeConfigured ? "모델 목록을 불러오는 중입니다." : "공급자 키를 연결하면 모델 목록을 가져옵니다.");
-    $("refresh-models").disabled = !configured && !claudeConfigured;
-    $("refresh-models").title = $("refresh-models").disabled ? "공급자 키를 먼저 연결하세요." : "";
+    note.textContent = modelError || (modelData ? filteredIds.length + "개 최신 모델을 표시합니다. (GPT-6+ · Claude 5+ · Local AI)"
+      : configured || claudeConfigured || localConfigured ? "모델 목록을 불러오는 중입니다." : "공급자 키 또는 로컬 AI 서버를 연결하면 모델 목록을 가져옵니다.");
+    $("refresh-models").disabled = !configured && !claudeConfigured && !localConfigured;
+    $("refresh-models").title = $("refresh-models").disabled ? "공급자 키 또는 로컬 AI 서버를 먼저 연결하세요." : "";
   }
   async function loadModels(refresh = false) {
-    if (!configured&&!claudeConfigured) { drawModels(); return; }
+    if (!configured&&!claudeConfigured&&!localConfigured) { drawModels(); return; }
     const ticket = ++modelTicket;
     $("refresh-models").disabled = true;
     modelError = "";
@@ -502,6 +506,14 @@
     await loadModels(true);
     loadEfforts($("model-id").value);
     updateControls();
+  });
+  window.addEventListener("gpt-local-ai-key",async event=>{
+    localConfigured=event.detail.configured;
+    effortProfiles.clear();
+    await loadModels(true);
+    loadEfforts($("model-id").value);
+    updateControls();
+    window.GPTContextMeter?.refresh?.();
   });
   async function saveEnteredKey() {
     const key = $("api-key").value.trim();
@@ -625,6 +637,7 @@
     const recent = [...new Set([selected, ...prefs.recentModels])].filter(m => names.includes(m));
     const groups = [
       ["최근 사용", recent],
+      ["Local AI", names.filter(m => providerFor(m) === "local" && !recent.includes(m))],
       ["OpenAI", sortModelsNewest(names.filter(m => providerFor(m) === "openai" && !recent.includes(m)))],
       ["Anthropic", sortModelsNewest(names.filter(m => providerFor(m) === "anthropic" && !recent.includes(m)))],
     ];
@@ -687,7 +700,7 @@
     $("open-model-settings")?.setAttribute("aria-expanded", "true");
     renderQuickModelList();
     renderQuickEffortPills();
-    if (!modelData && (configured || claudeConfigured)) loadModels(false);
+    if (!modelData && (configured || claudeConfigured || localConfigured)) loadModels(false);
     $("quick-model-search")?.focus();
   }
   $("model-list").addEventListener("change", event => {
@@ -1422,6 +1435,7 @@
     if (meta) {
       meta.textContent = message.model || current()?.model || defaultModel;
       if(providerFor(meta.textContent)==="anthropic")meta.textContent += " · Anthropic";
+      else if(providerFor(meta.textContent)==="local")meta.textContent += " · Local AI";
       if (message.reasoning_effort && message.reasoning_effort !== "default") meta.textContent += " · " + (effortLabels[message.reasoning_effort] || message.reasoning_effort);
       if (Number.isInteger(message.usage?.total_tokens)) {
         meta.textContent += " · " + number(message.usage.total_tokens) + " 토큰";
@@ -1517,6 +1531,7 @@
   function updateModelLabels() {
     const model = current()?.model || defaultModel;
     $("model-badge").textContent = model;
+    $("open-model-settings").title = `${model} · 모델·추론 수준 빠르게 변경`;
     $("effort-badge").textContent = effortLabels[currentEffort()] || currentEffort();
     $("effort-badge").hidden = currentEffort() === "default";
   }
@@ -2489,7 +2504,7 @@
     document.documentElement.removeAttribute("data-loading");
     updateControls();
     document.querySelector(".source-focus")?.focus({preventScroll:true});
-    if (startupReady && !configured && !claudeConfigured) openSettings("keys");
+    if (startupReady && !configured && !claudeConfigured && !localConfigured) openSettings("keys");
   });
   loadLocalUsage().catch(() => { $("usage-badge").textContent = "확인 필요"; });
   setInterval(pollRemote, 1500);

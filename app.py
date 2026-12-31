@@ -24,6 +24,7 @@ from provider import API_URL, APIError as AppError, openai_request, response_eve
 from agent.runner import RunManager
 from agent.notifications import Notifications
 from agent.anthropic import ClaudeModels, profile as claude_profile
+from agent.local_provider import LocalAIModels
 from agent import api as agent_api
 from agent.tools import ToolRouter
 from agent.processes import WindowsJob
@@ -189,6 +190,8 @@ class ChatServer(LocalHTTPServer):
         self.github_store = SecretStore(directory,"github-token.dpapi")
         self.anthropic_store = SecretStore(directory,"anthropic-key.dpapi")
         self.claude = ClaudeModels(self.anthropic_store)
+        self.local_ai_store = SecretStore(directory,"local-ai-key.dpapi")
+        self.local_ai = LocalAIModels(directory, self.local_ai_store)
         self.account = AccountService()
         self.usage = UsageLedger(directory)
         self.settings = Settings(directory)
@@ -332,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
         return value
 
     def models(self,refresh=False):
-        if not self.server.claude.available():
+        if not self.server.claude.available() and not self.server.local_ai.available():
             return self.server.account.models(self.server.store,refresh=refresh)
         from account import utc_now
         result={'models':[],'fetched_at':utc_now().isoformat()}
@@ -342,9 +345,14 @@ class Handler(BaseHTTPRequestHandler):
                 value=self.server.account.models(self.server.store,refresh=refresh)
                 result=dict(value,models=[dict(model,provider='openai') for model in value['models']])
             except AppError as exc:errors['openai']=exc.message
-        try:
-            result['models'] += [dict(model,provider='anthropic') for model in self.server.claude.models(refresh)]
-        except AppError as exc:errors['anthropic']=exc.message
+        if self.server.claude.available():
+            try:
+                result['models'] += [dict(model,provider='anthropic') for model in self.server.claude.models(refresh)]
+            except AppError as exc:errors['anthropic']=exc.message
+        if self.server.local_ai.available():
+            try:
+                result['models'] += [dict(model,provider='local') for model in self.server.local_ai.models(refresh)]
+            except AppError as exc:errors['local']=exc.message
         if errors:result['provider_errors']=errors
         return result
 
@@ -414,6 +422,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/providers/anthropic":
                 self.json({"configured":self.server.claude.available()});return
+            if path == "/api/providers/local":
+                self.json(self.server.local_ai.public_settings());return
             if path == "/api/usage/local":
                 self.json(self.server.usage.summary(parse_qs(urlsplit(self.path).query).get("period", ["current"])[0]))
                 return
@@ -470,7 +480,10 @@ class Handler(BaseHTTPRequestHandler):
                     type(self.server.store.backend).__name__, 'Windows DPAPI' if os.name == 'nt' else 'Unavailable',
                 )
                 self.json({"app": APP_ID, **settings,
-                           "configured": configured, "anthropic_configured":self.server.claude.available(), "vault_error": vault_error,
+                           "configured": configured, "anthropic_configured":self.server.claude.available(),
+                           "local_configured": self.server.local_ai.available(),
+                           "local_ai": self.server.local_ai.public_settings(),
+                           "vault_error": vault_error,
                            "admin_configured": self.server.admin_store.path.exists(),
                            "storage": {"key_backend": key_backend, "data_directory": str(self.server.vault.root),
                                        "chat_format": "Markdown", "server_hosted": self.server.public_origin != self.server.origin}})
@@ -602,6 +615,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.anthropic_store.delete()
                 self.server.claude.reset()
                 self.json({"configured":False})
+            elif path == "/api/providers/local":
+                self.json(self.server.local_ai.save(body))
+            elif path == "/api/providers/local/test":
+                self.json(self.server.local_ai.test_connection(body))
+            elif path == "/api/providers/local/delete":
+                self.json(self.server.local_ai.delete())
             elif path == "/api/admin-key":
                 with self.server.account.org_lock:
                     self.server.admin_store.save(body.get("key"))
@@ -669,8 +688,8 @@ class Handler(BaseHTTPRequestHandler):
                         validate_effort(effort, model)
                     except ValueError as exc:
                         raise AppError(str(exc)) from None
-                    if provider_for(model)=='anthropic':
-                        self.claude_chat(messages,streaming,record,model,settings["max_output_tokens"],effort)
+                    if provider_for(model) in ('anthropic', 'local'):
+                        self.provider_chat(messages,streaming,record,model,settings["max_output_tokens"],effort)
                     else:self.chat(self.server.store.load(),messages,streaming,record,model,settings["max_output_tokens"],effort)
                 except (AppError, VaultError) as exc:
                     if record and not record.finished:
@@ -695,8 +714,12 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self.json({"error": "로컬 파일을 처리하지 못했습니다. 폴더 쓰기 권한을 확인하세요."}, 500)
 
-    def claude_chat(self,messages,streaming,record,model,limit,effort):
-        self.server.claude.key()
+    def provider_chat(self,messages,streaming,record,model,limit,effort):
+        prov = provider_for(model)
+        if prov == 'anthropic':
+            self.server.claude.key()
+        elif not self.server.local_ai.available():
+            raise AppError('먼저 설정에서 로컬 AI 서버를 활성화하고 저장하세요.', 401)
         self.send_response(200)
         self.send_header('Content-Type','application/x-ndjson; charset=utf-8')
         self.send_header('Connection','close')
@@ -713,16 +736,16 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             if record:emit({'type':'memory','sources':record.answer['sources']})
-            emit({'type':'model','model':model,'provider':'anthropic','reasoning_effort':effort})
+            emit({'type':'model','model':model,'provider':prov,'reasoning_effort':effort})
             result=self.server.agent.transport.generate(messages,
                 {'model':model,'reasoning_effort':effort,'max_output_tokens':limit},[],
                 'Answer the user clearly and accurately.',delta,lambda:False,lambda _:None)
             if not streaming:emit({'type':'delta','content':result['text']})
-            self.server.usage.record('claude:'+result['id'],model,result['usage'],'chat')
-            item={'type':'done','model':model,'provider':'anthropic','usage':result['usage']}
+            self.server.usage.record(prov+':'+result['id'],model,result['usage'],'chat')
+            item={'type':'done','model':model,'provider':prov,'usage':result['usage']}
             if record:
                 if not record.parts:record.parts.append(result['text'])
-                record.answer.update(model=model,provider='anthropic',usage=result['usage'])
+                record.answer.update(model=model,provider=prov,usage=result['usage'])
                 item.update(revision=record.finish('complete'),warning=record.warning)
             emit(item)
         except (BrokenPipeError,ConnectionResetError):
@@ -730,7 +753,7 @@ class Handler(BaseHTTPRequestHandler):
         except (AppError,VaultError) as exc:
             if record and not record.finished:record.finish('failed',exc.message)
             receipt=getattr(exc,'receipt',None)
-            if receipt:self.server.usage.record('claude:'+receipt['id'],model,receipt['usage'],'chat')
+            if receipt:self.server.usage.record(prov+':'+receipt['id'],model,receipt['usage'],'chat')
             emit({'type':'error','error':exc.message})
 
     def chat(self, key, messages, streaming, record=None, model=DEFAULT_MODEL, max_output_tokens=16384, reasoning_effort="default"):

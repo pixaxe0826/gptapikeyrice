@@ -7,11 +7,12 @@
 .brand { margin-bottom: 24px; font-size: 27px; }
 .spark-logo { font-size: 29px; }
 .sidebar-bottom { padding-top: 12px; margin-top: 14px; }
-.topbar { position: relative; z-index: 5; height: 64px; padding: 0 24px; border-bottom: 1px solid var(--line); }
-.topbar-left, .topbar-right { gap: 8px; min-width: 0; }
-.model-switch { display: flex; align-items: center; gap: 8px; flex-shrink: 0; min-width: 0; border: 0; border-radius: 8px; background: none; padding: 7px 10px; color: var(--text); font-size: 14.5px; font-weight: 600; }
+.topbar { position: relative; z-index: 5; height: 64px; padding: 0 24px; gap: 10px; border-bottom: 1px solid var(--line); }
+.topbar-left { gap: 8px; flex: 1 1 auto; min-width: 0; }
+.topbar-right { gap: 8px; flex-shrink: 0; min-width: 0; }
+.model-switch { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; max-width: 100%; min-width: 0; border: 0; border-radius: 8px; background: none; padding: 7px 10px; color: var(--text); font-size: 14.5px; font-weight: 600; }
 .model-switch:hover { background: var(--hover); }
-.model-switch > span:first-child { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-switch > span:first-child { min-width: 0; flex: 0 1 auto; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connection { display: flex; border: 0; background: none; padding: 7px 8px; border-radius: 7px; font-size: 12.5px; color: var(--muted); }
 .connection:hover { background: var(--hover); color: var(--text); }
 .storage-status { display: inline-flex; align-items: center; justify-content: center; width: 26px; color: var(--muted); font-size: 14px; }
@@ -125,7 +126,7 @@ html[data-loading] #startup-state {
 .chat-indicator.failed { background: var(--danger); }
 @keyframes chat-spin { to { transform: rotate(360deg); } }
 @media(prefers-reduced-motion: reduce) { .chat-indicator.generating { animation: none; } }
-#effort-badge { color: var(--text); background: var(--surface-2); border: 1px solid var(--line); padding: 2px 7px; border-radius: 5px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+#effort-badge { flex-shrink: 0; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); padding: 2px 7px; border-radius: 5px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
 .reasoning-label { margin-top: 14px; }
 .settings-section select { width: 100%; min-width: 0; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 13.5px; margin-top: 8px; padding: 8px 10px; }
 #reasoning-effort { padding: 9px 11px; }

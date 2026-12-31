@@ -38,6 +38,8 @@ def model_base(model):
 
 def model_window(model):
     """Return (total context, maximum output, independent input ceiling)."""
+    if isinstance(model, str) and model.lower().startswith('local/'):
+        return 32_768, 8_192, None
     base = model_base(model)
     if base.startswith('claude-'):
         if base in CLAUDE_LONG:
@@ -56,6 +58,11 @@ def model_window(model):
 def context_input_limit(config):
     """Keep reply space and leave room below any long-context price threshold."""
     model = config.get('model', '')
+    if isinstance(model, str) and model.lower().startswith('local/'):
+        window = int(config.get('local_context_window') or 32_768)
+        output = min(int(config.get('max_output_tokens', DEFAULT_OUTPUT_LIMIT)), max(1024, window // 3))
+        reserve = max(2_048, min(8_192, window // 8), output)
+        return max(1_024, window - reserve)
     window, max_output, max_input = model_window(model)
     output = min(config.get('max_output_tokens', DEFAULT_OUTPUT_LIMIT), max_output)
     window_limit = min(window - max(16_000, output), (max_input or window) - 8_000)

@@ -80,6 +80,8 @@ def estimate_cost(model, usage):
     """Return estimated USD cost for a single usage dict, or None if unpriced."""
     if not isinstance(usage, dict):
         return None
+    if isinstance(model, str) and model.lower().startswith('local/'):
+        return 0.0
     rates = rates_for(model)
     if not rates:
         return None

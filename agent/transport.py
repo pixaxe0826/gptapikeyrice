@@ -251,16 +251,27 @@ def close_upstream(upstream):
 
 
 class ProviderTransport:
-    def __init__(self, openai_store, claude_models):
+    def __init__(self, openai_store, claude_models, local_models=None):
         from .anthropic import ClaudeTransport
+        from .local_provider import LocalAITransport
         self.openai=ResponsesTransport(openai_store)
-        self.anthropic=ClaudeTransport(claude_models)
+        self.anthropic=ClaudeTransport(claude_models) if claude_models is not None else None
+        self.local=LocalAITransport(local_models) if local_models is not None else None
 
     def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream,
                  purpose='tool_loop', on_retry=None, on_thinking=None):
         from config import provider_for
         provider=provider_for(config['model'])
-        transport=self.anthropic if provider=='anthropic' else self.openai
+        if provider == 'anthropic':
+            if self.anthropic is None:
+                raise APIError('Anthropic 공급자가 설정되지 않았습니다.', 401)
+            transport = self.anthropic
+        elif provider == 'local':
+            if self.local is None:
+                raise APIError('로컬 AI 서버가 설정되지 않았습니다.', 401)
+            transport = self.local
+        else:
+            transport = self.openai
         result=transport.generate(history,config,tools,instructions,on_delta,cancelled,set_upstream,
                                   purpose,on_retry=on_retry,on_thinking=on_thinking)
         return dict(result,provider=provider)
