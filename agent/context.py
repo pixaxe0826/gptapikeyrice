@@ -28,6 +28,67 @@ def is_run_context(item):
             and item['content'].startswith(RUN_CONTEXT_PREFIX))
 
 
+def _image_dimensions(mime, raw):
+    """Parse validated (width, height) from PNG, JPEG, GIF, or WebP headers."""
+    if mime == 'image/png':
+        if len(raw) >= 24 and raw[:8] == b'\x89PNG\r\n\x1a\n' and raw[12:16] == b'IHDR':
+            width, height = struct.unpack('>II', raw[16:24])
+            return (width, height) if 1 <= width <= 65535 and 1 <= height <= 65535 else None
+        return None
+    if mime == 'image/gif':
+        if len(raw) >= 10 and raw[:6] in (b'GIF87a', b'GIF89a'):
+            width, height = struct.unpack('<HH', raw[6:10])
+            return (width, height) if 1 <= width <= 65535 and 1 <= height <= 65535 else None
+        return None
+    if mime == 'image/webp':
+        if len(raw) >= 30 and raw[:4] == b'RIFF' and raw[8:12] == b'WEBP':
+            chunk = raw[12:16]
+            if chunk == b'VP8X' and len(raw) >= 30:
+                width = 1 + int.from_bytes(raw[24:27], 'little')
+                height = 1 + int.from_bytes(raw[27:30], 'little')
+                return (width, height) if 1 <= width <= 65535 and 1 <= height <= 65535 else None
+            if chunk == b'VP8 ' and len(raw) >= 30 and raw[23:26] == b'\x9d\x01\x2a':
+                width = struct.unpack('<H', raw[26:28])[0] & 0x3FFF
+                height = struct.unpack('<H', raw[28:30])[0] & 0x3FFF
+                return (width, height) if 1 <= width <= 65535 and 1 <= height <= 65535 else None
+            if chunk == b'VP8L' and len(raw) >= 25 and raw[20] == 0x2F:
+                bits = struct.unpack('<I', raw[21:25])[0]
+                width = (bits & 0x3FFF) + 1
+                height = ((bits >> 14) & 0x3FFF) + 1
+                return (width, height) if 1 <= width <= 65535 and 1 <= height <= 65535 else None
+        return None
+    if mime == 'image/jpeg':
+        if len(raw) < 4 or raw[:2] != b'\xff\xd8':
+            return None
+        pos = 2
+        sof_markers = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+        while pos + 4 <= len(raw):
+            if raw[pos] != 0xFF:
+                pos += 1
+                continue
+            while pos < len(raw) and raw[pos] == 0xFF:
+                pos += 1
+            if pos >= len(raw):
+                break
+            marker = raw[pos]
+            pos += 1
+            if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+                continue
+            if pos + 2 > len(raw):
+                break
+            seg_len = struct.unpack('>H', raw[pos:pos + 2])[0]
+            if seg_len < 2:
+                break
+            if marker in sof_markers:
+                if pos + 7 > len(raw):
+                    break
+                height, width = struct.unpack('>HH', raw[pos + 3:pos + 7])
+                return (width, height) if 1 <= width <= 65535 and 1 <= height <= 65535 else None
+            pos += seg_len
+        return None
+    return None
+
+
 def item_size(item, *, utf8=False):
     """Conservative guard weight, not billing tokens. Pixels stay unchanged."""
     encoded=encode(item)
@@ -35,14 +96,26 @@ def item_size(item, *, utf8=False):
     if isinstance(item.get('content'),list):
         for part in item['content']:
             url=part.get('image_url','')
-            if part.get('type')!='input_image' or not isinstance(url,str) or not url.startswith('data:image/png;base64,'):continue
+            if part.get('type')!='input_image' or not isinstance(url,str) or not url.startswith('data:image/'):continue
+            header_part, sep, payload = url.partition(',')
+            if not sep or not header_part.endswith(';base64'):
+                continue
+            mime = header_part[5:-7].lower()
+            if mime not in ('image/png', 'image/jpeg', 'image/webp', 'image/gif'):
+                continue
             try:
-                header=base64.b64decode(url.split(',',1)[1][:44],validate=True)
-                if header[:8]!=b'\x89PNG\r\n\x1a\n':continue
-                width,height=struct.unpack('>II',header[16:24])
-                if not width or not height:continue
-                # Screenshot contexts are 1280x900. Charge 8192 chars per 512px
-                # tile, separately from base64 wire length; never discard pixels.
+                sample_len = 131072 if mime == 'image/jpeg' else 64
+                sample = payload[:sample_len]
+                sample = sample[:len(sample) - (len(sample) % 4)]
+                if not sample:
+                    continue
+                raw = base64.b64decode(sample, validate=True)
+                dims = _image_dimensions(mime, raw)
+                if not dims:
+                    continue
+                width, height = dims
+                # Charge 8192 chars per 512px tile, separately from base64 wire
+                # length; never discard pixels and never bypass invalid payloads.
                 charge=((width+511)//512)*((height+511)//512)*8192
                 size-=max(0,len(encode(url))-2-charge)
             except (ValueError,binascii.Error,struct.error):continue

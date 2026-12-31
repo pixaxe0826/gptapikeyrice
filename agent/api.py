@@ -32,7 +32,8 @@ def get(handler, path, query):
         handler.json({'settings':manager.persistent.settings()})
         return True
     if path=='/api/linked-folder':
-        handler.json({'folder':manager.router.linked_folder.status()})
+        pid = query.get('project_id', [None])[0]
+        handler.json({'folder':manager.router.linked_folder.status(pid)})
         return True
     if path.startswith('/api/attachments/'):
         parts=path.split('/')
@@ -92,6 +93,9 @@ def get(handler, path, query):
         parts=path.split('/')
         run_id=parts[3]
         run=manager.store.get(run_id)
+        if len(parts)==5 and parts[4]=='live':
+            handler.json(manager.live_snapshot(run_id))
+            return True
         if len(parts)==5 and parts[4]=='persistent' and not run['parent_run_id']:
             handler.json({
                 'run':manager.store.public(run_id),
@@ -185,6 +189,17 @@ def post(handler, path, body):
     if path=='/api/attachments':
         handler.json({'attachment':manager.router.attachments.save(body)})
         return True
+    if len(parts) == 5 and parts[1:3] == ['api', 'attachments'] and parts[4] == 'delete':
+        handler.json(manager.router.attachments.delete(parts[3]))
+        return True
+    if len(parts) == 5 and parts[1:3] == ['api', 'runs'] and parts[4] == 'steer':
+        handler.json(manager.steer_run(parts[3], body))
+        return True
+    if len(parts) == 6 and parts[1:3] == ['api', 'runs'] and parts[4] == 'steer':
+        if parts[5] == 'cancel':
+            handler.json(manager.cancel_run_steer(parts[3], body)); return True
+        if parts[5] == 'interrupt':
+            handler.json(manager.escalate_run_steer(parts[3], body)); return True
     if len(parts) == 6 and parts[1:3] == ['api', 'runs'] and parts[4] == 'persistent':
         action = parts[5]
         if action == 'steer':

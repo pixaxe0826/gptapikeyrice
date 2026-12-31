@@ -22,6 +22,9 @@ def model_result(name,args,result,call_id,context_chars=None):
             'note':'New file content is in this call. Full diff remains in the change receipt.'}
     # Reference only THIS call, so normal complete-batch compaction cannot
     # retain a pointer after discarding the call that contains its value.
+    if name=='linked_folder_read' and 'image_data_url' in output:
+        output.pop('image_data_url', None)
+        output['image_attached'] = True
     if name=='run_command' and isinstance(result.get('argv'),list) and \
             [redact(value) for value in args.get('argv',[])]==result['argv']:
         output.pop('argv')

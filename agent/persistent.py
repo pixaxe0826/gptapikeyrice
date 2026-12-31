@@ -27,6 +27,7 @@ DEFAULTS = {
     'max_iterations': 8,
     'max_steps_per_iteration': 25,
     'max_minutes': 120,
+    'max_cost_usd': None,
     'allow_subagents': True,
     'allow_write_subagents': False,
     'evaluator_mode': 'fresh',
@@ -127,6 +128,14 @@ def validate_settings(value, *, partial=False):
             if type(raw) is not int or not low <= raw <= high:
                 raise APIError(message)
             result[field] = raw
+    if 'max_cost_usd' in value:
+        raw = value['max_cost_usd']
+        if raw is None or raw == '':
+            result['max_cost_usd'] = None
+        else:
+            if type(raw) not in (int, float) or not 0.01 <= float(raw) <= 10000.0:
+                raise APIError('최대 비용 한도(USD)는 0.01~10000 사이의 숫자여야 합니다.')
+            result['max_cost_usd'] = round(float(raw), 4)
     if 'evaluator_mode' in value:
         if value['evaluator_mode'] not in ('fresh', 'same'):
             raise APIError('평가 방식은 fresh 또는 same 중 하나여야 합니다.')
@@ -191,6 +200,7 @@ def initial_state(config, settings, *, start_ts=None):
         'max_iterations': settings['max_iterations'],
         'max_steps_per_iteration': settings['max_steps_per_iteration'],
         'max_minutes': settings['max_minutes'],
+        'max_cost_usd': settings.get('max_cost_usd'),
         'started_ts': started,
         'deadline_ts': started + settings['max_minutes'] * 60,
         'goal': goal,

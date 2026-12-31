@@ -6,11 +6,14 @@ into the input textarea or user chat bubbles, while models still receive the ful
 (text/Markdown/code, extracted PDF/DOCX/HWPX documents, or native multimodal images).
 """
 import base64
+from datetime import datetime, timezone
 import mimetypes
 import os
 from pathlib import Path
 import re
+import shutil
 import threading
+import time
 from uuid import UUID, uuid4
 
 from provider import APIError
@@ -111,6 +114,7 @@ class AttachmentStore:
         self.root = (Path(data_dir).resolve() / 'agent' / 'attachments')
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self._last_gc = 0.0
         with self.store.connect() as db:
             db.executescript(DDL)
 
@@ -266,6 +270,89 @@ class AttachmentStore:
                 text_parts.append(f"[첨부 파일(바이너리): {name} · {size:,} bytes · {meta['mime']}]")
         combined_text = '\n\n'.join(text_parts)
         return combined_text, image_parts
+
+    def delete(self, attachment_id):
+        try:
+            att_id = str(UUID(str(attachment_id)))
+        except (ValueError, TypeError, AttributeError):
+            raise APIError('첨부 파일 ID를 확인하세요.') from None
+        with self.lock:
+            with self.store.connect() as db:
+                row = db.execute('SELECT path FROM chat_attachments WHERE id=?', (att_id,)).fetchone()
+                if not row:
+                    return {'ok': True, 'deleted': False}
+                db.execute('DELETE FROM chat_attachments WHERE id=?', (att_id,))
+            folder = (self.root / att_id).resolve()
+            if folder.is_relative_to(self.root) and folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
+            return {'ok': True, 'deleted': True}
+
+    def cleanup_orphans(self, vault, *, min_age_seconds=86400):
+        """Delete attachments older than min_age_seconds not referenced by any chat or run."""
+        cutoff = time.time() - max(0, float(min_age_seconds))
+        with self.store.connect() as db:
+            rows = db.execute('SELECT id, created_at FROM chat_attachments').fetchall()
+        if not rows:
+            return 0
+        candidates = []
+        for row in rows:
+            try:
+                ts = datetime.fromisoformat(row['created_at']).timestamp()
+            except (ValueError, TypeError):
+                ts = 0.0
+            if ts <= cutoff:
+                candidates.append(row['id'])
+        if not candidates:
+            return 0
+        referenced = set()
+        # Scan runs table config/history for any attachment UUID references.
+        with self.store.connect() as db:
+            for row in db.execute('SELECT config FROM runs'):
+                raw = row['config'] or ''
+                for cid in candidates:
+                    if cid in raw:
+                        referenced.add(cid)
+        # Scan vault files (chats, history, trash) so no persisted chat ever loses an attachment.
+        vault_root = getattr(vault, 'root', None)
+        if vault_root and Path(vault_root).is_dir():
+            remaining = [cid for cid in candidates if cid not in referenced]
+            if remaining:
+                for sub in ('chats', 'history', 'trash'):
+                    folder = Path(vault_root) / sub
+                    if not folder.is_dir():
+                        continue
+                    for path in folder.rglob('*'):
+                        if not path.is_file():
+                            continue
+                        try:
+                            text = path.read_text(encoding='utf-8', errors='ignore')
+                        except OSError:
+                            continue
+                        for cid in remaining:
+                            if cid in text:
+                                referenced.add(cid)
+                        remaining = [cid for cid in remaining if cid not in referenced]
+                        if not remaining:
+                            break
+                    if not remaining:
+                        break
+        removed = 0
+        for cid in candidates:
+            if cid not in referenced:
+                res = self.delete(cid)
+                if res.get('deleted'):
+                    removed += 1
+        return removed
+
+    def maybe_cleanup(self, vault, *, interval_seconds=600, min_age_seconds=86400):
+        now_m = time.monotonic()
+        if now_m - self._last_gc < interval_seconds:
+            return 0
+        self._last_gc = now_m
+        try:
+            return self.cleanup_orphans(vault, min_age_seconds=min_age_seconds)
+        except Exception:
+            return 0
 
     def build_model_message(self, role, content, attachments=None, *, multimodal=True):
         if role != 'user' or not attachments:

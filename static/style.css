@@ -99,7 +99,19 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .new-chat:hover { background: var(--hover); border-color: var(--accent); }
 .new-chat > span { color: var(--text); font-size: 20px; line-height: 16px; }
 kbd { margin-left: auto; color: var(--faint); font-size: 11px; font-family: inherit; padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
-.sidebar-label { display: flex; justify-content: space-between; color: var(--muted); font-size: var(--font-sm); font-weight: 600; margin: 28px 10px 10px; letter-spacing: 0.2px; }
+.sidebar-label { display: flex; justify-content: space-between; color: var(--muted); font-size: var(--font-sm); font-weight: 600; margin: 14px 10px 10px; letter-spacing: 0.2px; }
+.sidebar-search { position: relative; display: flex; align-items: center; margin: 12px 0 0; }
+.sidebar-search input { width: 100%; min-width: 0; padding: 7px 26px 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font-size: var(--font-sm); }
+.sidebar-search input:focus { border-color: var(--accent); outline: none; }
+.sidebar-search button { position: absolute; right: 4px; border: 0; background: none; color: var(--muted); width: 22px; height: 22px; border-radius: 5px; font-size: 15px; line-height: 1; }
+.sidebar-search button:hover { color: var(--text); background: var(--hover); }
+.math-display { overflow-x: auto; padding: 8px 0; margin: 8px 0; text-align: center; }
+.math-inline { display: inline; }
+.message-edit-box { width: min(680px, 100%); display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border-strong); }
+.message-edit-input { width: 100%; min-height: 54px; max-height: 260px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: var(--font-size); line-height: 1.6; resize: vertical; }
+.message-edit-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.message-edit-actions button { padding: 7px 13px; border-radius: 8px; font-size: var(--font-sm); font-weight: 500; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); }
+.message-edit-actions .primary-button { border: 0; background: var(--accent); color: var(--accent-text); }
 .chat-list { flex: 1; overflow-y: auto; min-height: 60px; }
 .empty-history { margin: 14px 10px; font-size: var(--font-sm); color: var(--muted); line-height: 1.7; }
 .chat-row { display: flex; align-items: center; border-radius: 8px; margin: 2px 0; }
@@ -186,6 +198,13 @@ textarea::placeholder, input::placeholder { color: var(--faint); opacity: 1; }
 .markdown h4 { font-size: calc(var(--font-size) * 1.04); }
 .markdown a { color: var(--text); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; font-weight: 500; }
 .markdown a:hover { text-decoration-color: var(--text); }
+.user .message-content a, .persistent-msg-user a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.user .message-content a:hover, .persistent-msg-user a:hover { text-decoration-color: currentColor; }
+a.external-link::after { content: "↗"; display: inline-block; margin-left: 2px; font-size: 0.78em; opacity: 0.6; text-decoration: none; vertical-align: 0.08em; }
+a.external-code-link { text-decoration: none; }
+a.external-code-link > code { text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 2px; transition: border-color 0.15s, background 0.15s; }
+a.external-code-link:hover > code { border-color: var(--accent); background: var(--hover); text-decoration-color: var(--text); }
+a.external-code-link::after { content: "↗"; display: inline-block; margin-left: 3px; font-size: 0.78em; opacity: 0.65; vertical-align: 0.08em; }
 .markdown ul, .markdown ol { padding-left: 24px; margin: 12px 0; }
 .markdown li { margin: 6px 0; }
 .markdown li > input { margin-right: 6px; }

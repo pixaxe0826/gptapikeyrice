@@ -238,6 +238,26 @@ class RunStore:
                 self._event(db, run['id'], 'run.recovery_required', {'status':'recovery_required', 'note':'서버 재시작 후 상태 확인이 필요합니다.'})
         return interrupted
 
+    def run_cost_usd(self, run_id):
+        """Return total estimated USD spent by this run and any child worker runs."""
+        from .pricing import estimate_cost
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT r.model, r.usage FROM receipts r
+                   WHERE r.run_id=? OR r.run_id IN (SELECT id FROM runs WHERE parent_run_id=?)""",
+                (run_id, run_id),
+            ).fetchall()
+        total = 0.0
+        for row in rows:
+            try:
+                usage = json.loads(row['usage'])
+            except (TypeError, ValueError):
+                continue
+            cost = estimate_cost(row['model'], usage)
+            if cost is not None:
+                total += cost
+        return round(total, 6)
+
     def public(self, run_id):
         value = self.get(run_id)
         result = {k:value[k] for k in ('id','chat_id','answer_id','project_id','status','content','note','step','created_at','updated_at','cancel_requested')}
@@ -249,7 +269,8 @@ class RunStore:
         from config import provider_for
         result.update(model=value['config']['model'],provider=provider_for(value['config']['model']), reasoning_effort=value['config']['reasoning_effort'])
         with self.connect() as db:
-            receipts = [json.loads(row[0]) for row in db.execute('SELECT usage FROM receipts WHERE run_id=?', (run_id,))]
+            receipt_rows = [(row['model'], json.loads(row['usage'])) for row in db.execute('SELECT model, usage FROM receipts WHERE run_id=?', (run_id,))]
+            receipts = [row[1] for row in receipt_rows]
             usage = {key:sum(row.get(key, 0) for row in receipts) for key in TOKEN_FIELDS}
             observed = [(row.get('input_tokens', 0), *cache_counts(row)) for row in receipts]
             if any(read is not None for _, read, _ in observed):
@@ -257,7 +278,13 @@ class RunStore:
                 usage['cache_measured_input_tokens'] = sum(total for total, read, _ in observed if read is not None)
             if any(write is not None for _, _, write in observed):
                 usage['cache_creation_input_tokens'] = sum(write or 0 for _, _, write in observed)
+            from .pricing import estimate_cost
+            costs = [c for m, u in receipt_rows if (c := estimate_cost(m, u)) is not None]
+            if costs:
+                usage['estimated_usd'] = round(sum(costs), 6)
             result['usage'] = usage
+            if value['config'].get('max_cost_usd') is not None:
+                result['max_cost_usd'] = value['config']['max_cost_usd']
             result['unknown_usage_requests'] = sum(not all(key in row for key in TOKEN_FIELDS) for row in receipts)
             result['unknown_usage_requests'] += db.execute("SELECT COUNT(*) FROM events WHERE run_id=? AND type='usage.unknown'",(run_id,)).fetchone()[0]
             result['projection_pending'] = bool(db.execute('SELECT 1 FROM outbox WHERE id=?',('publish:'+run_id,)).fetchone())

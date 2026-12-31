@@ -145,11 +145,13 @@ def checked_chat(value, *, incoming=False):
             effort = validate_effort(item.get("reasoning_effort", "default"))
         except ValueError as exc:
             raise VaultError(str(exc)) from None
-        usage = item.get("usage", {})
-        if not isinstance(usage, dict):
+        raw_usage = item.get("usage", {})
+        if not isinstance(raw_usage, dict):
             raise VaultError("토큰 사용량 형식이 올바르지 않습니다.")
-        usage = {key: count for key, count in usage.items()
+        usage = {key: count for key, count in raw_usage.items()
                  if key in ("input_tokens", "output_tokens", "total_tokens") and type(count) is int and count >= 0}
+        if "estimated_usd" in raw_usage and type(raw_usage["estimated_usd"]) in (int, float) and raw_usage["estimated_usd"] >= 0:
+            usage["estimated_usd"] = round(float(raw_usage["estimated_usd"]), 6)
         raw_attachments = item.get("attachments", [])
         if not isinstance(raw_attachments, list) or len(raw_attachments) > 10:
             raise VaultError("첨부 파일 형식이 올바르지 않습니다.")

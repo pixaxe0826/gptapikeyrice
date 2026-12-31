@@ -138,8 +138,11 @@ class AccountService:
             return deepcopy(value)
 
 
-USAGE_PURPOSES = {'chat', 'compaction', 'memory_organization', 'web_search', 'verification', 'embeddings', 'other'}
-BACKGROUND_PURPOSES = {'compaction', 'memory_organization', 'embeddings'}
+USAGE_PURPOSES = {
+    'chat', 'compaction', 'memory_organization', 'web_search',
+    'verification', 'embeddings', 'persistent_eval', 'persistent_wrapup', 'other',
+}
+BACKGROUND_PURPOSES = {'compaction', 'memory_organization', 'embeddings', 'persistent_eval', 'persistent_wrapup'}
 USAGE_COUNTERS = ('requests', 'input_tokens', 'output_tokens', 'total_tokens',
                   'cached_input_tokens', 'cache_creation_input_tokens', 'cache_measured_input_tokens')
 
@@ -213,17 +216,36 @@ class UsageLedger:
                       SUM(CASE WHEN cached_input_tokens IS NULL THEN 0 ELSE input_tokens END) FROM receipts
                       WHERE recorded_at >= ? AND recorded_at < ? GROUP BY model, purpose""",
                       (start.isoformat(), end.isoformat())).fetchall()
+                cost_rows = db.execute("""SELECT model, purpose, input_tokens, output_tokens,
+                      cached_input_tokens, cache_creation_input_tokens FROM receipts
+                      WHERE recorded_at >= ? AND recorded_at < ?""",
+                      (start.isoformat(), end.isoformat())).fetchall()
         except sqlite3.Error:
             raise APIError("로컬 사용량 기록을 읽지 못했습니다.", 500) from None
+        from agent.pricing import estimate_cost
         total = dict.fromkeys(USAGE_COUNTERS, 0)
+        total['estimated_usd'] = 0.0
         models, purposes = {}, {}
         for model, purpose, *counts in rows:
-            model_row = models.setdefault(model, dict(model=model, provider=provider_for(model)))
-            purpose_row = purposes.setdefault(purpose, dict(purpose=purpose, background=purpose in BACKGROUND_PURPOSES))
+            model_row = models.setdefault(model, dict(model=model, provider=provider_for(model), estimated_usd=0.0))
+            purpose_row = purposes.setdefault(purpose, dict(purpose=purpose, background=purpose in BACKGROUND_PURPOSES, estimated_usd=0.0))
             for key, count in zip(USAGE_COUNTERS, counts):
                 total[key] += count
                 model_row[key] = model_row.get(key, 0) + count
                 purpose_row[key] = purpose_row.get(key, 0) + count
+        for model, purpose, in_tok, out_tok, c_read, c_write in cost_rows:
+            u = {'input_tokens': in_tok, 'output_tokens': out_tok}
+            if c_read is not None:
+                u['cache_read_input_tokens'] = c_read
+            if c_write is not None:
+                u['cache_creation_input_tokens'] = c_write
+            cost = estimate_cost(model, u)
+            if cost is not None:
+                total['estimated_usd'] = round(total['estimated_usd'] + cost, 6)
+                if model in models:
+                    models[model]['estimated_usd'] = round(models[model]['estimated_usd'] + cost, 6)
+                if purpose in purposes:
+                    purposes[purpose]['estimated_usd'] = round(purposes[purpose]['estimated_usd'] + cost, 6)
         return dict(total, period=start.strftime('%Y-%m'), started_at=started,
                     by_model=sorted(models.values(), key=lambda row: (-row['total_tokens'], row['model'])),
                     by_purpose=sorted(purposes.values(), key=lambda row: (-row['total_tokens'], row['purpose'])))

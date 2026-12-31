@@ -221,9 +221,24 @@
     const normalChats=chats.filter(chat=>!chat.archived).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||Date.parse(b.updated_at)-Date.parse(a.updated_at));
     window.GPTProjects?.update(normalChats,activeId,busyIds);
     window.GPTChatActions?.update(chats,activeId,busyIds);
-    const visibleChats=window.GPTProjects?.visibleChats(normalChats)||normalChats;
-    $("chat-count").textContent = String(visibleChats.length);
+    const scopedChats=window.GPTProjects?.visibleChats(normalChats)||normalChats;
+    const rawQuery=($("chat-search")?.value||"").trim();
+    const query=rawQuery.toLowerCase();
+    if($("chat-search-clear"))$("chat-search-clear").hidden=!rawQuery;
+    const visibleChats=query
+      ? scopedChats.filter(chat=>
+          (chat.title||"").toLowerCase().includes(query)
+          || (chat.messages||[]).some(m=>(m.content||"").toLowerCase().includes(query)))
+      : scopedChats;
+    $("chat-count").textContent = query ? `${visibleChats.length}/${scopedChats.length}` : String(visibleChats.length);
     $("chat-list").replaceChildren();
+    if (query && !visibleChats.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-history";
+      empty.textContent = "일치하는 대화가 없습니다.";
+      $("chat-list").append(empty);
+      return;
+    }
     for (const chat of visibleChats) {
       const row = document.createElement("div");
       row.className = "chat-row" + (chat.id === activeId ? " active" : "");
@@ -299,6 +314,7 @@
       if (data.app !== "openai-local-chat-v1") throw new Error("OpenAI 로컬 앱 서버가 아닙니다. 실행창의 주소를 확인하세요.");
       defaultModel = data.model; outputLimit = data.max_output_tokens;
       reasoningByModel = data.reasoning_by_model || {};
+      if ($("show-thinking")) $("show-thinking").checked = data.show_thinking === true;
       updateModelLabels();
       claudeConfigured=data.anthropic_configured===true;
       setKeyState(data.configured);
@@ -323,22 +339,31 @@
     reset: resetModelDraft,
   });
   function openSettings(page = "model", integration) {
-    if (isBusy()) return;
     closeSidebar();
     if (!$("settings-dialog").open) {
       settingsChatId = current()?.archived ? null : activeId;
       settingsEfforts = new Map(Object.entries(reasoningByModel));
       if (current()) settingsEfforts.set(current().model, currentEffort());
       $("settings-error").hidden = true;
-      $("model-saved").textContent = "";
+      const busyNow = isBusy();
+      $("model-saved").textContent = busyNow ? "실행 중인 대화의 모델 변경은 완료 후 가능합니다. 화면·키·정책은 바로 변경할 수 있습니다." : "";
       $("model-id").value = current()?.model || defaultModel;
       $("model-search").value = "";
       modelDraft.reset();
       drawModels();
       loadEfforts($("model-id").value);
+      syncSettingsBusyLock();
       $("settings-dialog").showModal();
     }
     settingsUI.show(page, integration);
+  }
+  function syncSettingsBusyLock() {
+    const locked = !!settingsChatId && isBusy(chats.find(c => c.id === settingsChatId));
+    const form = $("key-form");
+    if (!form) return;
+    for (const el of form.querySelectorAll('input[type="radio"], #reasoning-effort, #output-limit, #model-manual, #save-key')) {
+      el.disabled = locked || modelSaving;
+    }
   }
 
   async function loadEfforts(model) {
@@ -361,7 +386,8 @@
         option.textContent = effortLabels[value] + (value === "default" ? "" : ` · ${value}`);
         option.selected = value === chosen; select.append(option);
       }
-      select.disabled = profile.known && !profile.levels.length && chosen === "default";
+      select.disabled = (profile.known && !profile.levels.length && chosen === "default")
+        || (!!settingsChatId && isBusy(chats.find(c => c.id === settingsChatId)));
       $("reasoning-hint").textContent = profile.known
         ? profile.levels.length ? "다음 응답부터 적용됩니다." : "이 모델은 추론 수준을 선택할 수 없습니다."
         : "이 모델의 지원 수준을 확인할 수 없습니다.";
@@ -392,7 +418,7 @@
         const label = document.createElement("label"), radio = document.createElement("input");
         label.className = "settings-model-option";
         radio.type = "radio"; radio.name = "account-model"; radio.value = model; radio.checked = model === selected;
-        radio.disabled = modelSaving;
+        radio.disabled = modelSaving || (!!settingsChatId && isBusy(chats.find(c => c.id === settingsChatId)));
         label.append(radio, document.createTextNode(model));
         options.append(label);
       }
@@ -520,8 +546,16 @@
   });
 
   const number = value => Number(value).toLocaleString("ko-KR");
+  const fmtUsd = value => {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) return "—";
+    if (n === 0) return "$0.00";
+    return n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
+  };
   const purposeLabels = {chat:"대화·도구 실행", compaction:"문맥 정리", memory_organization:"메모리 정리",
-    web_search:"웹 검색", verification:"검증", embeddings:"임베딩", other:"기타", unclassified:"미분류"};
+    web_search:"웹 검색", verification:"검증", embeddings:"임베딩",
+    persistent_eval:"Persistent 평가", persistent_wrapup:"Persistent 정리",
+    other:"기타", unclassified:"미분류"};
   let usageTicket = 0;
   function usageRow(row, title) {
     const item = document.createElement("li"), name = document.createElement("div"), details = document.createElement("small");
@@ -532,7 +566,8 @@
       badge.textContent = "자동 처리";
       name.append(" ", badge);
     }
-    details.textContent = `입력 ${number(row.input_tokens)} · 출력 ${number(row.output_tokens)} · 요청 ${number(row.requests)}건`;
+    const costPart = row.estimated_usd > 0 ? ` · 추정 ${fmtUsd(row.estimated_usd)}` : "";
+    details.textContent = `입력 ${number(row.input_tokens)} · 출력 ${number(row.output_tokens)} · 요청 ${number(row.requests)}건${costPart}`;
     const cache = document.createElement("small");
     const measured = row.cache_measured_input_tokens;
     let rate = "캐시 적중률 —";
@@ -553,6 +588,7 @@
     $("usage-badge").textContent = number(current.total_tokens) + " 토큰";
     $("usage-badge").title = current.period + " · 이 인스턴스에 기록된 토큰";
     for (const [id, key] of [["local-input","input_tokens"],["local-output","output_tokens"],["local-total","total_tokens"],["local-requests","requests"]]) $(id).textContent = number(usage[key]);
+    if ($("local-cost")) $("local-cost").textContent = fmtUsd(usage.estimated_usd ?? 0);
     $("usage-period").textContent = usage.period + " · UTC";
     function draw(id, rows) {
       if (!rows.length) {
@@ -668,23 +704,293 @@
     const match=href.match(/^\/\?chat_id=([a-f0-9-]{36})(?:&message_id=([a-f0-9-]{36}))?$/i);
     return match?{chat_id:match[1],message_id:match[2]}:null;
   }
+  function extractMath(source) {
+    if (!window.katex || typeof source !== "string" || !/[\$\\]/.test(source)) {
+      return { text: source, blocks: [] };
+    }
+    const blocks = [];
+    const tokenFor = (expr, display, raw) => {
+      const idx = blocks.length;
+      blocks.push({ expr, display, raw });
+      return `GPTMATHTOKEN${idx}END`;
+    };
+    let out = "", i = 0;
+    const n = source.length;
+    while (i < n) {
+      // Preserve fenced code blocks untouched
+      if ((i === 0 || source[i - 1] === "\n") && (source.startsWith("```", i) || source.startsWith("~~~", i))) {
+        const ch = source[i];
+        let j = i;
+        while (j < n && source[j] === ch) j++;
+        const fence = source.slice(i, j);
+        const closeRe = new RegExp(`\\n${ch}{${fence.length},}[ \\t]*(?=\\n|$)`);
+        const rest = source.slice(j);
+        const m = closeRe.exec(rest);
+        if (m) {
+          out += source.slice(i, j + m.index + m[0].length);
+          i = j + m.index + m[0].length;
+        } else {
+          out += source.slice(i);
+          break;
+        }
+        continue;
+      }
+      // Preserve inline code spans untouched
+      if (source[i] === "`") {
+        let j = i;
+        while (j < n && source[j] === "`") j++;
+        const ticks = source.slice(i, j);
+        const end = source.indexOf(ticks, j);
+        if (end >= 0) {
+          out += source.slice(i, end + ticks.length);
+          i = end + ticks.length;
+          continue;
+        }
+      }
+      // Display math: $$...$$
+      if (source[i] === "$" && source[i + 1] === "$" && source[i - 1] !== "\\") {
+        let end = source.indexOf("$$", i + 2);
+        while (end >= 0 && source[end - 1] === "\\") end = source.indexOf("$$", end + 2);
+        if (end > i + 2) {
+          const expr = source.slice(i + 2, end).trim();
+          if (expr) {
+            out += tokenFor(expr, true, source.slice(i, end + 2));
+            i = end + 2;
+            continue;
+          }
+        }
+      }
+      // Display math: \[...\]
+      if (source[i] === "\\" && source[i + 1] === "[" && source[i - 1] !== "\\") {
+        const end = source.indexOf("\\]", i + 2);
+        if (end > i + 2) {
+          const expr = source.slice(i + 2, end).trim();
+          if (expr) {
+            out += tokenFor(expr, true, source.slice(i, end + 2));
+            i = end + 2;
+            continue;
+          }
+        }
+      }
+      // Inline math: \(...\)
+      if (source[i] === "\\" && source[i + 1] === "(" && source[i - 1] !== "\\") {
+        const end = source.indexOf("\\)", i + 2);
+        if (end > i + 2) {
+          const expr = source.slice(i + 2, end).trim();
+          if (expr && !expr.includes("\n\n")) {
+            out += tokenFor(expr, false, source.slice(i, end + 2));
+            i = end + 2;
+            continue;
+          }
+        }
+      }
+      // Inline math: single-line $...$ (avoiding currency like "$50 to $100")
+      if (source[i] === "$" && source[i + 1] !== "$" && source[i - 1] !== "\\" && source[i + 1] && !/\s/.test(source[i + 1])) {
+        let end = -1;
+        for (let k = i + 1; k < n; k++) {
+          if (source[k] === "\n") break;
+          if (source[k] === "$" && source[k - 1] !== "\\") {
+            if (!/\s/.test(source[k - 1]) && !/\d/.test(source[k + 1] || "")) {
+              end = k;
+              break;
+            }
+          }
+        }
+        if (end > i + 1) {
+          const expr = source.slice(i + 1, end);
+          // Skip plain numeric currency pairs like "$50"..."$100" when expr starts with digit + space
+          if (!/^\d[\d,.\s]*(?:원|달러|USD|to|and|~|-)/i.test(expr)) {
+            out += tokenFor(expr, false, source.slice(i, end + 1));
+            i = end + 1;
+            continue;
+          }
+        }
+      }
+      out += source[i++];
+    }
+    return { text: out, blocks };
+  }
+  function restoreMath(target, blocks) {
+    if (!blocks.length) return;
+    const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.parentElement?.closest("pre, code")) continue;
+      if (node.nodeValue && node.nodeValue.includes("GPTMATHTOKEN")) nodes.push(node);
+    }
+    const tokenRe = /GPTMATHTOKEN(\d+)END/g;
+    for (const textNode of nodes) {
+      const value = textNode.nodeValue;
+      let last = 0, match;
+      const frag = document.createDocumentFragment();
+      tokenRe.lastIndex = 0;
+      while ((match = tokenRe.exec(value)) !== null) {
+        if (match.index > last) frag.append(document.createTextNode(value.slice(last, match.index)));
+        const item = blocks[Number(match[1])];
+        if (item && window.katex) {
+          const holder = document.createElement(item.display ? "div" : "span");
+          holder.className = item.display ? "math-display" : "math-inline";
+          try {
+            holder.innerHTML = window.katex.renderToString(item.expr, {
+              displayMode: item.display,
+              throwOnError: false,
+              strict: false,
+              trust: false,
+              maxExpand: 1000,
+            });
+          } catch {
+            holder.textContent = item.raw;
+          }
+          frag.append(holder);
+        } else if (item) {
+          frag.append(document.createTextNode(item.raw));
+        }
+        last = match.index + match[0].length;
+      }
+      if (last < value.length) frag.append(document.createTextNode(value.slice(last)));
+      textNode.replaceWith(frag);
+    }
+  }
+  const URL_TOKEN_RE = /(?:https?:\/\/|www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)[^\s<>"'`]+/g;
+  function trimUrlTail(raw) {
+    let clean = raw;
+    let tail = "";
+    // First split at the earliest Korean/CJK/fullwidth character so Korean particles (예: "에서", ")를") never corrupt URLs.
+    const cjkIdx = clean.search(/[\u3000-\u303F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/);
+    if (cjkIdx > 0) {
+      tail = clean.slice(cjkIdx) + tail;
+      clean = clean.slice(0, cjkIdx);
+    }
+    while (clean.length > 0) {
+      const last = clean[clean.length - 1];
+      if (/[.,;:!?'"""''›»]/.test(last)) {
+        tail = last + tail;
+        clean = clean.slice(0, -1);
+        continue;
+      }
+      const pairs = { ")": "(", "]": "[", "}": "{" };
+      if (pairs[last]) {
+        const open = pairs[last];
+        const opens = clean.split(open).length - 1;
+        const closes = clean.split(last).length - 1;
+        if (closes > opens) {
+          tail = last + tail;
+          clean = clean.slice(0, -1);
+          continue;
+        }
+      }
+      break;
+    }
+    return { clean, tail };
+  }
+  function normalizeExternalUrl(raw) {
+    if (typeof raw !== "string" || !raw) return null;
+    if (/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(raw)) return raw;
+    if (/^www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:\/[^\s]*)?$/i.test(raw)) return "https://" + raw;
+    return null;
+  }
+  function cleanAutolink(link) {
+    const text = link.textContent || "";
+    if (!/^(?:https?:\/\/|www\.)/i.test(text)) return;
+    const { clean, tail } = trimUrlTail(text);
+    const url = normalizeExternalUrl(clean);
+    if (!url) return;
+    if (tail) {
+      link.textContent = clean;
+      link.setAttribute("href", url);
+      link.after(document.createTextNode(tail));
+    } else if (/^www\./i.test(text) && /^http:\/\//i.test(link.getAttribute("href") || "")) {
+      link.setAttribute("href", url);
+    }
+  }
+  function linkifyUrls(target, { includeInlineCode = true } = {}) {
+    if (includeInlineCode) {
+      for (const code of [...target.querySelectorAll("code")]) {
+        if (code.closest("pre, a")) continue;
+        const raw = (code.textContent || "").trim();
+        if (!raw || raw.length > 4096 || /\s/.test(raw)) continue;
+        const { clean, tail } = trimUrlTail(raw);
+        if (tail) continue;
+        const url = normalizeExternalUrl(clean);
+        if (!url) continue;
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+        anchor.className = "external-code-link";
+        anchor.title = url + " · 새 창에서 열기";
+        code.before(anchor);
+        anchor.append(code);
+      }
+    }
+    const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    let currentNode;
+    while ((currentNode = walker.nextNode())) {
+      if (currentNode.parentElement?.closest("pre, code, a, script, style, .katex")) continue;
+      if (currentNode.nodeValue && /(?:https?:\/\/|www\.)/i.test(currentNode.nodeValue)) {
+        textNodes.push(currentNode);
+      }
+    }
+    for (const node of textNodes) {
+      const value = node.nodeValue;
+      URL_TOKEN_RE.lastIndex = 0;
+      let last = 0, match, changed = false;
+      const frag = document.createDocumentFragment();
+      while ((match = URL_TOKEN_RE.exec(value)) !== null) {
+        const { clean, tail } = trimUrlTail(match[0]);
+        const url = normalizeExternalUrl(clean);
+        if (!url) continue;
+        changed = true;
+        if (match.index > last) frag.append(document.createTextNode(value.slice(last, match.index)));
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+        anchor.className = "external-link";
+        anchor.title = url + " · 새 창에서 열기";
+        anchor.textContent = clean;
+        frag.append(anchor);
+        if (tail) frag.append(document.createTextNode(tail));
+        last = match.index + match[0].length;
+      }
+      if (changed) {
+        if (last < value.length) frag.append(document.createTextNode(value.slice(last)));
+        node.replaceWith(frag);
+      }
+    }
+  }
+  function renderPlainTextWithLinks(target, text) {
+    target.textContent = text || "";
+    linkifyUrls(target, { includeInlineCode: false });
+  }
+  window.GPTLinkify = renderPlainTextWithLinks;
+
   function markdown(target, source, highlight = true, context = null) {
     if (!window.marked || !window.DOMPurify) {
       target.textContent = source;
       showError("Markdown 라이브러리를 읽지 못했습니다. static/vendor 폴더를 확인하세요.");
       return;
     }
-    const fileLinks=context&&window.GPTFileLinks?window.GPTFileLinks.parse(source):null;
-    target.innerHTML = DOMPurify.sanitize(fileLinks?fileLinks.html:marked.parse(source, { gfm: true, breaks: false }), {
+    const extracted = extractMath(source);
+    const prepared = extracted.text;
+    const fileLinks=context&&window.GPTFileLinks?window.GPTFileLinks.parse(prepared):null;
+    target.innerHTML = DOMPurify.sanitize(fileLinks?fileLinks.html:marked.parse(prepared, { gfm: true, breaks: false }), {
       USE_PROFILES: { html: true },
       FORBID_TAGS: ["img", "style", "form", "input", "textarea", "button", "iframe", "object", "embed", "video", "audio"],
       FORBID_ATTR: ["style", "id", "name"],
     });
+    restoreMath(target, extracted.blocks);
     const fileAnchors=fileLinks?window.GPTFileLinks.bind(target,context,fileLinks.references):new Set();
     const evidenceNumbers = new Map();
-    for (const link of target.querySelectorAll("a")) {
+    for (const link of [...target.querySelectorAll("a")]) {
       if(fileAnchors.has(link))continue;
-      const href = link.getAttribute("href") || "";
+      let href = (link.getAttribute("href") || "").trim();
+      if (/^www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+/i.test(href)) {
+        href = "https://" + href;
+        link.setAttribute("href", href);
+      }
       const chat=chatSource(href);
       if(chat) {
         link.addEventListener('click',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();openSource(chat);});
@@ -705,10 +1011,21 @@
         link.addEventListener("click",event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();window.GPTVerifier.openJob(verification[1]);});
         continue;
       }
-      if (!/^(https?:\/\/|mailto:)/i.test(href) && !/^\/api\/(?:artifacts\/[a-f0-9-]+$|files\/download\?|projects\/download\?)/i.test(href)) link.removeAttribute("href");
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
+      cleanAutolink(link);
+      href = link.getAttribute("href") || "";
+      const isExternal = /^(https?:\/\/|mailto:)/i.test(href);
+      if (!isExternal && !/^\/api\/(?:artifacts\/[a-f0-9-]+$|files\/download\?|projects\/download\?)/i.test(href)) {
+        link.removeAttribute("href");
+      } else {
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        if (isExternal) {
+          link.classList.add("external-link");
+          if (!link.title) link.title = href + " · 새 창에서 열기";
+        }
+      }
     }
+    linkifyUrls(target, { includeInlineCode: true });
     if (context) window.GPTEvidenceDisplay.cleanRendered(target);
     for (const table of target.querySelectorAll("table")) {
       const wrap = document.createElement("div");
@@ -745,6 +1062,85 @@
   }
   if(window.GPTFileLinks)window.GPTFileLinks.renderPreview=(target,source)=>markdown(target,source);
   window.GPTMarkdown = (target, source, highlight = true, context = null) => markdown(target, source, highlight, context);
+  async function forkChatAt(chat, messageId) {
+    const idx = chat.messages.findIndex(m => m.id === messageId);
+    if (idx < 0) return;
+    const sliced = chat.messages.slice(0, idx + 1).map(m => ({
+      ...structuredClone(m),
+      id: crypto.randomUUID(),
+      status: m.role === "user" ? "complete" : (m.status === "pending" ? "interrupted" : m.status),
+    }));
+    const baseTitle = (chat.title || "새 대화").replace(/\s*\(분기\)$/, "").slice(0, 48);
+    const forked = {
+      id: crypto.randomUUID(),
+      title: `${baseTitle} (분기)`,
+      messages: sliced,
+      revision: 0,
+      shared: chat.shared !== false,
+      concepts: [...(chat.concepts || [])],
+      model: chat.model || defaultModel,
+      reasoning_effort: chat.reasoning_effort || "default",
+      run_mode: chat.run_mode || draftRunMode,
+    };
+    if (typeof chat.subagents === "boolean") forked.subagents = chat.subagents;
+    try {
+      window.GPTProjects?.adoptChat(forked.id);
+      const saved = await saveChat(forked);
+      Object.assign(forked, saved);
+      chats.unshift(forked);
+      selectChat(forked.id);
+      toast("이 시점에서 새 대화를 분기했습니다.");
+    } catch (error) {
+      showError(error.message || "대화를 분기하지 못했습니다.");
+    }
+  }
+  function openInlineEdit(article, message, chat) {
+    if (isBusy(chat) || article.querySelector(".message-edit-box")) return;
+    const content = article.querySelector(".message-content");
+    const actions = article.querySelector(".message-actions");
+    const box = document.createElement("div");
+    box.className = "message-edit-box";
+    const ta = document.createElement("textarea");
+    ta.className = "message-edit-input";
+    ta.rows = Math.min(10, Math.max(2, (message.content || "").split("\n").length + 1));
+    ta.value = message.content || "";
+    const bar = document.createElement("div");
+    bar.className = "message-edit-actions";
+    const cancelBtn = actionButton("취소", () => {
+      box.remove();
+      content.hidden = !message.content && !!message.attachments?.length;
+      actions.hidden = false;
+    });
+    const runBtn = actionButton("저장 후 다시 실행", async () => {
+      const nextText = ta.value.trim();
+      if (!nextText && !message.attachments?.length) return;
+      runBtn.disabled = true;
+      cancelBtn.disabled = true;
+      preparations.add(chat.id); updateControls(); renderSidebar();
+      try {
+        await syncChat(chat);
+        const idx = chat.messages.findIndex(m => m.id === message.id);
+        if (idx < 0) throw new Error("수정할 메시지를 찾지 못했습니다.");
+        chat.messages[idx].content = nextText;
+        chat.messages = chat.messages.slice(0, idx + 1);
+      } catch (error) {
+        chatError(chat, error.message);
+        runBtn.disabled = false; cancelBtn.disabled = false;
+        return;
+      } finally {
+        preparations.delete(chat.id); updateControls(); renderSidebar();
+      }
+      await generate(chat);
+    });
+    runBtn.className = "primary-button";
+    bar.append(cancelBtn, runBtn);
+    box.append(ta, bar);
+    content.hidden = true;
+    actions.hidden = true;
+    content.after(box);
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
   function makeMessage(message, chat) {
     const article = document.createElement("article");
     article.className = "message " + message.role;
@@ -769,6 +1165,19 @@
     ));
     copyButton.title = message.role === "assistant" ? "Markdown 복사" : "메시지 복사";
     actions.append(copyButton);
+    if (message.role === "user" && !chat.archived) {
+      const editBtn = actionButton("수정", () => openInlineEdit(article, message, chat));
+      editBtn.className = "message-edit-btn";
+      editBtn.title = "이 메시지를 수정하고 여기부터 다시 실행";
+      editBtn.disabled = isBusy(chat);
+      actions.append(editBtn);
+    }
+    if (!chat.archived && message.status !== "pending") {
+      const forkBtn = actionButton("여기서 분기", () => forkChatAt(chat, message.id));
+      forkBtn.className = "message-fork-btn";
+      forkBtn.title = "이 메시지까지의 대화로 새 대화 분기 (다른 모델 비교 등에 유용)";
+      actions.append(forkBtn);
+    }
     if (message.role === "assistant") actions.append(window.GPTCheckpoints.button(chat.id, message.id));
     if (message.run_mode === "plan" && message.status === "complete" && !chat.archived) {
       actions.append(actionButton("계획 편집·실행", () => {
@@ -806,6 +1215,7 @@
       if (message.reasoning_effort && message.reasoning_effort !== "default") meta.textContent += " · " + (effortLabels[message.reasoning_effort] || message.reasoning_effort);
       if (Number.isInteger(message.usage?.total_tokens)) {
         meta.textContent += " · " + number(message.usage.total_tokens) + " 토큰";
+        if (message.usage?.estimated_usd > 0) meta.textContent += " · ~" + fmtUsd(message.usage.estimated_usd);
         meta.title = `입력 ${number(message.usage.input_tokens)} · 출력 ${number(message.usage.output_tokens)}`;
       }
     }
@@ -818,7 +1228,7 @@
         for (const att of message.attachments) list.append(makeAttachmentChip(att, { removable: false }));
         content.before(list);
       }
-      content.textContent = message.content;
+      renderPlainTextWithLinks(content, message.content || "");
       content.hidden = !message.content && !!message.attachments?.length;
     } else if (!message.content && message.status === "pending") {
       const dots = document.createElement("div"); dots.className = "thinking";
@@ -1058,6 +1468,7 @@
         onRemove: () => {
           const next = currentAttachments(key).filter(x => x.tempId !== item.tempId);
           if (item.localUrl) URL.revokeObjectURL(item.localUrl);
+          if (item.id) api(`/api/attachments/${encodeURIComponent(item.id)}/delete`, {}).catch(() => {});
           if (next.length) draftAttachments.set(key, next);
           else draftAttachments.delete(key);
           renderComposerAttachments();
@@ -1094,15 +1505,16 @@
     $("use-subagents").checked = (current() ? current().subagents : draftSubagents) ?? defaultSubagents;
     if ($("use-persistent")) $("use-persistent").disabled = busy || archived;
     $("new-chat").disabled = false;
-    $("settings").disabled = busy;
-    $("open-model-settings").disabled = busy;
-    $("connection").disabled = busy;
+    $("settings").disabled = false;
+    $("open-model-settings").disabled = false;
+    $("connection").disabled = false;
     $("attach").disabled = busy || archived;
     $("clear-history").disabled = anyBusy();
     $("clear-history-help").hidden = !$("clear-history").disabled;
     $("export").disabled = !current()?.messages.length;
     $("save-chat-memory").disabled = busy || archived || !vaultReady;
     $("knowledge").disabled = !vaultReady;
+    if ($("settings-dialog")?.open) syncSettingsBusyLock();
   }
   async function sendMessage(modeOverride, options = {}) {
     const question = $("prompt").value.trim();
@@ -1670,6 +2082,23 @@
   }
   $("streaming").onchange = saveResponsePrefs;
   $("use-knowledge").onchange = saveResponsePrefs;
+  $("show-thinking")?.addEventListener("change", async () => {
+    const val = $("show-thinking").checked;
+    $("response-saved").textContent = "저장 중…";
+    try {
+      await api("/api/settings", { show_thinking: val });
+      $("response-saved").textContent = "저장됨";
+    } catch (error) {
+      $("show-thinking").checked = !val;
+      $("response-saved").textContent = error.message || "저장 실패";
+    }
+  });
+  $("chat-search")?.addEventListener("input", renderSidebar);
+  $("chat-search-clear")?.addEventListener("click", () => {
+    $("chat-search").value = "";
+    renderSidebar();
+    $("chat-search").focus();
+  });
   function saveDisplay() {
     prefs.theme = $("settings-theme").value;
     prefs.fontSize = clampFontSize($("settings-font").value);

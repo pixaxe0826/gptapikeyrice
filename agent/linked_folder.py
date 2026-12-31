@@ -7,13 +7,15 @@ Allows users to grant live read access to an entire folder and all its subfolder
   strict path confinement, secret-file filtering, and redaction.
 """
 from collections import deque
+import base64
 import json
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from provider import APIError
 from .files import MAX_FILE, SKIP, redact, secret_name
@@ -24,10 +26,25 @@ BRIDGE_TIMEOUT_SECONDS = 45.0
 BRIDGE_STALE_SECONDS = 65.0
 MAX_READ_CHARS = 32000
 MAX_SEARCH_FILE_BYTES = 2_000_000
+DOCUMENT_SUFFIXES = {'.pdf', '.docx', '.hwpx'}
+IMAGE_MIMES = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+}
 
 DDL = '''
 CREATE TABLE IF NOT EXISTS linked_folder_config(
     id INTEGER PRIMARY KEY CHECK(id = 1),
+    mode TEXT NOT NULL,
+    name TEXT NOT NULL,
+    root TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS linked_folder_projects(
+    project_id TEXT PRIMARY KEY,
     mode TEXT NOT NULL,
     name TEXT NOT NULL,
     root TEXT NOT NULL,
@@ -82,7 +99,8 @@ LINKED_FOLDER_TOOLS = [
     ),
     _fn(
         'linked_folder_read',
-        'Read a UTF-8 file directly from the connected read-only folder (including any nested subfolder) without uploading. '
+        'Read a file directly from the connected read-only folder (including any nested subfolder) without uploading. '
+        'Supports UTF-8 text/code, documents (PDF, DOCX, HWPX text extraction), and images (PNG, JPEG, WebP, GIF). '
         'offset is a 1-based line number; limit is max lines (1..2000).',
         {
             'path': _S,
@@ -145,6 +163,44 @@ def _clean_rel_path(value, *, allow_root=False):
     return '/'.join(parts)
 
 
+def _clean_project_id(value):
+    if value is None or value == '':
+        return None
+    try:
+        return str(UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        raise APIError('프로젝트 ID를 확인하세요.') from None
+
+
+def _extract_document_text(path):
+    try:
+        from integrations.hallucheck.documents import load_document
+        doc = load_document(path)
+        chunks = [c.text for c in getattr(doc, 'chunks', []) if getattr(c, 'text', '').strip()]
+        return '\n\n'.join(chunks)
+    except Exception:
+        return ''
+
+
+def _slice_lines(text, offset, limit):
+    lines = text.splitlines(keepends=True)
+    chunk = ''.join(lines[offset - 1:offset - 1 + limit])
+    truncated = len(chunk) > MAX_READ_CHARS
+    visible = chunk[:MAX_READ_CHARS]
+    completed = len(visible.splitlines(keepends=True))
+    if truncated and visible and not visible.endswith('\n'):
+        completed = max(0, completed - 1)
+    safe_text = redact(visible)
+    return {
+        'content': safe_text,
+        'redacted': safe_text != visible,
+        'offset': offset,
+        'end_line': offset - 1 + completed,
+        'total_lines': len(lines),
+        'truncated': truncated or (offset - 1 + limit < len(lines)),
+    }
+
+
 def _redact_value(value):
     if isinstance(value, str):
         return redact(value)
@@ -167,58 +223,95 @@ class LinkedFolderService:
         with self.store.connect() as db:
             db.executescript(DDL)
 
-    def _server_row(self):
+    def _server_row(self, project_id=None):
+        pid = _clean_project_id(project_id) if project_id else None
         with self.store.connect() as db:
+            if pid:
+                prow = db.execute(
+                    'SELECT project_id, mode, name, root, updated_at FROM linked_folder_projects WHERE project_id = ?',
+                    (pid,),
+                ).fetchone()
+                if prow:
+                    d = dict(prow)
+                    d['scope'] = 'project'
+                    return d
             row = db.execute('SELECT mode, name, root, updated_at FROM linked_folder_config WHERE id = 1').fetchone()
-        return dict(row) if row else None
+            if row:
+                d = dict(row)
+                d['scope'] = 'global'
+                d['project_id'] = None
+                return d
+        return None
+
+    def _all_project_rows(self):
+        with self.store.connect() as db:
+            rows = db.execute(
+                'SELECT project_id, mode, name, root, updated_at FROM linked_folder_projects ORDER BY updated_at DESC'
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def _bridge_alive(self, bridge):
         if not bridge:
             return False
         return (time.monotonic() - bridge['last_seen']) <= BRIDGE_STALE_SECONDS
 
-    def status(self):
+    def status(self, project_id=None):
+        pid = _clean_project_id(project_id) if project_id else None
         with self.lock:
-            if self._bridge and self._bridge_alive(self._bridge):
-                return {
-                    'connected': True,
-                    'mode': 'browser',
-                    'name': self._bridge['name'],
-                    'root': '',
-                    'online': True,
-                    'session_id': self._bridge['session_id'],
-                    'updated_at': self._bridge['connected_at'],
-                }
+            project_folders = self._all_project_rows()
             if self._bridge and not self._bridge_alive(self._bridge):
                 self._fail_all_pending(self._bridge, '브라우저 폴더 실시간 연결 시간이 초과되었습니다. 상단 폴더 버튼에서 재연결하세요.')
                 self._bridge = None
-            row = self._server_row()
+            # Project-scoped server mount takes precedence when querying that specific project,
+            # unless the browser bridge itself was scoped to that same project.
+            if self._bridge and self._bridge_alive(self._bridge):
+                b_pid = self._bridge.get('project_id')
+                if not b_pid or not pid or b_pid == pid:
+                    return {
+                        'connected': True,
+                        'mode': 'browser',
+                        'scope': 'project' if b_pid else 'global',
+                        'project_id': b_pid,
+                        'name': self._bridge['name'],
+                        'root': '',
+                        'online': True,
+                        'session_id': self._bridge['session_id'],
+                        'updated_at': self._bridge['connected_at'],
+                        'project_folders': project_folders,
+                    }
+            row = self._server_row(pid)
             if row and row.get('mode') == 'server':
                 exists = Path(row['root']).is_dir()
                 return {
                     'connected': exists,
                     'mode': 'server',
+                    'scope': row.get('scope', 'global'),
+                    'project_id': row.get('project_id'),
                     'name': row['name'],
                     'root': row['root'],
                     'online': exists,
                     'session_id': None,
                     'updated_at': row['updated_at'],
+                    'project_folders': project_folders,
                 }
             return {
                 'connected': False,
                 'mode': None,
+                'scope': None,
+                'project_id': pid,
                 'name': '',
                 'root': '',
                 'online': False,
                 'session_id': None,
                 'updated_at': None,
+                'project_folders': project_folders,
             }
 
-    def is_available(self):
-        return bool(self.status()['connected'])
+    def is_available(self, project_id=None):
+        return bool(self.status(project_id)['connected'])
 
-    def context_note(self):
-        st = self.status()
+    def context_note(self, project_id=None):
+        st = self.status(project_id)
         if not st['connected']:
             return ''
         source = (
@@ -229,7 +322,8 @@ class LinkedFolderService:
         return (
             f"\nConnected Read-Only Folder: \"{st['name']}\" ({source}).\n"
             "All files and nested subfolders inside this connected folder can be read on demand using "
-            "`linked_folder_list`, `linked_folder_glob`, `linked_folder_search`, and `linked_folder_read`.\n"
+            "`linked_folder_list`, `linked_folder_glob`, `linked_folder_search`, and `linked_folder_read` "
+            "(supports text/code, PDF/DOCX/HWPX documents, and images).\n"
             "This folder is strictly read-only; never attempt to edit files in it. When the user refers to "
             "their connected/linked folder or asks to inspect files from it, start with `linked_folder_list` or `linked_folder_glob`."
         )
@@ -247,6 +341,7 @@ class LinkedFolderService:
         if not isinstance(body, dict):
             raise APIError('폴더 연결 요청 형식을 확인하세요.')
         mode = body.get('mode')
+        project_id = _clean_project_id(body.get('project_id'))
         if mode == 'browser':
             session_id = (body.get('session_id') or '').strip() if isinstance(body.get('session_id'), str) else ''
             name = (body.get('name') or '').strip() if isinstance(body.get('name'), str) else ''
@@ -255,17 +350,22 @@ class LinkedFolderService:
             if not name or len(name) > 240:
                 raise APIError('연결할 폴더 이름을 확인하세요.')
             with self.lock:
-                # Clear any server-mode mount so active source is unambiguous.
+                # Clear conflicting server-mode mount for the same scope so active source is unambiguous.
                 with self.store.connect() as db:
-                    db.execute('DELETE FROM linked_folder_config WHERE id = 1')
+                    if project_id:
+                        db.execute('DELETE FROM linked_folder_projects WHERE project_id = ?', (project_id,))
+                    else:
+                        db.execute('DELETE FROM linked_folder_config WHERE id = 1')
                 if self._bridge and self._bridge['session_id'] == session_id:
                     self._bridge['name'] = redact(name)
+                    self._bridge['project_id'] = project_id
                     self._bridge['last_seen'] = time.monotonic()
                 else:
                     if self._bridge:
                         self._fail_all_pending(self._bridge, '다른 폴더 세션으로 전환되었습니다.')
                     self._bridge = {
                         'session_id': session_id,
+                        'project_id': project_id,
                         'name': redact(name),
                         'connected_at': now(),
                         'last_seen': time.monotonic(),
@@ -273,7 +373,7 @@ class LinkedFolderService:
                         'wake': threading.Event(),
                         'pending': {},
                     }
-            return self.status()
+            return self.status(project_id)
 
         if mode == 'server':
             raw_root = (body.get('root') or '').strip() if isinstance(body.get('root'), str) else ''
@@ -289,26 +389,40 @@ class LinkedFolderService:
             name = (body.get('name') or '').strip() if isinstance(body.get('name'), str) else ''
             display = redact(name or path.name or str(path))[:240]
             with self.lock:
-                if self._bridge:
+                if self._bridge and (not project_id or self._bridge.get('project_id') == project_id):
                     self._fail_all_pending(self._bridge, '서버 폴더 연결로 전환되었습니다.')
                     self._bridge = None
                 with self.store.connect() as db:
-                    db.execute(
-                        'INSERT OR REPLACE INTO linked_folder_config(id, mode, name, root, updated_at) VALUES(1,?,?,?,?)',
-                        ('server', display, str(path), now()),
-                    )
-            return self.status()
+                    if project_id:
+                        db.execute(
+                            'INSERT OR REPLACE INTO linked_folder_projects(project_id, mode, name, root, updated_at) VALUES(?,?,?,?,?)',
+                            (project_id, 'server', display, str(path), now()),
+                        )
+                    else:
+                        db.execute(
+                            'INSERT OR REPLACE INTO linked_folder_config(id, mode, name, root, updated_at) VALUES(1,?,?,?,?)',
+                            ('server', display, str(path), now()),
+                        )
+            return self.status(project_id)
 
         raise APIError('지원하지 않는 폴더 연결 방식입니다. (browser 또는 server)')
 
     def disconnect(self, body=None):
         session_id = body.get('session_id') if isinstance(body, dict) else None
+        project_id = _clean_project_id(body.get('project_id')) if isinstance(body, dict) else None
         with self.lock:
             if session_id:
                 if self._bridge and self._bridge['session_id'] == session_id:
                     self._fail_all_pending(self._bridge, '사용자가 폴더 연결을 해제했습니다.')
                     self._bridge = None
-                return self.status()
+                return self.status(project_id)
+            if project_id:
+                if self._bridge and self._bridge.get('project_id') == project_id:
+                    self._fail_all_pending(self._bridge, '사용자가 폴더 연결을 해제했습니다.')
+                    self._bridge = None
+                with self.store.connect() as db:
+                    db.execute('DELETE FROM linked_folder_projects WHERE project_id = ?', (project_id,))
+                return self.status(project_id)
             if self._bridge:
                 self._fail_all_pending(self._bridge, '사용자가 폴더 연결을 해제했습니다.')
                 self._bridge = None
@@ -364,7 +478,8 @@ class LinkedFolderService:
         """UI helper to browse/preview server-linked folders."""
         if not isinstance(body, dict):
             raise APIError('요청 형식을 확인하세요.')
-        st = self.status()
+        project_id = _clean_project_id(body.get('project_id'))
+        st = self.status(project_id)
         if not st['connected'] or st['mode'] != 'server':
             raise APIError('연결된 서버 폴더가 없습니다.', 404)
         op = body.get('op', 'list')
@@ -372,17 +487,18 @@ class LinkedFolderService:
             return self._execute_server('linked_folder_list', {
                 'path': body.get('path', '.'),
                 'cursor': body.get('cursor'),
-            })
+            }, project_id=project_id)
         if op == 'read':
             return self._execute_server('linked_folder_read', {
                 'path': body.get('path', ''),
                 'offset': int(body.get('offset', 1)),
                 'limit': int(body.get('limit', 400)),
-            })
+            }, project_id=project_id)
         raise APIError('지원하지 않는 탐색 작업입니다.')
 
-    def execute(self, name, args, cancelled=None):
-        st = self.status()
+    def execute(self, name, args, cancelled=None, project_id=None):
+        pid = _clean_project_id(project_id) if project_id else None
+        st = self.status(pid)
         if not st['connected']:
             raise APIError('연결된 폴더가 없습니다. 상단의 폴더 연결 버튼에서 폴더를 연결하세요.', 404)
         # Validate relative path before hitting either server FS or browser bridge.
@@ -390,7 +506,7 @@ class LinkedFolderService:
         clean_args = dict(args)
         clean_args['path'] = _clean_rel_path(args.get('path', '.'), allow_root=allow_root)
         if st['mode'] == 'server':
-            return self._execute_server(name, clean_args, cancelled=cancelled)
+            return self._execute_server(name, clean_args, cancelled=cancelled, project_id=pid)
         return self._execute_browser(name, clean_args, cancelled=cancelled)
 
     def _execute_browser(self, name, args, cancelled=None):
@@ -432,6 +548,49 @@ class LinkedFolderService:
             result = pending['result']
             if not isinstance(result, dict):
                 raise APIError('브라우저 폴더 응답 형식이 올바르지 않습니다.')
+            # Support transient server-side text extraction for browser-linked PDF/DOCX/HWPX documents (zero persistence).
+            if name == 'linked_folder_read' and result.get('kind') == 'document_raw' and isinstance(result.get('data_b64'), str):
+                suffix = Path(result.get('path', '')).suffix.lower()
+                if suffix in DOCUMENT_SUFFIXES:
+                    try:
+                        raw = base64.b64decode(result['data_b64'], validate=True)
+                    except (ValueError, TypeError):
+                        raise APIError('문서 데이터를 읽지 못했습니다.') from None
+                    if len(raw) > MAX_FILE:
+                        raise APIError('문서 읽기 한도는 4 MB입니다.', 413)
+                    tmp_path = None
+                    try:
+                        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
+                            tmp_path = Path(tf.name)
+                            tf.write(raw)
+                        extracted = _extract_document_text(tmp_path)
+                    finally:
+                        if tmp_path and tmp_path.exists():
+                            tmp_path.unlink(missing_ok=True)
+                    if not extracted.strip():
+                        return {
+                            'folder': redact(str(result.get('folder', ''))),
+                            'path': redact(str(result.get('path', ''))),
+                            'kind': 'document',
+                            'binary': True,
+                            'bytes': len(raw),
+                            'note': '문서에서 텍스트를 추출하지 못했습니다(스캔본일 수 있음).',
+                        }
+                    sliced = _slice_lines(extracted, int(args.get('offset', 1)), int(args.get('limit', 300)))
+                    return {
+                        'folder': redact(str(result.get('folder', ''))),
+                        'path': redact(str(result.get('path', ''))),
+                        'kind': 'document',
+                        'bytes': len(raw),
+                        **sliced,
+                    }
+            # Preserve valid image_data_url without corrupting base64 through redaction.
+            if name == 'linked_folder_read' and result.get('kind') == 'image' and isinstance(result.get('image_data_url'), str):
+                image_url = result.pop('image_data_url')
+                cleaned = _redact_value(result)
+                if image_url.startswith('data:image/') and ';base64,' in image_url and len(image_url) <= 6_000_000:
+                    cleaned['image_data_url'] = image_url
+                return cleaned
             return _redact_value(result)
         finally:
             with self.lock:
@@ -483,8 +642,8 @@ class LinkedFolderService:
                     yield rel, resolved, False, size
         yield from _walk(base, 0)
 
-    def _execute_server(self, name, args, cancelled=None):
-        row = self._server_row()
+    def _execute_server(self, name, args, cancelled=None, project_id=None):
+        row = self._server_row(project_id)
         if not row or row.get('mode') != 'server':
             raise APIError('연결된 서버 폴더가 없습니다.', 404)
         root = Path(row['root']).resolve()
@@ -593,6 +752,45 @@ class LinkedFolderService:
                 raise APIError('파일을 찾을 수 없습니다.', 404)
             size = target.stat().st_size
             rel = target.relative_to(root).as_posix()
+            suffix = target.suffix.lower()
+            offset = int(args.get('offset', 1))
+            limit = int(args.get('limit', 300))
+            if suffix in IMAGE_MIMES:
+                if size > MAX_FILE:
+                    raise APIError('이미지 읽기 한도는 4 MB입니다.', 413)
+                mime = IMAGE_MIMES[suffix]
+                raw = target.read_bytes()
+                data_url = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+                return {
+                    'folder': row['name'],
+                    'path': rel,
+                    'kind': 'image',
+                    'mime': mime,
+                    'bytes': size,
+                    'image_data_url': data_url,
+                    'note': '연결 폴더의 이미지 파일을 불러왔습니다.',
+                }
+            if suffix in DOCUMENT_SUFFIXES:
+                if size > MAX_FILE:
+                    raise APIError('문서 읽기 한도는 4 MB입니다.', 413)
+                extracted = _extract_document_text(target)
+                if not extracted.strip():
+                    return {
+                        'folder': row['name'],
+                        'path': rel,
+                        'kind': 'document',
+                        'binary': True,
+                        'bytes': size,
+                        'note': '문서에서 텍스트를 추출하지 못했습니다(스캔본일 수 있음).',
+                    }
+                sliced = _slice_lines(extracted, offset, limit)
+                return {
+                    'folder': row['name'],
+                    'path': rel,
+                    'kind': 'document',
+                    'bytes': size,
+                    **sliced,
+                }
             if size > MAX_FILE:
                 raise APIError('텍스트 읽기 한도는 4 MB입니다.', 413)
             data = target.read_bytes()
@@ -614,26 +812,13 @@ class LinkedFolderService:
                     'bytes': size,
                     'note': 'UTF-8 텍스트 파일이 아닙니다.',
                 }
-            offset = int(args.get('offset', 1))
-            limit = int(args.get('limit', 300))
-            lines = text.splitlines(keepends=True)
-            chunk = ''.join(lines[offset - 1:offset - 1 + limit])
-            truncated = len(chunk) > MAX_READ_CHARS
-            visible = chunk[:MAX_READ_CHARS]
-            completed = len(visible.splitlines(keepends=True))
-            if truncated and visible and not visible.endswith('\n'):
-                completed = max(0, completed - 1)
-            safe_text = redact(visible)
+            sliced = _slice_lines(text, offset, limit)
             return {
                 'folder': row['name'],
                 'path': rel,
-                'content': safe_text,
-                'redacted': safe_text != visible,
-                'offset': offset,
-                'end_line': offset - 1 + completed,
-                'total_lines': len(lines),
+                'kind': 'text',
                 'bytes': size,
-                'truncated': truncated or (offset - 1 + limit < len(lines)),
+                **sliced,
             }
 
         raise APIError('알 수 없는 연결 폴더 도구입니다: ' + name)

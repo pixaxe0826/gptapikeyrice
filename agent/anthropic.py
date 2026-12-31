@@ -15,7 +15,10 @@ from .evidence import safe_url
 from .files import redact, register_secret
 from .store import encode
 from .context import RUN_CONTEXT_PREFIX
-from .transport import Cancelled
+from .transport import (
+    Cancelled, RETRYABLE_STATUSES, RETRY_BACKOFFS,
+    parse_retry_after, retry_delay, sleep_cancellable,
+)
 
 BASE = 'https://api.anthropic.com/v1'
 VERSION = '2026-10-21'
@@ -61,6 +64,7 @@ def open_request(key,path,body=None,timeout=25):
         return opener.open(req,timeout=timeout)
     except error.HTTPError as exc:
         status=exc.code
+        retry_after = parse_retry_after(exc.headers)
         try:
             mismatch = thinking_mismatch(exc) if status == 400 and path == '/messages' else None
         finally:
@@ -70,9 +74,15 @@ def open_request(key,path,body=None,timeout=25):
         messages={400:'Claude 모델, 문맥 또는 도구 설정을 확인하세요.',401:'Anthropic API 키를 확인하세요.',
                   403:'이 Claude 모델 또는 도구에 접근할 수 없습니다.',404:'Claude 모델을 찾을 수 없습니다.',
                   429:'Anthropic 요청 한도 또는 크레딧을 확인하세요.',529:'Anthropic 서비스가 혼잡합니다.'}
-        raise APIError(messages.get(status,'Anthropic API 요청이 실패했습니다.'),status) from None
+        err = APIError(messages.get(status,'Anthropic API 요청이 실패했습니다.'),status)
+        err.upstream_status = status
+        if retry_after is not None:
+            err.retry_after = retry_after
+        raise err from None
     except (OSError,TimeoutError):
-        raise APIError('Anthropic API에 연결하지 못했습니다.',502) from None
+        err = APIError('Anthropic API에 연결하지 못했습니다.',502)
+        err.transient = True
+        raise err from None
 
 
 def read_object(key,path):
@@ -150,20 +160,21 @@ def profile(details):
     return {'known':bool(capabilities),'levels':levels},modes,effort
 
 
-def thinking_config(details,effort,max_tokens):
+def thinking_config(details,effort,max_tokens,show_thinking=False):
     if effort=='default':return {}
     public,modes,native=profile(details)
     if effort not in public['levels']:
         raise APIError('선택한 Claude 모델에서 지원되는 추론 수준을 선택하세요.')
     if effort=='none':
         return {'thinking':{'type':'disabled'}}
+    display = 'summarized' if show_thinking else 'omitted'
     if (native.get(effort) or {}).get('supported') is True:
         options={'output_config':{'effort':effort}}
-        if 'adaptive' in modes:options['thinking']={'type':'adaptive','display':'omitted'}
+        if 'adaptive' in modes:options['thinking']={'type':'adaptive','display':display}
         return options
     budget=min(BUDGETS[effort],max_tokens-1)
     if budget<1024:raise APIError('Claude 확장 추론에는 1,024개보다 많은 출력 토큰이 필요합니다.')
-    return {'thinking':{'type':'enabled','budget_tokens':budget,'display':'omitted'}}
+    return {'thinking':{'type':'enabled','budget_tokens':budget,'display':display}}
 
 
 def text_block(text):
@@ -313,7 +324,7 @@ def make_receipt(message):
             'usage':usage_for(message.get('usage') or {})}
 
 
-def collect(upstream,on_delta,cancelled):
+def collect(upstream,on_delta,cancelled,on_thinking=None):
     message={}
     blocks={}
     pending=set()
@@ -331,6 +342,8 @@ def collect(upstream,on_delta,cancelled):
                 if blocks[index].get('type')=='text' and blocks[index].get('text'):
                     emitted+=len(blocks[index]['text'])
                     on_delta(redact(blocks[index]['text']))
+                elif blocks[index].get('type')=='thinking' and blocks[index].get('thinking') and on_thinking:
+                    on_thinking(redact(blocks[index]['thinking']))
             elif kind=='content_block_delta':
                 index=event['index'];block=blocks[index];delta=event['delta'];delta_type=delta['type']
                 fields={'text_delta':'text','thinking_delta':'thinking','signature_delta':'signature'}
@@ -342,6 +355,8 @@ def collect(upstream,on_delta,cancelled):
                         emitted+=len(value)
                         if emitted>2_000_000:raise APIError('Claude 응답이 너무 큽니다.',502)
                         on_delta(redact(value))
+                    elif field=='thinking' and value and on_thinking:
+                        on_thinking(redact(value))
                 elif delta_type=='input_json_delta':
                     json_args.setdefault(index,[]).append(delta['partial_json'])
                 elif delta_type=='citations_delta':
@@ -414,7 +429,8 @@ class ClaudeTransport:
     def __init__(self, models):
         self.models=models
 
-    def generate(self,history,config,tools,instructions,on_delta,cancelled,set_upstream,purpose='tool_loop'):
+    def generate(self,history,config,tools,instructions,on_delta,cancelled,set_upstream,
+                 purpose='tool_loop',on_retry=None,on_thinking=None):
         model=validate_model(config['model'])
         key=self.models.key()
         details=self.models.details(model)
@@ -422,30 +438,54 @@ class ClaudeTransport:
         max_tokens=details.get('max_tokens')
         if type(max_tokens) is int and max_tokens>0:limit=min(limit,max_tokens)
         body={'model':model,'messages':messages_for(history),'max_tokens':limit,'stream':True,'system':instructions}
-        body.update(thinking_config(details,config['reasoning_effort'],limit))
+        body.update(thinking_config(details,config['reasoning_effort'],limit,show_thinking=bool(config.get('show_thinking'))))
         if tools:body['tools']=tools_for(tools)
         receipts=[]
         repaired = None
+        max_retries = len(RETRY_BACKOFFS)
         try:
             for _ in range(5):
-                if cancelled():raise Cancelled()
-                try:
-                    upstream=open_request(key,'/messages',cached_request(body),timeout=180)
-                except ThinkingPrefixMismatch as exc:
-                    if receipts:
-                        raise  # Never restart a paused server tool.
-                    repaired = repaired_history(history, body['messages'], exc.position)
-                    if repaired is None:
-                        raise
+                message = None
+                for attempt in range(max_retries + 1):
                     if cancelled():raise Cancelled()
-                    body['messages'] = messages_for(repaired)
-                    upstream=open_request(key,'/messages',cached_request(body),timeout=180)
-                set_upstream(upstream)
-                try:
-                    message=collect(upstream,on_delta,cancelled)
-                finally:
-                    set_upstream(None)
-                    upstream.close()
+                    emitted = [False]
+                    def tracked_delta(text):
+                        if text:
+                            emitted[0] = True
+                        on_delta(text)
+                    try:
+                        try:
+                            upstream=open_request(key,'/messages',cached_request(body),timeout=180)
+                        except ThinkingPrefixMismatch as exc:
+                            if receipts:
+                                raise  # Never restart a paused server tool.
+                            repaired = repaired_history(history, body['messages'], exc.position)
+                            if repaired is None:
+                                raise
+                            if cancelled():raise Cancelled()
+                            body['messages'] = messages_for(repaired)
+                            upstream=open_request(key,'/messages',cached_request(body),timeout=180)
+                        set_upstream(upstream)
+                        try:
+                            message=collect(upstream,tracked_delta,cancelled,on_thinking=on_thinking)
+                        finally:
+                            set_upstream(None)
+                            upstream.close()
+                        break
+                    except Cancelled:
+                        raise
+                    except ThinkingPrefixMismatch:
+                        raise
+                    except APIError as exc:
+                        status = getattr(exc, 'upstream_status', exc.status)
+                        retryable = status in RETRYABLE_STATUSES or getattr(exc, 'transient', False)
+                        has_receipt = bool(getattr(exc, 'receipt', None))
+                        if not retryable or emitted[0] or has_receipt or attempt >= max_retries:
+                            raise
+                        delay = retry_delay(attempt, exc)
+                        if on_retry:
+                            on_retry(attempt + 1, max_retries, delay, exc)
+                        sleep_cancellable(delay, cancelled)
                 if message['stop_reason']!='pause_turn':
                     result=normalize(message)
                     if repaired is not None:

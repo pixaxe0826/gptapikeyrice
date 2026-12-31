@@ -16,13 +16,16 @@ def provider_for(model):
 def supports_tool_search(model):
     if not isinstance(model, str):
         return False
-    match = re.match(r'^gpt-(\d+)(?:\.(\d+))?(?:[-.]|$)', model.lower())
+    low = model.lower()
+    match = re.match(r'^gpt-(\d+)(?:\.(\d+))?(?:[-.]|$)', low)
     if match:
         major, minor = (int(number or 0) for number in match.groups())
         return (major, minor) >= (5, 4)
-    match = re.match(r'^claude-(opus|sonnet|haiku)-(\d+)(?:[-.](\d+))?(?:-|$)', model.lower())
+    match = re.match(r'^claude-(opus|sonnet|haiku|fable|mythos)-(?:preview|(\d+)(?:[-.](\d+))?)(?:[-.]|$)', low)
     if match:
-        _, major, minor = match.groups()
+        family, major, minor = match.groups()
+        if family in ('fable', 'mythos'):
+            return True
         return (int(major), int(minor or 0)) >= (4, 5)
     return False
 
@@ -90,8 +93,11 @@ class Settings:
         if not isinstance(efforts, dict) or len(efforts) > 1000:
             raise ValueError("모델별 추론 설정을 확인하세요.")
         efforts = {validate_model(name): validate_effort(effort) for name, effort in efforts.items()}
+        show_thinking = value.get("show_thinking", False)
+        if type(show_thinking) is not bool:
+            raise ValueError("추론 요약 표시 설정을 확인하세요.")
         return {"model": model, "provider": provider_for(model), "max_output_tokens": limit, "reasoning_by_model": efforts,
-                "reasoning_effort": efforts.get(model, "default")}
+                "reasoning_effort": efforts.get(model, "default"), "show_thinking": show_thinking}
 
     def load(self):
         with self.lock:
@@ -105,10 +111,11 @@ class Settings:
             if not isinstance(value, dict):
                 raise ValueError("모델 설정을 확인하세요.")
             old = self.load()
-            model = validate_model(value.get("model", DEFAULT_MODEL))
+            model = validate_model(value.get("model", old["model"]))
             efforts = dict(old["reasoning_by_model"])
             if "reasoning_effort" in value:
                 efforts[model] = validate_effort(value["reasoning_effort"], model)
-            value = self.checked(dict(value, reasoning_by_model=efforts))
+            merged = {**old, **value, "model": model, "reasoning_by_model": efforts}
+            value = self.checked(merged)
             atomic_text(self.path, json.dumps(value, indent=2) + "\n")
             return value

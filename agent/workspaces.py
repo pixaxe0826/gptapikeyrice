@@ -12,6 +12,7 @@ from .policy import Policy, rules
 EXECUTION_DEFAULTS = {
     'commands': True, 'internet': True, 'git_push': False, 'memory': True,
     'max_steps': 40, 'auto_continue': True, 'max_total_steps': 200, 'context_chars': None,
+    'max_cost_usd': None,
     'unattended': False, 'check_command': [], 'backend': 'local',
     'container_image': 'python:3.12-bookworm', 'hooks': {}, 'evidence_level': 'auto', 'repo_map_tokens': 1024,
 }
@@ -40,6 +41,14 @@ def execution_changes(body):
             if type(value) is not int or not low <= value <= high:
                 raise APIError('작업 한도를 확인하세요.')
             config[key] = value
+    if 'max_cost_usd' in body:
+        value = body['max_cost_usd']
+        if value is None or value == '':
+            config['max_cost_usd'] = None
+        else:
+            if type(value) not in (int, float) or not 0.01 <= float(value) <= 10000.0:
+                raise APIError('비용 한도(USD)는 0.01~10000 사이의 숫자로 입력하세요.')
+            config['max_cost_usd'] = round(float(value), 4)
     if 'evidence_level' in body:
         if body['evidence_level'] not in ('auto', 'strict'):
             raise APIError('근거 수준을 확인하세요.')

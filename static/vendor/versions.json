@@ -316,5 +316,12 @@
     "integrity": "sha512-VQGIFOC0JNYLvfT57+Tre9wvgpc1Njx0JcnTDwRD6IFQGPTfPMghvi2A7gSwa/I0emKTK4KpBIN4mWYHyCDNDQ==",
     "license": "MIT",
     "bundle": "prettier.js"
+  },
+  {
+    "name": "katex",
+    "version": "0.19.6",
+    "tarball": "https://registry.npmjs.org/katex/-/katex-0.19.6.tgz",
+    "license": "MIT",
+    "bundle": "katex/katex.min.js"
   }
 ]

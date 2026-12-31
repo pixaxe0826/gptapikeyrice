@@ -2,6 +2,7 @@
 import hashlib
 import json
 import socket
+import time
 from urllib import error, request
 from uuid import uuid4
 
@@ -9,16 +10,54 @@ from config import validate_effort, validate_model
 from provider import API_URL, APIError, output_text, read_events, terminal, token_usage
 from runtime_paths import tls_context
 
+RETRYABLE_STATUSES = frozenset((429, 500, 502, 503, 504, 529))
+RETRY_BACKOFFS = (2.0, 5.0, 12.0)
+
 
 class Cancelled(Exception):
     pass
+
+
+def parse_retry_after(headers):
+    if not headers:
+        return None
+    raw = headers.get('Retry-After') if hasattr(headers, 'get') else None
+    if raw is None:
+        return None
+    try:
+        delay = float(str(raw).strip())
+    except ValueError:
+        return None
+    if delay <= 0:
+        return None
+    return min(60.0, max(0.5, delay))
+
+
+def retry_delay(attempt_index, exc, backoffs=RETRY_BACKOFFS):
+    hinted = getattr(exc, 'retry_after', None)
+    base = backoffs[min(attempt_index, len(backoffs) - 1)]
+    if isinstance(hinted, (int, float)) and hinted > 0:
+        return min(60.0, max(base, float(hinted)))
+    return base
+
+
+def sleep_cancellable(seconds, cancelled):
+    deadline = time.monotonic() + max(0.0, float(seconds))
+    while True:
+        if cancelled():
+            raise Cancelled()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.1, remaining))
 
 
 class ResponsesTransport:
     def __init__(self, key_store):
         self.key_store = key_store
 
-    def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream, purpose='tool_loop'):
+    def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream,
+                 purpose='tool_loop', on_retry=None, on_thinking=None):
         validate_model(config['model'])
         validate_effort(config['reasoning_effort'], config['model'])
         replay = [item for item in history
@@ -34,30 +73,70 @@ class ResponsesTransport:
             if any(t.get('type') in ('function','custom') for t in tools):body['parallel_tool_calls'] = True
         if config['reasoning_effort'] != 'default':
             body['reasoning'] = {'effort':config['reasoning_effort']}
+            if config.get('show_thinking'):
+                body['reasoning']['summary'] = 'auto'
         key = self.key_store.load()
-        req = request.Request(API_URL, data=json.dumps(body, ensure_ascii=False).encode('utf-8'), method='POST', headers={
-            'Authorization':'Bearer '+key, 'Content-Type':'application/json', 'Accept':'text/event-stream', 'User-Agent':'GPTLocalAgent/2.0'})
+        payload = json.dumps(body, ensure_ascii=False).encode('utf-8')
+        headers = {
+            'Authorization':'Bearer '+key, 'Content-Type':'application/json',
+            'Accept':'text/event-stream', 'User-Agent':'GPTLocalAgent/2.0',
+        }
         class NoRedirect(request.HTTPRedirectHandler):
             def redirect_request(self, *args, **kwargs): return None
         opener = request.build_opener(request.ProxyHandler({}), NoRedirect(),request.HTTPSHandler(context=tls_context()))
-        try:
-            upstream = opener.open(req, timeout=180)
-        except error.HTTPError as exc:
-            status = exc.code; exc.close()
-            note = {400:'모델·추론 수준·도구 또는 문맥 설정을 확인하세요.',401:'API 키 인증에 실패했습니다.',
-                    403:'모델 또는 도구 접근 권한이 없습니다.',404:'모델을 사용할 수 없습니다.',429:'API 요청 한도·크레딧을 확인하세요.'}.get(status,'모델 서버에 연결하지 못했습니다.')
-            raise APIError(note, status if status in (400,401,403,404,429) else 502) from None
-        except (OSError, TimeoutError):
-            raise APIError('모델 서버에 연결하지 못했습니다.',502) from None
-        set_upstream(upstream)
-        try:
-            return collect_response(upstream, on_delta, cancelled)
-        finally:
-            set_upstream(None)
-            upstream.close()
+        max_retries = len(RETRY_BACKOFFS)
+        for attempt in range(max_retries + 1):
+            if cancelled():
+                raise Cancelled()
+            emitted = [False]
+            def tracked_delta(text):
+                if text:
+                    emitted[0] = True
+                on_delta(text)
+            req = request.Request(API_URL, data=payload, method='POST', headers=headers)
+            try:
+                try:
+                    upstream = opener.open(req, timeout=180)
+                except error.HTTPError as exc:
+                    status = exc.code
+                    retry_after = parse_retry_after(exc.headers)
+                    exc.close()
+                    note = {400:'모델·추론 수준·도구 또는 문맥 설정을 확인하세요.',401:'API 키 인증에 실패했습니다.',
+                            403:'모델 또는 도구 접근 권한이 없습니다.',404:'모델을 사용할 수 없습니다.',429:'API 요청 한도·크레딧을 확인하세요.'}.get(status,'모델 서버에 연결하지 못했습니다.')
+                    err = APIError(note, status if status in (400,401,403,404,429) else 502)
+                    err.upstream_status = status
+                    if retry_after is not None:
+                        err.retry_after = retry_after
+                    raise err from None
+                except (OSError, TimeoutError):
+                    err = APIError('모델 서버에 연결하지 못했습니다.', 502)
+                    err.transient = True
+                    raise err from None
+                set_upstream(upstream)
+                try:
+                    return collect_response(upstream, tracked_delta, cancelled, on_thinking=on_thinking)
+                finally:
+                    set_upstream(None)
+                    upstream.close()
+            except Cancelled:
+                raise
+            except (APIError, OSError, TimeoutError) as exc:
+                status = getattr(exc, 'upstream_status', getattr(exc, 'status', 502))
+                retryable = (
+                    isinstance(exc, (OSError, TimeoutError))
+                    or status in RETRYABLE_STATUSES
+                    or getattr(exc, 'transient', False)
+                )
+                has_receipt = bool(getattr(exc, 'receipt', None))
+                if not retryable or emitted[0] or has_receipt or attempt >= max_retries:
+                    raise
+                delay = retry_delay(attempt, exc)
+                if on_retry:
+                    on_retry(attempt + 1, max_retries, delay, exc)
+                sleep_cancellable(delay, cancelled)
 
 
-def collect_response(upstream, on_delta, cancelled):
+def collect_response(upstream, on_delta, cancelled, on_thinking=None):
     text_parts, captured = [], {}
     complete = None
     try:
@@ -72,6 +151,10 @@ def collect_response(upstream, on_delta, cancelled):
                     text_parts.append(value)
                     if sum(map(len,text_parts))>2_000_000: raise APIError('응답 크기 제한을 초과했습니다.',502)
                     if value: on_delta(value)
+                elif kind == 'response.reasoning_summary_text.delta' and on_thinking:
+                    value = event.get('delta', '')
+                    if isinstance(value, str) and value:
+                        on_thinking(value)
                 elif kind == 'response.output_item.done':
                     captured[event.get('output_index',len(captured))] = event.get('item',{})
                 elif kind in ('response.completed','response.incomplete'):
@@ -140,9 +223,11 @@ class ProviderTransport:
         self.openai=ResponsesTransport(openai_store)
         self.anthropic=ClaudeTransport(claude_models)
 
-    def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream, purpose='tool_loop'):
+    def generate(self, history, config, tools, instructions, on_delta, cancelled, set_upstream,
+                 purpose='tool_loop', on_retry=None, on_thinking=None):
         from config import provider_for
         provider=provider_for(config['model'])
         transport=self.anthropic if provider=='anthropic' else self.openai
-        result=transport.generate(history,config,tools,instructions,on_delta,cancelled,set_upstream,purpose)
+        result=transport.generate(history,config,tools,instructions,on_delta,cancelled,set_upstream,
+                                  purpose,on_retry=on_retry,on_thinking=on_thinking)
         return dict(result,provider=provider)

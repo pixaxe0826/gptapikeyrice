@@ -141,6 +141,14 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+.linked-folder-scope {
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: var(--font-sm);
+}
 .linked-folder-primary {
   border: 0;
   background: var(--accent);

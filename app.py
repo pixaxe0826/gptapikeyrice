@@ -330,11 +330,18 @@ class Handler(BaseHTTPRequestHandler):
         if not file.is_file():
             raise AppError("파일을 찾을 수 없습니다.", 404)
         data = file.read_bytes()
-        mime = {".js": "text/javascript", ".css": "text/css",
-                ".html": "text/html", ".svg": "image/svg+xml"}.get(file.suffix)
+        text_mimes = {".js": "text/javascript", ".css": "text/css",
+                      ".html": "text/html", ".svg": "image/svg+xml"}
+        binary_mimes = {".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf",
+                        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                        ".webp": "image/webp", ".gif": "image/gif"}
+        if file.suffix in binary_mimes:
+            content_type = binary_mimes[file.suffix]
+        else:
+            mime = text_mimes.get(file.suffix) or mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+            content_type = mime + ("; charset=utf-8" if mime.startswith("text/") or mime in ("image/svg+xml", "application/javascript") else "")
         self.send_response(200)
-        self.send_header("Content-Type", (mime or mimetypes.guess_type(file.name)[0] or
-                                         "application/octet-stream") + "; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if self.command != "HEAD":
@@ -512,9 +519,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.json({"ok": True})
             elif path == "/api/settings":
                 try:
-                    model=body.get("model",DEFAULT_MODEL)
-                    effort=body.get("reasoning_effort","default")
-                    if provider_for(model)=='anthropic':
+                    current_settings = self.server.settings.load()
+                    model=body.get("model", current_settings["model"])
+                    effort=body.get("reasoning_effort", current_settings.get("reasoning_effort", "default"))
+                    if ("model" in body or "reasoning_effort" in body) and provider_for(model)=='anthropic':
                         validate_model(model)
                         details=self.server.claude.details(model)
                         if effort!='default' and effort not in claude_profile(details)[0]['levels']:

@@ -233,6 +233,32 @@ class Processes:
         with self.store.connect() as db:ids=[r['id'] for r in db.execute("SELECT id FROM processes WHERE run_id=? AND status='running'",(run_id,))]
         for command_id in ids:self.stop(command_id)
 
+    def active_for_run(self, run_id):
+        """Return latest running (or most recently finished) command with bounded live tails."""
+        with self.store.connect() as db:
+            row = db.execute(
+                """SELECT id FROM processes WHERE run_id=?
+                   ORDER BY CASE WHEN status IN ('running','prepared') THEN 0 ELSE 1 END,
+                            started_at DESC LIMIT 1""",
+                (run_id,),
+            ).fetchone()
+        if not row:
+            return None
+        info = self.result(row['id'])
+        stdout = info.get('stdout') or ''
+        stderr = info.get('stderr') or ''
+        return {
+            'command_id': info['command_id'],
+            'argv': info['argv'][:16],
+            'status': info['status'],
+            'exit_code': info.get('exit_code'),
+            'started_at': info.get('started_at'),
+            'ended_at': info.get('ended_at'),
+            'finished': info.get('finished', False),
+            'stdout_tail': stdout[-2500:],
+            'stderr_tail': stderr[-1500:],
+        }
+
     def close(self):
         with self.lock:ids=list(self.owned)
         for command_id in ids:self.stop(command_id)

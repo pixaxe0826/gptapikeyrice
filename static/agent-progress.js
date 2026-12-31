@@ -13,9 +13,18 @@
   function remember(run) {
     let state=runs.get(run.id);
     if(!state) {
-      state={run:{...run},entries:new Map(),approvals:new Map(),resolved:new Set(),resources:new Map(),revision:0,drawn:-1};
+      state={run:{...run},entries:new Map(),approvals:new Map(),resolved:new Set(),resources:new Map(),revision:0,drawn:-1,
+             liveTokens:run.usage?.total_tokens||0,liveCached:run.usage?.cached_input_tokens||0,
+             liveMeasured:run.usage?.cache_measured_input_tokens||0,liveUsd:run.usage?.estimated_usd||0,
+             thinkingText:"",activeCmd:null,cmdPollAt:0};
       runs.set(run.id,state);
-    } else if(Date.parse(run.updated_at)>=Date.parse(state.run.updated_at))Object.assign(state.run,run);
+    } else if(Date.parse(run.updated_at)>=Date.parse(state.run.updated_at)) {
+      Object.assign(state.run,run);
+      if(run.usage?.total_tokens)state.liveTokens=run.usage.total_tokens;
+      if(run.usage?.cached_input_tokens!=null)state.liveCached=run.usage.cached_input_tokens;
+      if(run.usage?.cache_measured_input_tokens!=null)state.liveMeasured=run.usage.cache_measured_input_tokens;
+      if(run.usage?.estimated_usd!=null)state.liveUsd=run.usage.estimated_usd;
+    }
     for(const entry of run.progress||[])add(state,entry);
     for(const approval of run.approvals||[]) {
       if(state.resolved.has(approval.id)||state.approvals.has(approval.id))continue;
@@ -137,7 +146,16 @@
     const decisions=state.decisions=document.createElement("ul");decisions.className="agent-progress-decisions";
     const approvals=state.approvalCards=document.createElement("div");
     const links=state.resourceLinks=document.createElement("div");links.className="setting-actions settings-surface agent-progress-links";
-    card.append(row,message,plan,rules,decisions,approvals,links,details);
+    const metrics=state.metrics=document.createElement("div");metrics.className="agent-live-metrics";metrics.hidden=true;
+    const thinkingDetails=state.thinkingDetails=document.createElement("details");thinkingDetails.className="agent-live-thinking";thinkingDetails.hidden=true;
+    const thinkingSummary=document.createElement("summary");thinkingSummary.textContent="추론 요약";
+    const thinkingBody=state.thinkingBody=document.createElement("pre");thinkingBody.className="agent-live-pre";
+    thinkingDetails.append(thinkingSummary,thinkingBody);
+    const cmdDetails=state.cmdDetails=document.createElement("details");cmdDetails.className="agent-live-cmd";cmdDetails.hidden=true;
+    const cmdSummary=state.cmdSummary=document.createElement("summary");cmdSummary.textContent="실행 중 명령 출력";
+    const cmdBody=state.cmdBody=document.createElement("pre");cmdBody.className="agent-live-pre";
+    cmdDetails.append(cmdSummary,cmdBody);
+    card.append(row,metrics,message,thinkingDetails,cmdDetails,plan,rules,decisions,approvals,links,details);
     if(state.run.persistent)window.GPTPersistent?.mount(card,state.run);
     if(state.run.workers_enabled)window.GPTWorkerUI.mount(card,state.run);
   }
@@ -165,6 +183,47 @@
       const finish=done?Date.parse(state.run.updated_at):Date.now();
       const elapsedSeconds=Math.max(0,Math.floor((finish-Date.parse(state.run.created_at))/1000));
       state.elapsed.textContent=duration(elapsedSeconds);
+      const metricParts=[];
+      if(state.run.step>0)metricParts.push("스텝 "+state.run.step);
+      const toks=state.liveTokens||state.run.usage?.total_tokens||0;
+      if(toks>0) {
+        let tokText=toks.toLocaleString("ko-KR")+" 토큰";
+        if(state.liveMeasured>0)tokText+=` (캐시 ${Math.round(100*state.liveCached/state.liveMeasured)}%)`;
+        metricParts.push(tokText);
+      }
+      const usd=state.liveUsd||state.run.usage?.estimated_usd||0;
+      if(usd>0) {
+        const usdStr=usd<0.01?`~$${usd.toFixed(4)}`:`~$${usd.toFixed(2)}`;
+        const cap=state.run.max_cost_usd?` / 한도 $${Number(state.run.max_cost_usd).toFixed(2)}`:"";
+        metricParts.push(usdStr+cap);
+      }
+      state.metrics.textContent=metricParts.join(" · ");
+      state.metrics.hidden=!metricParts.length;
+      if(state.thinkingText) {
+        state.thinkingDetails.hidden=false;
+        if(state.thinkingBody.textContent!==state.thinkingText) {
+          state.thinkingBody.textContent=state.thinkingText;
+          if(state.thinkingDetails.open)state.thinkingBody.scrollTop=state.thinkingBody.scrollHeight;
+        }
+      }
+      if(!done && state.run.chat_id===chat && Date.now()-(state.cmdPollAt||0)>=2500) {
+        const hasCmd=last&&(last.phase==="command"||/명령|실행 결과/.test(last.text||""));
+        if(hasCmd || state.activeCmd) {
+          state.cmdPollAt=Date.now();
+          pollLiveCommand(state);
+        }
+      }
+      if(state.activeCmd) {
+        const cmd=state.activeCmd;
+        const tail=[cmd.stdout_tail,cmd.stderr_tail?`[stderr]\n${cmd.stderr_tail}`:""].filter(Boolean).join("\n");
+        const cmdTitle=(cmd.argv||[]).slice(0,3).join(" ").slice(0,60)||"명령";
+        state.cmdSummary.textContent=(cmd.finished?`명령 출력 (${cmd.exit_code??cmd.status}) · `:"실행 중 출력 · ")+cmdTitle;
+        state.cmdDetails.hidden=!tail && cmd.finished;
+        if(tail && state.cmdBody.textContent!==tail) {
+          state.cmdBody.textContent=tail;
+          if(state.cmdDetails.open)state.cmdBody.scrollTop=state.cmdBody.scrollHeight;
+        }
+      }
       if(state.run.persistent)window.GPTPersistent?.mount(state.card,state.run,{activity:label,elapsedSeconds});
       if(state.run.workers_enabled)window.GPTWorkerUI.mount(state.card,state.run);
       const message=[...entries].reverse().find(entry=>entry.kind==="message");
@@ -264,6 +323,25 @@
     if(item.type==="persistent.state"||item.type==="persistent.evaluation"||item.type==="persistent.steered") {
       state.run.persistent=item.data;
     }
+    if(item.type==="round.start"&&typeof item.data?.step==="number") {
+      state.run.step=item.data.step;
+    }
+    if(item.type==="usage"&&item.data) {
+      if(Number.isInteger(item.data.total_tokens))state.liveTokens=(state.liveTokens||0)+item.data.total_tokens;
+      const cached=item.data.cache_read_input_tokens??item.data.input_tokens_details?.cached_tokens;
+      if(Number.isInteger(cached)&&Number.isInteger(item.data.input_tokens)) {
+        state.liveCached=(state.liveCached||0)+cached;
+        state.liveMeasured=(state.liveMeasured||0)+item.data.input_tokens;
+      }
+      if(typeof item.data.run_estimated_usd==="number")state.liveUsd=item.data.run_estimated_usd;
+      else if(typeof item.data.estimated_usd==="number")state.liveUsd=(state.liveUsd||0)+item.data.estimated_usd;
+    }
+    if(item.type==="thinking.delta"&&typeof item.data?.text==="string") {
+      state.thinkingText=((state.thinkingText||"")+item.data.text).slice(-12000);
+    }
+    if(item.type==="tool.start"&&["run_command","poll_command","shell_script"].includes(item.data?.name)) {
+      state.cmdPollAt=0;
+    }
     if(item.type==="progress.report"||item.type==="assistant.commentary") {
       add(state,{...item.data,seq:item.seq,created_at:item.created_at,
                  kind:item.type==="assistant.commentary"?"message":item.data.kind||"activity"});
@@ -271,6 +349,16 @@
     state.connectionLost=item.type==="connection.error";
     draw();
   });
+  async function pollLiveCommand(state) {
+    try {
+      const live=await window.GPTAgent.api("/api/runs/"+encodeURIComponent(state.run.id)+"/live");
+      if(live?.active_command)state.activeCmd=live.active_command;
+      if(typeof live?.step==="number")state.run.step=live.step;
+      if(live?.usage?.total_tokens)state.liveTokens=live.usage.total_tokens;
+      if(live?.usage?.estimated_usd!=null)state.liveUsd=live.usage.estimated_usd;
+      draw();
+    } catch { /* Non-fatal live telemetry poll. */ }
+  }
   window.addEventListener("gpt-agent-panel-refresh",event=>{if(event.detail.tab==="activity")draw();});
   setInterval(draw,1000);
 })();

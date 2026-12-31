@@ -62,6 +62,7 @@
               <label class="setting-field"><span>작업 점검 간격</span><input id="policy-steps" type="number" min="1" max="100" required></label>
               <label class="setting-field"><span>전체 라운드 한도</span><input id="policy-total" type="number" min="1" max="1000" required></label>
             </div>
+            <label class="setting-field"><span>단일 실행 추정 비용 한도 (USD · 선택)</span><input id="policy-cost-cap" type="number" min="0.01" max="10000" step="0.01" placeholder="비우면 무제한"><small class="setting-help">설정하면 단일 작업의 추정 비용이 이 금액에 도달할 때 안전하게 일시 정지합니다.</small></label>
           </section>
         </div>
         <section class="setting-card">
@@ -141,6 +142,7 @@
         $("policy-map-tokens").value = execution.repo_map_tokens ?? 1024;
         $("policy-steps").value = execution.max_steps ?? "";
         $("policy-total").value = execution.max_total_steps ?? "";
+        $("policy-cost-cap").value = execution.max_cost_usd ?? "";
         $("policy-json-toggle").checked = false;
         $("policy-json").hidden = true;
         $("policy-fields").hidden = false;
@@ -176,6 +178,7 @@
           ...(!global && {sandbox_read_paths:lines($("policy-read-paths").value).map(path => path.trim()).filter(Boolean)}),
           hooks, check_command:check ? [check, ...lines($("policy-check-args").value)] : [],
           repo_map_tokens:Number($("policy-map-tokens").value), container_image:$("policy-image").value, max_steps:Number($("policy-steps").value), max_total_steps:Number($("policy-total").value),
+          max_cost_usd:$("policy-cost-cap").value.trim() === "" ? null : Number($("policy-cost-cap").value),
         }};
       }
       const values = () => $("policy-json-toggle").checked ? JSON.parse($("policy-json").value) : structured();

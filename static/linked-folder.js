@@ -14,7 +14,38 @@
   const MAX_FILE_BYTES = 4_000_000;
   const MAX_SEARCH_BYTES = 2_000_000;
   const MAX_READ_CHARS = 32_000;
+  const IMAGE_EXT_MIMES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+  };
+  const DOC_EXTS = new Set([".pdf", ".docx", ".hwpx"]);
   const SKIP_NAMES = new Set([".git", "node_modules", ".runtime", "__pycache__", ".venv", "venv", ".ds_store"]);
+
+  function fileExt(name) {
+    const idx = String(name || "").lastIndexOf(".");
+    return idx >= 0 ? name.slice(idx).toLowerCase() : "";
+  }
+
+  function bytesToBase64(bytes) {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  function currentProjectId() {
+    return window.GPTWorkspace?.projectId || null;
+  }
+
+  function selectedScopeProjectId() {
+    const scope = $("lf-scope-select")?.value || "global";
+    return scope === "project" ? currentProjectId() : null;
+  }
   const SECRET_SUFFIXES = [".dpapi", ".pem", ".key", ".p12", ".pfx"];
   const SECRET_NAMES = new Set([
     ".env", "id_rsa", "id_ed25519", "credentials.json", "auth.json",
@@ -312,9 +343,31 @@
       const { fileHandle, rel } = await resolveFile(dirHandle, args.path);
       const file = await fileHandle.getFile();
       if (file.size > MAX_FILE_BYTES) {
-        throw new Error("텍스트 읽기 한도는 4 MB입니다.");
+        throw new Error("파일 읽기 한도는 4 MB입니다.");
       }
+      const ext = fileExt(rel);
       const buf = new Uint8Array(await file.arrayBuffer());
+      if (IMAGE_EXT_MIMES[ext]) {
+        const mime = IMAGE_EXT_MIMES[ext];
+        return {
+          folder: dirHandle.name,
+          path: rel,
+          kind: "image",
+          mime,
+          bytes: file.size,
+          image_data_url: `data:${mime};base64,${bytesToBase64(buf)}`,
+          note: "연결 폴더의 이미지 파일을 불러왔습니다.",
+        };
+      }
+      if (DOC_EXTS.has(ext)) {
+        return {
+          folder: dirHandle.name,
+          path: rel,
+          kind: "document_raw",
+          bytes: file.size,
+          data_b64: bytesToBase64(buf),
+        };
+      }
       const probeLen = Math.min(buf.length, 16384);
       for (let i = 0; i < probeLen; i++) {
         if (buf[i] === 0) {
@@ -375,10 +428,12 @@
   async function registerBrowserBridge() {
     if (!dirHandle || !window.GPTAgent) return false;
     if (!sessionId) sessionId = crypto.randomUUID();
+    const project_id = selectedScopeProjectId();
     const data = await window.GPTAgent.api("/api/linked-folder/connect", {
       mode: "browser",
       session_id: sessionId,
       name: dirHandle.name,
+      ...(project_id ? { project_id } : {}),
     });
     if (data?.folder) serverStatus = data.folder;
     syncUI();
@@ -521,6 +576,10 @@
               <small id="lf-status-meta">내 컴퓨터 폴더를 선택하면 AI가 하위 폴더까지 필요한 파일만 직접 읽습니다.</small>
             </div>
             <div class="linked-folder-actions">
+              <select id="lf-scope-select" class="linked-folder-scope" aria-label="연결 범위" title="연결 폴더 적용 범위">
+                <option value="global">전체 공용</option>
+                <option value="project">현재 프로젝트 전용</option>
+              </select>
               <button id="lf-pick-browser" class="linked-folder-primary" type="button">내 컴퓨터 폴더 선택</button>
               <button id="lf-regrant" class="linked-folder-primary" type="button" hidden>권한 다시 허용</button>
               <button id="lf-refresh" class="linked-folder-secondary" type="button" hidden>새로고침</button>
@@ -611,17 +670,26 @@
     }
 
     if (hasLiveBrowser) {
+      const scopeTag = serverStatus.scope === "project" ? " · 현재 프로젝트 전용" : " · 전체 공용";
       $("lf-status-title").textContent = `● ${dirHandle.name}`;
-      $("lf-status-meta").textContent = "내 컴퓨터 폴더 · 실시간 읽기 전용 연결 (파일 업로드 없음)";
+      $("lf-status-meta").textContent = `내 컴퓨터 폴더${scopeTag} · 실시간 읽기 전용 (텍스트·문서·이미지 지원)`;
     } else if (hasLiveServer) {
+      const scopeTag = serverStatus.scope === "project" ? " · 현재 프로젝트 전용" : " · 전체 공용";
       $("lf-status-title").textContent = `● ${serverStatus.name}`;
-      $("lf-status-meta").textContent = `서버 폴더 (${serverStatus.root}) · 읽기 전용 연결`;
+      $("lf-status-meta").textContent = `서버 폴더 (${serverStatus.root})${scopeTag} · 읽기 전용 연결`;
     } else if (needsRegrant) {
       $("lf-status-title").textContent = `○ ${savedHandle.name} (권한 확인 필요)`;
       $("lf-status-meta").textContent = "새로고침 후 보안상 읽기 권한을 1회 다시 허용해야 합니다.";
     } else {
       $("lf-status-title").textContent = "연결된 폴더 없음";
-      $("lf-status-meta").textContent = "폴더를 연결하면 AI가 모든 하위 폴더의 파일을 업로드 없이 직접 탐색·읽기합니다.";
+      $("lf-status-meta").textContent = "폴더를 연결하면 AI가 모든 하위 폴더의 텍스트·PDF/DOCX/HWPX·이미지를 업로드 없이 직접 읽습니다.";
+    }
+    const scopeSel = $("lf-scope-select");
+    if (scopeSel) {
+      const projOpt = scopeSel.querySelector('option[value="project"]');
+      if (projOpt) projOpt.disabled = !currentProjectId();
+      if (!currentProjectId() && scopeSel.value === "project") scopeSel.value = "global";
+      if (hasLive && serverStatus.scope) scopeSel.value = serverStatus.scope === "project" && currentProjectId() ? "project" : "global";
     }
   }
 
@@ -687,7 +755,8 @@
         if (dirHandle && serverStatus.mode === "browser") {
           res = await execBrowserOp("list", { path: ".", cursor });
         } else if (serverStatus.connected && serverStatus.mode === "server") {
-          res = await window.GPTAgent.api("/api/linked-folder/browse", { op: "list", path: ".", cursor });
+          const pid = currentProjectId();
+          res = await window.GPTAgent.api("/api/linked-folder/browse", { op: "list", path: ".", cursor, ...(pid ? { project_id: pid } : {}) });
         } else {
           break;
         }
@@ -711,15 +780,29 @@
     $("lf-preview-meta").textContent = "읽는 중…";
     $("lf-preview-code").textContent = "";
     try {
+      const pid = currentProjectId();
       const res = (dirHandle && serverStatus.mode === "browser")
         ? await execBrowserOp("read", { path, offset: 1, limit: 400 })
-        : await window.GPTAgent.api("/api/linked-folder/browse", { op: "read", path, offset: 1, limit: 400 });
-      if (res.binary) {
+        : await window.GPTAgent.api("/api/linked-folder/browse", { op: "read", path, offset: 1, limit: 400, ...(pid ? { project_id: pid } : {}) });
+      const codeEl = $("lf-preview-code");
+      codeEl.replaceChildren();
+      if (res.kind === "image" && res.image_data_url) {
+        $("lf-preview-meta").textContent = `이미지 · ${fmtBytes(res.bytes)}`;
+        const img = document.createElement("img");
+        img.src = res.image_data_url;
+        img.alt = path;
+        img.style.maxWidth = "100%";
+        img.style.borderRadius = "8px";
+        codeEl.append(img);
+      } else if (res.kind === "document_raw") {
+        $("lf-preview-meta").textContent = `문서 · ${fmtBytes(res.bytes)}`;
+        codeEl.textContent = "PDF/DOCX/HWPX 문서입니다. AI가 이 파일을 읽을 때 자동으로 텍스트를 추출합니다.";
+      } else if (res.binary) {
         $("lf-preview-meta").textContent = fmtBytes(res.bytes);
-        $("lf-preview-code").textContent = res.note || "바이너리 파일입니다.";
+        codeEl.textContent = res.note || "바이너리 파일입니다.";
       } else {
         $("lf-preview-meta").textContent = `${res.total_lines || 0}줄 · ${fmtBytes(res.bytes)}${res.truncated ? " (일부)" : ""}`;
-        $("lf-preview-code").textContent = res.content || "(빈 파일)";
+        codeEl.textContent = res.content || "(빈 파일)";
       }
     } catch (err) {
       $("lf-preview-meta").textContent = "오류";
@@ -781,7 +864,8 @@
     selectedPreviewPath = null;
     await clearHandleFromDB();
     try {
-      const data = await window.GPTAgent.api("/api/linked-folder/disconnect", {});
+      const disconnectBody = serverStatus.scope === "project" && currentProjectId() ? { project_id: currentProjectId() } : {};
+      const data = await window.GPTAgent.api("/api/linked-folder/disconnect", disconnectBody);
       if (data?.folder) serverStatus = data.folder;
       else serverStatus = { connected: false, mode: null, name: "", root: "", online: false };
     } catch {
@@ -807,7 +891,9 @@
   async function syncFromServer() {
     if (!window.GPTAgent) return;
     try {
-      const data = await window.GPTAgent.api("/api/linked-folder");
+      const pid = currentProjectId();
+      const qs = pid ? "?project_id=" + encodeURIComponent(pid) : "";
+      const data = await window.GPTAgent.api("/api/linked-folder" + qs);
       if (data?.folder) serverStatus = data.folder;
     } catch {}
     syncUI();
@@ -839,7 +925,12 @@
       savedHandle = null;
       sessionId = null;
       await clearHandleFromDB();
-      const data = await window.GPTAgent.api("/api/linked-folder/connect", { mode: "server", root });
+      const project_id = selectedScopeProjectId();
+      const data = await window.GPTAgent.api("/api/linked-folder/connect", {
+        mode: "server",
+        root,
+        ...(project_id ? { project_id } : {}),
+      });
       if (data?.folder) serverStatus = data.folder;
       selectedPreviewPath = null;
       syncUI();
@@ -879,6 +970,8 @@
   }
 
   window.addEventListener("gpt-agent-ready", init);
+  window.addEventListener("gpt-projects-changed", () => { syncFromServer(); });
+  window.addEventListener("gpt-agent-chat", () => { syncFromServer(); });
 
   window.GPTLinkedFolder = {
     open: openDialog,

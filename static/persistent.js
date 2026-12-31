@@ -35,6 +35,7 @@
     max_iterations: 8,
     max_steps_per_iteration: 25,
     max_minutes: 120,
+    max_cost_usd: null,
     allow_subagents: true,
     allow_write_subagents: false,
     evaluator_mode: "fresh",
@@ -200,6 +201,11 @@
             <button type="button" data-minutes="720">12시간</button>
             <button type="button" data-minutes="1440">24시간</button>
           </div>
+          <label class="persistent-field" style="margin-top:10px;">
+            <span>최대 추정 비용 한도 (USD · 선택)</span>
+            <input id="p-max-cost" type="number" min="0.01" max="10000" step="0.01" placeholder="비우면 무제한 (예: 20 또는 50)">
+            <small>누적 추정 비용이 한도에 도달하면 파일과 평가 기록을 보존하고 안전하게 일시 정지합니다.</small>
+          </label>
         </section>
 
         <section class="persistent-section-card">
@@ -315,6 +321,7 @@
     $("p-max-iter").value = val.max_iterations;
     $("p-max-steps").value = val.max_steps_per_iteration;
     $("p-max-min").value = val.max_minutes;
+    if ($("p-max-cost")) $("p-max-cost").value = val.max_cost_usd ?? "";
     $("p-eval-mode").value = val.evaluator_mode || "fresh";
     $("p-stalls").value = val.pivot_after_stalls;
     $("p-eval-model").value = val.evaluator_model || "";
@@ -340,6 +347,7 @@
       max_iterations: Number($("p-max-iter").value),
       max_steps_per_iteration: Number($("p-max-steps").value),
       max_minutes: Number($("p-max-min").value),
+      max_cost_usd: $("p-max-cost")?.value?.trim() ? Number($("p-max-cost").value) : null,
       evaluator_mode: $("p-eval-mode").value,
       pivot_after_stalls: Number($("p-stalls").value),
       evaluator_model: $("p-eval-model").value.trim(),
@@ -447,11 +455,18 @@
     }
   }
 
+  function fmtUsd(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    return n < 0.01 ? `~$${n.toFixed(4)}` : `~$${n.toFixed(2)}`;
+  }
+
   async function escalateSteer(run, steerId) {
     try {
-      const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(run.id)}/persistent/steer/interrupt`, {
-        steer_id: steerId,
-      });
+      const url = run.persistent
+        ? `/api/runs/${encodeURIComponent(run.id)}/persistent/steer/interrupt`
+        : `/api/runs/${encodeURIComponent(run.id)}/steer/interrupt`;
+      const data = await window.GPTAgent.api(url, { steer_id: steerId });
       if (data?.persistent) {
         run.persistent = data.persistent;
         const entry = mounted.get(run.id);
@@ -461,25 +476,32 @@
           renderLiveDraft(entry, true);
           updateEntry(entry);
         }
-        renderDock();
+      } else if (Array.isArray(data?.pending)) {
+        run.liveSteers = data.pending;
       }
+      renderDock();
     } catch (err) {
       alert(err.message || "즉시 반영 요청에 실패했습니다.");
     }
   }
 
   async function cancelSteer(run, steerId, editBack = false) {
-    const existing = (run.persistent?.steerings || []).find(s => s.id === steerId);
+    const existing = run.persistent
+      ? (run.persistent.steerings || []).find(s => s.id === steerId)
+      : (run.liveSteers || []).find(s => s.id === steerId);
     try {
-      const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(run.id)}/persistent/steer/cancel`, {
-        steer_id: steerId,
-      });
+      const url = run.persistent
+        ? `/api/runs/${encodeURIComponent(run.id)}/persistent/steer/cancel`
+        : `/api/runs/${encodeURIComponent(run.id)}/steer/cancel`;
+      const data = await window.GPTAgent.api(url, { steer_id: steerId });
       if (data?.persistent) {
         run.persistent = data.persistent;
         const entry = mounted.get(run.id);
         if (entry) { entry.run.persistent = data.persistent; updateEntry(entry); }
-        renderDock();
+      } else if (Array.isArray(data?.pending)) {
+        run.liveSteers = data.pending;
       }
+      renderDock();
       if (editBack && existing?.message) restoreToPrompt(existing.message);
     } catch (err) {
       alert(err.message || "취소하지 못했습니다.");
@@ -489,10 +511,13 @@
   function renderDock() {
     const chatId = currentDockChatId;
     const run = chatId ? activeByChat.get(chatId) : null;
-    const activeRun = run && !terminal.has(run.status) && run.persistent ? run : null;
+    const activeRun = run && !terminal.has(run.status) ? run : null;
+    const isPersistent = !!(activeRun && activeRun.persistent);
     const queuedItems = chatId ? (followUpQueue.get(chatId) || []) : [];
     const pendingSteers = activeRun
-      ? (activeRun.persistent.steerings || []).filter(s => s.status === "pending")
+      ? (isPersistent
+        ? (activeRun.persistent.steerings || []).filter(s => s.status === "pending")
+        : (activeRun.liveSteers || []).filter(s => s.status === "pending"))
       : [];
 
     const queueBox = $("persistent-dock-queue");
@@ -578,7 +603,7 @@
       queueBox.replaceChildren();
     }
 
-    if (activeRun) {
+    if (activeRun && isPersistent) {
       const p = activeRun.persistent;
       const meta = liveMeta.get(activeRun.id) || {};
       const paused = !!p.paused;
@@ -594,6 +619,8 @@
       ];
       if (p.pivot_count > 0) metricParts.push(`피벗 ${p.pivot_count}회`);
       if (elapsed > 0) metricParts.push(fmtDuration(elapsed));
+      const costText = fmtUsd(activeRun.usage?.estimated_usd);
+      if (costText) metricParts.push(costText);
       $("persistent-dock-metrics").textContent = metricParts.join(" · ");
 
       const actEl = $("persistent-dock-activity");
@@ -604,10 +631,14 @@
       actEl.hidden = !actText;
 
       const pauseBtn = $("persistent-dock-pause");
+      pauseBtn.hidden = false;
       pauseBtn.textContent = paused ? "재개" : "일시 정지";
       pauseBtn.onclick = () => togglePauseForRun(activeRun);
-      $("persistent-dock-inspect").onclick = () => openStatusInspector(activeRun.id);
+      const inspectBtn = $("persistent-dock-inspect");
+      inspectBtn.hidden = false;
+      inspectBtn.onclick = () => openStatusInspector(activeRun.id);
       $("persistent-dock-fill").style.width = `${Math.max(0, Math.min(100, p.progress_percent || 0))}%`;
+      barBox.querySelector(".persistent-progress-track").hidden = false;
       barBox.hidden = false;
     } else {
       barBox.hidden = true;
@@ -741,7 +772,8 @@
       wrap.className = "persistent-msg-user-wrap";
       const bubble = document.createElement("div");
       bubble.className = "persistent-msg-user";
-      bubble.textContent = item.text || "";
+      if (window.GPTLinkify) window.GPTLinkify(bubble, item.text || "");
+      else bubble.textContent = item.text || "";
       wrap.append(bubble);
       frag.append(wrap);
       return frag;
@@ -763,9 +795,14 @@
   }
 
   function syncActiveRegistry(run) {
-    const isActive = !!(run && run.persistent && !terminal.has(run.status));
+    const isActive = !!(run && !terminal.has(run.status));
     if (isActive) {
-      activeByChat.set(run.chat_id, run);
+      const prev = activeByChat.get(run.chat_id);
+      if (prev && prev.id === run.id) {
+        Object.assign(prev, run);
+      } else {
+        activeByChat.set(run.chat_id, { ...run, liveSteers: run.liveSteers || [] });
+      }
     } else if (run && activeByChat.get(run.chat_id)?.id === run.id) {
       activeByChat.delete(run.chat_id);
     }
@@ -931,27 +968,34 @@
   async function sendLiveMessage(chatId, text, options = {}) {
     const run = activeByChat.get(chatId);
     if (!run || terminal.has(run.status)) {
-      throw new Error("현재 실행 중인 Persistent 작업이 없습니다.");
+      throw new Error("현재 실행 중인 작업이 없습니다.");
     }
-    // Safe Steer by default (finishes current step cleanly without discarding compute);
-    // user can click "즉시 반영" on the dock chip or press Ctrl/Cmd+Enter for immediate interrupt!
     const interruptNow = !!options.interruptNow || !!run.persistent?.paused;
-    const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(run.id)}/persistent/steer`, {
+    if (run.persistent) {
+      const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(run.id)}/persistent/steer`, {
+        message: text,
+        interrupt_now: interruptNow,
+        resume: true,
+      });
+      const entry = mounted.get(run.id);
+      if (entry && data?.persistent) {
+        entry.run.persistent = data.persistent;
+        if (interruptNow) {
+          entry.liveDraftText = "";
+          renderLiveDraft(entry, true);
+        }
+        updateEntry(entry);
+      }
+      renderDock();
+      return data?.persistent;
+    }
+    const data = await window.GPTAgent.api(`/api/runs/${encodeURIComponent(run.id)}/steer`, {
       message: text,
       interrupt_now: interruptNow,
-      resume: true,
     });
-    const entry = mounted.get(run.id);
-    if (entry && data?.persistent) {
-      entry.run.persistent = data.persistent;
-      if (interruptNow) {
-        entry.liveDraftText = "";
-        renderLiveDraft(entry, true);
-      }
-      updateEntry(entry);
-    }
+    if (Array.isArray(data?.pending)) run.liveSteers = data.pending;
     renderDock();
-    return data?.persistent;
+    return data;
   }
 
   /* 7. Status Inspector Modal */
@@ -987,7 +1031,9 @@
       const spans = info.querySelectorAll(".persistent-goal-summary span");
       spans[0].textContent = p.goal || "(없음)";
       spans[1].textContent = p.current_strategy || p.direction || "프롬프트 기준 자율 진행";
-      spans[2].textContent = `${(run.usage?.total_tokens || 0).toLocaleString()} 토큰 (입력 ${(run.usage?.input_tokens || 0).toLocaleString()} · 출력 ${(run.usage?.output_tokens || 0).toLocaleString()})`;
+      const costSuffix = fmtUsd(run.usage?.estimated_usd);
+      const capSuffix = p.max_cost_usd ? ` / 한도 $${Number(p.max_cost_usd).toFixed(2)}` : "";
+      spans[2].textContent = `${(run.usage?.total_tokens || 0).toLocaleString()} 토큰 (입력 ${(run.usage?.input_tokens || 0).toLocaleString()} · 출력 ${(run.usage?.output_tokens || 0).toLocaleString()})${costSuffix ? ` · ${costSuffix}${capSuffix}` : ""}`;
 
       if (!done) {
         const ctrlRow = document.createElement("div");
@@ -1102,7 +1148,7 @@
     renderDock();
   });
   window.addEventListener("gpt-agent-run-started", ({ detail }) => {
-    if (detail?.run?.persistent) syncActiveRegistry(detail.run);
+    if (detail?.run) syncActiveRegistry(detail.run);
   });
   window.addEventListener("gpt-agent-event", ({ detail }) => {
     const { run, event } = detail;
@@ -1111,10 +1157,31 @@
       if (entry) {
         Object.assign(entry.run, event.data);
         updateEntry(entry);
-      } else if (event.data?.persistent) {
+      } else if (event.data) {
         syncActiveRegistry(event.data);
       }
       return;
+    }
+    if (run && !terminal.has(run.status) && !activeByChat.has(run.chat_id)) {
+      syncActiveRegistry(run);
+    }
+    if (event.type === "run.steered") {
+      const tracked = activeByChat.get(run.chat_id);
+      if (tracked && tracked.id === run.id && Array.isArray(event.data?.pending)) {
+        tracked.liveSteers = event.data.pending;
+        renderDock();
+      }
+      return;
+    }
+    if (event.type === "usage") {
+      const tracked = activeByChat.get(run.chat_id);
+      if (tracked && tracked.id === run.id && event.data) {
+        tracked.usage = tracked.usage || {};
+        if (typeof event.data.run_estimated_usd === "number") {
+          tracked.usage.estimated_usd = event.data.run_estimated_usd;
+        }
+        renderDock();
+      }
     }
     if (!run.persistent && !entry) return;
     if (event.type === "persistent.state" || event.type === "persistent.evaluation" || event.type === "persistent.steered") {
