@@ -50,6 +50,13 @@ from .pull_requests import PullRequests
 from .repo_map import RepoMap
 from .linked_folder import LINKED_FOLDER_TOOLS, LinkedFolderService
 from .attachments import AttachmentStore
+from .questions import ASK_USER_QUESTION_TOOL, UserQuestions
+from .mentions import search_mentions
+from .diff_review import DiffReview
+from .rewind import RewindService
+from .rich_artifacts import ARTIFACT_TOOLS, RichArtifacts
+from .automations import Automations, describe_cron, next_occurrences
+from .lsp import LSP_TOOLS, LSPService
 from config import provider_for, supports_tool_search
 
 
@@ -167,6 +174,7 @@ OPTIONAL_GROUPS = {
     'web': ('Public web search and source retrieval', ('fetch_url', 'web_search')),
     'recall': ('Search chats and manage saved user memories', tuple(tool['name'] for tool in MEMORY_TOOLS)),
     'verification': ('Verify local citations', ('verify_local_citations',)),
+    'lsp': ('Language Server diagnostics, definitions, references, hover and symbols', tuple(tool['name'] for tool in LSP_TOOLS)),
     'mcp': ('Discover tools from enabled MCP servers', ()),
     'skills': ('Read an enabled plugin skill', ('load_skill',)),
 }
@@ -178,6 +186,7 @@ FALLBACK_GROUP_SIGNALS = {
     'browser': r'browser|preview|screenshot|브라우저|미리보기|스크린샷',
     'web': r'https?://|research|web|internet|online|웹|출처|조사|인터넷|온라인|검색',
     'verification': r'citation|verify|검증|인용',
+    'lsp': r'\blsp\b|diagnostic|definition|reference|hover|symbol|type error|타입|진단|정의|참조|심볼',
     'execution': r'shell|runtime|script|명령 환경|스크립트',
     'recall': r'remember|forget|memory|기억|잊어|메모리',
 }
@@ -237,11 +246,17 @@ class ToolRouter:
         self.organizer=MemoryOrganizer(self.memory,manager)
         self.linked_folder=LinkedFolderService(self.store,data_dir,app_root)
         self.attachments=AttachmentStore(self.store,data_dir)
+        self.questions=UserQuestions(self)
+        self.diff_review=DiffReview(self)
+        self.rewind=RewindService(self)
+        self.rich_artifacts=RichArtifacts(self)
+        self.automations=Automations(self)
+        self.lsp=LSPService(self,data_dir)
         if hasattr(manager.server,'usage') and hasattr(manager.server,'store'):
             manager.server.vault.semantic=SemanticHistory(manager.server.vault,OpenAIEmbeddings(manager.server.store,manager.server.usage),manager.stopping.is_set,
                 lambda:{chat for chat,_ in self.memory.blocked_sources()})
-        self.definitions=list(FILE_TOOLS)+list(LINKED_FOLDER_TOOLS)+list(COMMAND_TOOLS)+list(WEB_TOOLS)+list(MEMORY_TOOLS)+list(VERIFICATION_TOOLS)+list(EVIDENCE_TOOLS)+list(GITHUB_TOOLS)
-        self.capabilities=['files','projects','shared_projects','chat_management','diff','commands','git','approvals','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp','plugins','container_backend','sandbox_backend','worktree','hooks','github','linked_folder']
+        self.definitions=list(FILE_TOOLS)+[ASK_USER_QUESTION_TOOL]+list(ARTIFACT_TOOLS)+list(LSP_TOOLS)+list(LINKED_FOLDER_TOOLS)+list(COMMAND_TOOLS)+list(WEB_TOOLS)+list(MEMORY_TOOLS)+list(VERIFICATION_TOOLS)+list(EVIDENCE_TOOLS)+list(GITHUB_TOOLS)
+        self.capabilities=['files','projects','shared_projects','chat_management','diff','diff_review','rewind','commands','git','approvals','questions','mentions','artifacts','mermaid','automations','lsp','context_meter','manual_compact','internet','browser','preview','memory','compaction','file_links','hallucheck','tool_batches','evidence','personal_memory','semantic_history','project_recall','decision_changes','mcp','plugins','container_backend','sandbox_backend','worktree','hooks','github','linked_folder']
 
     def prepare_project(self,project_id,chat_id):
         title=self.manager.server.vault.get(chat_id)['title']
@@ -270,7 +285,7 @@ class ToolRouter:
                 continue
             if name == 'repo_map' and not self.repo_map.is_repo(Path(self.projects.get(run['project_id'])['root'])):
                 continue
-            if child and name in ('finish_answer','finish_with_decisions','search_chats','read_chat','memory_search','update_plan'):
+            if child and name in ('finish_answer','finish_with_decisions','search_chats','read_chat','memory_search','update_plan','ask_user_question'):
                 continue
             if not strict and name in ('finish_answer', 'finish_with_decisions'):
                 continue
@@ -343,6 +358,9 @@ class ToolRouter:
             ('/test', '프로젝트의 테스트 실행', '프로젝트의 테스트를 실행하고 실패가 있으면 원인을 설명해 줘.'),
             ('/preview', '웹 페이지 미리보기', '프로젝트의 웹 페이지를 미리보기로 열어 줘.'),
             ('/pr', '현재 브랜치의 변경으로 PR 준비', '변경 사항을 커밋하고 PR 만들어 줘.'),
+            ('/compact', '현재 대화 문맥을 수동으로 압축 (예: /compact 핵심 결정사항 유지)', '/compact '),
+            ('/rewind', '특정 시점으로 대화·파일 되돌리기 열기', '/rewind'),
+            ('/automation', '예약 자동화(Cron) 설정 열기', '/automation'),
         ]
         commands = [{'id':key,'label':key,'description':description,'insert':prompt}
                     for key, description, prompt in shortcuts]
@@ -495,7 +513,7 @@ class ToolRouter:
                 if not isinstance(paths,list) or any(not isinstance(path,str) for path in paths):
                     raise APIError('쓰기 파일 경로를 확인하세요.')
                 self.manager.workers.branches.check_paths(run,paths)
-            if name in ('search_chats','read_chat','memory_search','update_plan','finish_answer','finish_with_decisions'):
+            if name in ('search_chats','read_chat','memory_search','update_plan','finish_answer','finish_with_decisions','ask_user_question'):
                 raise PermissionDenied('하위 에이전트에는 이 도구를 제공하지 않습니다.')
             frozen=run['config']['worker_policy']
             if not frozen['internet'] and (name in ('web_search','fetch_url') or name.startswith(('github_','mcp__'))):
@@ -578,6 +596,9 @@ class ToolRouter:
         if name in ('finish_answer','finish_with_decisions') and run['config'].get('mode') != 'plan':
             blocked=self.checks.blocked(run)
             if blocked:return blocked
+        if name=='ask_user_question':return self.questions.ask(args,run,cancelled)
+        if name in ('create_artifact','update_artifact'):return self.rich_artifacts.execute_tool(name,args,run)
+        if name.startswith('lsp_'):return self.lsp.execute_tool(name,args,run)
         if name.startswith('github_'):return self.github.execute(name,args)
         if name.startswith('linked_folder_'):return self.linked_folder.execute(name,args,cancelled=cancelled,project_id=project_id)
         if name=='load_skill':return self.plugins.skill(project_id,args['skill'])
@@ -717,6 +738,9 @@ class ToolRouter:
             if name=='write_file':result=self.backend.write(project_id,run_id=run['id'],**args)
             else:result=self.files.patch(project_id,run_id=run['id'],**args)
             self.read_baselines[key]={'hash':result['content_hash'],'ranges':[],'full':name=='write_file' or bool(baseline and baseline['full'])}
+            post_diags=self.lsp.quick_post_edit_diagnostics(project_id,result['path'])
+            if post_diags is not None:
+                result=dict(result,lsp_diagnostics=post_diags)
             return result
         if name in self.handlers:return self.handlers[name](args,run,cancelled)
         raise APIError('도구를 실행할 수 없습니다.')
@@ -762,6 +786,8 @@ class ToolRouter:
 
     def cancel(self,run_id):self.backend.cancel(run_id)
     def close(self):
+        self.automations.close()
+        self.lsp.close()
         self.mcp.close()
         self.organizer.close()
         self.verification.close();self.browser.close();self.previews.close();self.processes.close()
@@ -913,6 +939,47 @@ class ToolRouter:
         if path=='/api/files/changes':
             handler.json({'changes':self.files.changes(query.get('project_id',[''])[0],query.get('run_id',[None])[0])});return True
         if path=='/api/files/diff':handler.json(self.files.diff(query.get('id',[''])[0]));return True
+        if path=='/api/mentions':
+            handler.json(search_mentions(
+                self,
+                project_id=query.get('project_id',[None])[0],
+                chat_id=query.get('chat_id',[None])[0],
+                query=query.get('q',[''])[0],
+                kind=query.get('kind',[None])[0],
+            ));return True
+        if path=='/api/diff-review':
+            handler.json(self.diff_review.inspect(
+                project_id=query.get('project_id',[None])[0],
+                run_id=query.get('run_id',[None])[0],
+                change_id=query.get('change_id',[None])[0],
+                source=query.get('source',['changes'])[0],
+            ));return True
+        if path=='/api/rewind/timeline':
+            handler.json(self.rewind.timeline(query.get('chat_id',[''])[0]));return True
+        if path=='/api/rewind/preview':
+            handler.json(self.rewind.preview(query.get('chat_id',[''])[0],query.get('message_id',[''])[0]));return True
+        if path=='/api/rich-artifacts':
+            handler.json({'artifacts':self.rich_artifacts.listing(
+                chat_id=query.get('chat_id',[None])[0],
+                project_id=query.get('project_id',[None])[0],
+            )});return True
+        if path.startswith('/api/rich-artifacts/'):
+            parts=path.split('/')
+            version_arg=query.get('version',[None])[0]
+            ver=int(version_arg) if version_arg and version_arg.isdigit() else None
+            if len(parts)==4:
+                handler.json({'artifact':self.rich_artifacts.get(parts[3],version=ver)});return True
+            if len(parts)==5 and parts[4]=='sandbox':
+                html=self.rich_artifacts.sandbox_html(parts[3],version=ver).encode('utf-8')
+                handler.send_sandboxed_html(html);return True
+        if path=='/api/automations':
+            handler.json(self.automations.listing());return True
+        if path.startswith('/api/automations/') and path.endswith('/runs'):
+            parts=path.split('/')
+            if len(parts)==5:
+                handler.json({'runs':self.automations.runs(parts[3])});return True
+        if path=='/api/lsp/status':
+            handler.json(self.lsp.status(query.get('project_id',[None])[0]));return True
         return False
 
     @staticmethod
@@ -1068,4 +1135,44 @@ class ToolRouter:
             try:data=base64.b64decode(body.get('data',''),validate=True)
             except (ValueError,TypeError):raise APIError('업로드 형식이 올바르지 않습니다.') from None
             handler.json(self.files.write(body.get('project_id'),body.get('path'),None,body.get('expected_hash'),binary=data));return True
+        if path.startswith('/api/questions/'):
+            parts=path.split('/')
+            if len(parts)==4:
+                handler.json(self.questions.respond(parts[3],body));return True
+        if path=='/api/diff-review/hunk':
+            handler.json(self.diff_review.revert_hunk(body));return True
+        if path=='/api/rewind':
+            handler.json(self.rewind.execute(body));return True
+        if path=='/api/rich-artifacts':
+            if body.get('artifact_id'):
+                item=self.rich_artifacts.update(body['artifact_id'],content=body.get('content',''),title=body.get('title'),note=body.get('note',''))
+            else:
+                item=self.rich_artifacts.create(
+                    title=body.get('title','아티팩트'),kind=body.get('kind','markdown'),
+                    content=body.get('content',''),language=body.get('language',''),
+                    chat_id=body.get('chat_id'),project_id=body.get('project_id'),
+                )
+            handler.json({'artifact':self.rich_artifacts.get(item['id'])});return True
+        if path.startswith('/api/rich-artifacts/') and path.endswith('/delete'):
+            parts=path.split('/')
+            if len(parts)==5:
+                handler.json(self.rich_artifacts.delete(parts[3]));return True
+        if path=='/api/automations':
+            handler.json({'automation':self.automations.save(body)});return True
+        if path=='/api/automations/validate':
+            expr=body.get('cron_expr','')
+            tz=body.get('timezone','local')
+            handler.json({'ok':True,'summary':describe_cron(expr),'next_runs':next_occurrences(expr,3,tz_name=tz)});return True
+        if path.startswith('/api/automations/'):
+            parts=path.split('/')
+            if len(parts)==5 and parts[4]=='toggle':
+                handler.json({'automation':self.automations.toggle(parts[3],body.get('enabled'))});return True
+            if len(parts)==5 and parts[4]=='run':
+                handler.json(self.automations.trigger(parts[3],trigger_kind='manual'));return True
+            if len(parts)==5 and parts[4]=='delete':
+                handler.json(self.automations.delete(parts[3]));return True
+        if path=='/api/lsp/config':
+            handler.json(self.lsp.save_config(body));return True
+        if path=='/api/lsp/diagnostics':
+            handler.json(self.lsp.diagnostics(body.get('project_id'),body.get('path','')));return True
         return False

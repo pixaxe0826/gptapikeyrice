@@ -31,6 +31,14 @@ TOOLS={
     'get_evidence':('원문 발췌 확인 중','원문 발췌 확인'),
     'finish_answer':('답변 근거 대조 중','답변 근거 연결'),
     'finish_with_decisions':('결정 변경과 원문 대조 중','결정 변경 근거 연결'),
+    'ask_user_question':('사용자 답변 대기 중','사용자 답변 수신 완료'),
+    'create_artifact':('아티팩트 생성 중','아티팩트 생성 완료'),
+    'update_artifact':('아티팩트 업데이트 중','아티팩트 업데이트 완료'),
+    'lsp_diagnostics':('LSP 진단 확인 중','LSP 진단 완료'),
+    'lsp_definition':('심볼 정의 탐색 중','심볼 정의 확인 완료'),
+    'lsp_references':('심볼 참조 검색 중','심볼 참조 확인 완료'),
+    'lsp_hover':('심볼 시그니처 조회 중','심볼 정보 확인 완료'),
+    'lsp_symbols':('심볼 목록 조회 중','심볼 목록 확인 완료'),
 }
 
 
@@ -76,8 +84,8 @@ class Progress:
                     self.active.pop(run_id,None);continue
                 state['reported']=now
                 self.store.event(run_id,'progress.report',{
-                    'phase':'approval' if status=='waiting_approval' else state['phase'],
-                    'text':'승인 대기 중' if status=='waiting_approval' else state['text'],'kind':'waiting',
+                    'phase':'approval' if status=='waiting_approval' else 'question' if status=='waiting_question' else state['phase'],
+                    'text':'승인 대기 중' if status=='waiting_approval' else '사용자 답변 대기 중' if status=='waiting_question' else state['text'],'kind':'waiting',
                     'elapsed_seconds':int(now-state['changed'])})
 
 

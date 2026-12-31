@@ -5,9 +5,9 @@
   const automaticLabel="이 대화 전용 폴더 (자동)";
   agent.projectForChat=id=>window.GPTProjects.projectForChat(id);
   const areas={
-    results:{label:"결과",views:{files:"파일",changes:"변경",preview:"미리보기",checkpoints:"체크포인트"}},
-    execution:{label:"실행",views:{activity:"진행·승인",commands:"명령",git:"Git·PR"}},
-    project:{label:"프로젝트",views:{overview:"개요",rules:"지침·저장소 규칙",policy:"권한·실행 환경",connections:"MCP·플러그인",memory:"메모리",verification:"검증"}},
+    results:{label:"결과",views:{files:"파일",changes:"변경",artifacts:"아티팩트",preview:"미리보기",checkpoints:"체크포인트"}},
+    execution:{label:"실행",views:{activity:"진행·승인",commands:"명령",git:"Git·PR",automations:"자동화"}},
+    project:{label:"프로젝트",views:{overview:"개요",rules:"지침·저장소 규칙",policy:"권한·실행 환경",lsp:"LSP·진단",connections:"MCP·플러그인",memory:"메모리",verification:"검증"}},
   };
   const groupFor=tab=>Object.keys(areas).find(key=>tab in areas[key].views)||"project";
   const panel=document.createElement("aside");
@@ -35,6 +35,9 @@
       <p id="agent-editor-status" class="setting-status" role="status"></p><div id="agent-editor"></div>
       <section class="setting-card editor-problems"><h4>문제</h4><p id="agent-editor-checkers" class="setting-help" role="status"></p><ul id="agent-editor-problems" class="setting-list"></ul></section></div></section>
     <section id="agent-changes" class="agent-section" hidden><div id="agent-change-list"></div><pre id="agent-diff"></pre></section>
+    <section id="agent-artifacts" class="agent-section" hidden></section>
+    <section id="agent-automations" class="agent-section" hidden></section>
+    <section id="agent-lsp" class="agent-section" hidden></section>
   `;
   document.body.append(panel);
   let width=460;
@@ -169,6 +172,7 @@
     const data=await agent.api("/api/files/diff?id="+encodeURIComponent(id));
     if(project!==currentProject||selectedTab!=="changes")return;
     $("agent-diff").textContent=data.diff;
+    window.GPTDiffReview?.openChange?.(id);
     $("agent-diff").scrollIntoView({block:"nearest"});
   }
   const connectionTabs=new Set(["mcp","plugins"]);

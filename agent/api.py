@@ -12,6 +12,14 @@ from .store import TERMINAL
 
 def get(handler, path, query):
     manager=handler.server.agent
+    if path == '/api/chats/context':
+        from .context import build_chat_context_snapshot
+        handler.json(build_chat_context_snapshot(
+            manager,
+            query.get('chat_id', [None])[0],
+            model_override=query.get('model', [None])[0],
+        ))
+        return True
     if path == '/api/checkpoints':
         handler.json({'checkpoints': manager.router.checkpoints.listing(query.get('chat_id', [''])[0])})
         return True
@@ -159,6 +167,10 @@ def get(handler, path, query):
 def post(handler, path, body):
     manager=handler.server.agent
     parts = path.split('/')
+    if path == '/api/chats/compact':
+        from .context import manual_compact_chat
+        handler.json(manual_compact_chat(manager, body.get('chat_id'), focus=body.get('focus', '')))
+        return True
     if len(parts) == 5 and parts[1:3] == ['api', 'runs'] and parts[4] == 'checkpoint':
         handler.json(manager.router.checkpoints.restore(parts[3], body.get('preview_token')))
         return True

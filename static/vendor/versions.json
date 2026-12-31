@@ -6,6 +6,13 @@
     "integrity": "sha512-DfOnvLAQ6WYeWxWO1u4RyFOeqyHup6dks5PPqnoFiooU7ipRvidO/2j8plhAHIiZg574E9ZlzSjUiPMLAzFkgg=="
   },
   {
+    "name": "mermaid",
+    "version": "11.12.2",
+    "tarball": "https://registry.npmjs.org/mermaid/-/mermaid-11.12.2.tgz",
+    "license": "MIT",
+    "bundle": "mermaid/mermaid.min.js"
+  },
+  {
     "name": "dompurify",
     "version": "3.4.17",
     "tarball": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz",
