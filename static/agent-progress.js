@@ -16,7 +16,7 @@
       state={run:{...run},entries:new Map(),approvals:new Map(),resolved:new Set(),resources:new Map(),revision:0,drawn:-1,
              liveTokens:run.usage?.total_tokens||0,liveCached:run.usage?.cached_input_tokens||0,
              liveMeasured:run.usage?.cache_measured_input_tokens||0,liveUsd:run.usage?.estimated_usd||0,
-             thinkingText:"",activeCmd:null,cmdPollAt:0};
+             seenUsageSeqs:new Set(),thinkingText:"",thinkingStep:0,activeCmd:null,cmdPollAt:0,finalCmdPolled:false};
       runs.set(run.id,state);
     } else if(Date.parse(run.updated_at)>=Date.parse(state.run.updated_at)) {
       Object.assign(state.run,run);
@@ -212,13 +212,18 @@
           state.cmdPollAt=Date.now();
           pollLiveCommand(state);
         }
+      } else if(done && state.activeCmd && !state.activeCmd.finished && !state.finalCmdPolled) {
+        state.finalCmdPolled=true;
+        pollLiveCommand(state);
       }
       if(state.activeCmd) {
         const cmd=state.activeCmd;
         const tail=[cmd.stdout_tail,cmd.stderr_tail?`[stderr]\n${cmd.stderr_tail}`:""].filter(Boolean).join("\n");
         const cmdTitle=(cmd.argv||[]).slice(0,3).join(" ").slice(0,60)||"명령";
-        state.cmdSummary.textContent=(cmd.finished?`명령 출력 (${cmd.exit_code??cmd.status}) · `:"실행 중 출력 · ")+cmdTitle;
-        state.cmdDetails.hidden=!tail && cmd.finished;
+        const isFinished=!!cmd.finished || done;
+        const statusPart=cmd.finished?` (${cmd.exit_code??cmd.status})`:"";
+        state.cmdSummary.textContent=(isFinished?`명령 출력${statusPart} · `:"실행 중 출력 · ")+cmdTitle;
+        state.cmdDetails.hidden=!tail && isFinished;
         if(tail && state.cmdBody.textContent!==tail) {
           state.cmdBody.textContent=tail;
           if(state.cmdDetails.open)state.cmdBody.scrollTop=state.cmdBody.scrollHeight;
@@ -327,17 +332,30 @@
       state.run.step=item.data.step;
     }
     if(item.type==="usage"&&item.data) {
-      if(Number.isInteger(item.data.total_tokens))state.liveTokens=(state.liveTokens||0)+item.data.total_tokens;
-      const cached=item.data.cache_read_input_tokens??item.data.input_tokens_details?.cached_tokens;
-      if(Number.isInteger(cached)&&Number.isInteger(item.data.input_tokens)) {
-        state.liveCached=(state.liveCached||0)+cached;
-        state.liveMeasured=(state.liveMeasured||0)+item.data.input_tokens;
+      if(Number.isInteger(item.data.run_total_tokens)) {
+        state.liveTokens=item.data.run_total_tokens;
+        if(Number.isInteger(item.data.run_cached_input_tokens))state.liveCached=item.data.run_cached_input_tokens;
+        if(Number.isInteger(item.data.run_cache_measured_input_tokens))state.liveMeasured=item.data.run_cache_measured_input_tokens;
+      } else if(!state.seenUsageSeqs.has(item.seq)) {
+        state.seenUsageSeqs.add(item.seq);
+        if(Number.isInteger(item.data.total_tokens))state.liveTokens=(state.liveTokens||0)+item.data.total_tokens;
+        const cached=item.data.cache_read_input_tokens??item.data.input_tokens_details?.cached_tokens;
+        if(Number.isInteger(cached)&&Number.isInteger(item.data.input_tokens)) {
+          state.liveCached=(state.liveCached||0)+cached;
+          state.liveMeasured=(state.liveMeasured||0)+item.data.input_tokens;
+        }
       }
       if(typeof item.data.run_estimated_usd==="number")state.liveUsd=item.data.run_estimated_usd;
-      else if(typeof item.data.estimated_usd==="number")state.liveUsd=(state.liveUsd||0)+item.data.estimated_usd;
+      else if(typeof item.data.estimated_usd==="number"&&!state.seenUsageSeqs.has("usd:"+item.seq)) {
+        state.seenUsageSeqs.add("usd:"+item.seq);
+        state.liveUsd=(state.liveUsd||0)+item.data.estimated_usd;
+      }
     }
     if(item.type==="thinking.delta"&&typeof item.data?.text==="string") {
-      state.thinkingText=((state.thinkingText||"")+item.data.text).slice(-12000);
+      const stepNum=item.data.step||0;
+      const sep=state.thinkingText&&stepNum&&state.thinkingStep&&stepNum!==state.thinkingStep?"\n\n":"";
+      if(stepNum)state.thinkingStep=stepNum;
+      state.thinkingText=((state.thinkingText||"")+sep+item.data.text).slice(-12000);
     }
     if(item.type==="tool.start"&&["run_command","poll_command","shell_script"].includes(item.data?.name)) {
       state.cmdPollAt=0;

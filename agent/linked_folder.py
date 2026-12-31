@@ -262,24 +262,50 @@ class LinkedFolderService:
             if self._bridge and not self._bridge_alive(self._bridge):
                 self._fail_all_pending(self._bridge, '브라우저 폴더 실시간 연결 시간이 초과되었습니다. 상단 폴더 버튼에서 재연결하세요.')
                 self._bridge = None
-            # Project-scoped server mount takes precedence when querying that specific project,
-            # unless the browser bridge itself was scoped to that same project.
-            if self._bridge and self._bridge_alive(self._bridge):
-                b_pid = self._bridge.get('project_id')
-                if not b_pid or not pid or b_pid == pid:
-                    return {
-                        'connected': True,
-                        'mode': 'browser',
-                        'scope': 'project' if b_pid else 'global',
-                        'project_id': b_pid,
-                        'name': self._bridge['name'],
-                        'root': '',
-                        'online': True,
-                        'session_id': self._bridge['session_id'],
-                        'updated_at': self._bridge['connected_at'],
-                        'project_folders': project_folders,
-                    }
+            # Strict precedence:
+            # 1. Project-scoped live browser bridge (matching pid)
+            # 2. Project-scoped server mount (matching pid)
+            # 3. Global live browser bridge
+            # 4. Global server mount
+            bridge_alive = bool(self._bridge and self._bridge_alive(self._bridge))
+            b_pid = self._bridge.get('project_id') if bridge_alive else None
+
+            def _browser_status():
+                return {
+                    'connected': True,
+                    'mode': 'browser',
+                    'scope': 'project' if b_pid else 'global',
+                    'project_id': b_pid,
+                    'name': self._bridge['name'],
+                    'root': '',
+                    'online': True,
+                    'session_id': self._bridge['session_id'],
+                    'updated_at': self._bridge['connected_at'],
+                    'project_folders': project_folders,
+                }
+
+            if bridge_alive and pid and b_pid == pid:
+                return _browser_status()
+
             row = self._server_row(pid)
+            if row and row.get('scope') == 'project' and row.get('mode') == 'server':
+                exists = Path(row['root']).is_dir()
+                return {
+                    'connected': exists,
+                    'mode': 'server',
+                    'scope': 'project',
+                    'project_id': row.get('project_id'),
+                    'name': row['name'],
+                    'root': row['root'],
+                    'online': exists,
+                    'session_id': None,
+                    'updated_at': row['updated_at'],
+                    'project_folders': project_folders,
+                }
+
+            if bridge_alive and not b_pid:
+                return _browser_status()
+
             if row and row.get('mode') == 'server':
                 exists = Path(row['root']).is_dir()
                 return {

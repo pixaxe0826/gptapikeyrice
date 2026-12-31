@@ -24,7 +24,7 @@ from agent.pricing import estimate_cost
 from agent.replay import model_result
 from agent.runner import _message_hash
 from agent.store import TERMINAL
-from agent.transport import ResponsesTransport
+from agent.transport import Cancelled, ResponsesTransport
 from app import ChatServer
 from config import supports_tool_search
 from provider import APIError
@@ -168,14 +168,14 @@ class HarnessUpgradeTests(unittest.TestCase):
                 proj = server.agent.router.projects.create('ResumeHash')
                 r1 = server.agent.create_headless({'project': proj['id'], 'model': 'gpt-6.1-sol', 'prompt': 'turn 1'})
                 deadline = time.monotonic() + 5
-                while server.agent.store.get(r1['id'])['status'] not in TERMINAL and time.monotonic() < deadline:
+                while (server.agent.store.get(r1['id'])['status'] not in TERMINAL or r1['chat_id'] in server.active_chats) and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertEqual(server.agent.store.get(r1['id'])['status'], 'failed')
 
                 chat = server.vault.get(r1['chat_id'])
                 r2 = server.agent.resume(r1['id'], {'revision': chat['revision'], 'request_id': str(uuid4())})
                 deadline = time.monotonic() + 5
-                while server.agent.store.get(r2['id'])['status'] not in TERMINAL and time.monotonic() < deadline:
+                while (server.agent.store.get(r2['id'])['status'] not in TERMINAL or r1['chat_id'] in server.active_chats) and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertEqual(server.agent.store.get(r2['id'])['status'], 'completed')
 
@@ -414,6 +414,163 @@ class HarnessUpgradeTests(unittest.TestCase):
         self.assertTrue((repo / 'static/vendor/katex/katex.min.js').is_file())
         self.assertTrue((repo / 'static/vendor/katex/katex.min.css').is_file())
         self.assertTrue((repo / 'static/vendor/katex/fonts/KaTeX_Main-Regular.woff2').is_file())
+
+    # QA Regression Tests
+    def test_qa_transport_show_thinking_default_none_fallback_and_summary_done(self):
+        from agent.transport import Cancelled, ResponsesTransport, collect_response
+        sent_bodies = []
+
+        class FakeKeyStore:
+            def load(self):
+                return 'sk-test'
+
+        class FakeStream:
+            def __init__(self, lines):
+                self.headers = {'Content-Type': 'text/event-stream'}
+                self._buf = io.BytesIO(b''.join(lines))
+            def readline(self, size=-1):
+                return self._buf.readline(size)
+            def close(self):
+                pass
+
+        # 1. reasoning_effort='default' with show_thinking=True sends reasoning.summary='auto',
+        #    and gracefully falls back on HTTP 400 mentioning summary/verified.
+        calls = [0]
+        def fake_open(req, timeout=180):
+            calls[0] += 1
+            body = json.loads(req.data.decode('utf-8'))
+            sent_bodies.append(body)
+            if calls[0] == 1:
+                raise HTTPError(
+                    req.full_url, 400, 'Bad Request', {},
+                    io.BytesIO(b'{"error":{"message":"Your organization must be verified to generate reasoning summaries"}}'),
+                )
+            sse = [
+                b'data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+                b'data: {"type":"response.completed","response":{"id":"r1","status":"completed","model":"gpt-6.1-sol","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}\n\n',
+            ]
+            return FakeStream(sse)
+
+        transport = ResponsesTransport(FakeKeyStore())
+        with patch('agent.transport.request.build_opener') as build_opener:
+            build_opener.return_value.open.side_effect = fake_open
+            out = transport.generate(
+                [{'role': 'user', 'content': 'hi'}],
+                {'model': 'gpt-6.1-sol', 'reasoning_effort': 'default', 'max_output_tokens': 1024, 'show_thinking': True},
+                [], 'sys', lambda t: None, lambda: False, lambda u: None,
+            )
+        self.assertEqual(out['text'], 'OK')
+        self.assertEqual(len(sent_bodies), 2)
+        self.assertEqual(sent_bodies[0].get('reasoning'), {'summary': 'auto'})
+        self.assertNotIn('reasoning', sent_bodies[1])
+
+        # 2. reasoning_effort='none' with show_thinking=True must NOT send summary='auto'
+        sent_bodies.clear()
+        with patch('agent.transport.request.build_opener') as build_opener:
+            build_opener.return_value.open.side_effect = lambda req, timeout=180: (
+                sent_bodies.append(json.loads(req.data.decode('utf-8'))),
+                FakeStream([
+                    b'data: {"type":"response.completed","response":{"id":"r2","status":"completed","model":"gpt-6.1-terra","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}\n\n',
+                ]),
+            )[1]
+            transport.generate(
+                [{'role': 'user', 'content': 'hi'}],
+                {'model': 'gpt-6.1-terra', 'reasoning_effort': 'none', 'max_output_tokens': 1024, 'show_thinking': True},
+                [], 'sys', lambda t: None, lambda: False, lambda u: None,
+            )
+        self.assertEqual(sent_bodies[0].get('reasoning'), {'effort': 'none'})
+
+        # 3. collect_response extracts reasoning summary from output_item.done when no deltas were streamed
+        thinking_chunks = []
+        stream = FakeStream([
+            b'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","summary":[{"type":"summary_text","text":"First check"},{"type":"summary_text","text":"Second check"}]}}\n\n',
+            b'data: {"type":"response.completed","response":{"id":"r3","status":"completed","model":"gpt-6.1-sol","output":[{"type":"message","content":[{"type":"output_text","text":"Done"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}\n\n',
+        ])
+        collect_response(stream, lambda t: None, lambda: False, on_thinking=thinking_chunks.append)
+        self.assertEqual(''.join(thinking_chunks), 'First check\n\nSecond check')
+
+    def test_qa_checkpoints_listing_unsaved_uuid_returns_empty_and_invalid_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = ChatServer(0, Path(tmp) / 'data')
+            try:
+                self.assertEqual(server.agent.router.checkpoints.listing(str(uuid4())), [])
+                with self.assertRaises(APIError):
+                    server.agent.router.checkpoints.listing('not-a-uuid')
+            finally:
+                server.server_close()
+
+    def test_qa_linked_folder_project_mount_beats_global_browser_bridge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server = ChatServer(0, root / 'data')
+            try:
+                folder_p = root / 'proj_only'
+                folder_p.mkdir()
+                (folder_p / 'x.txt').write_text('project-bound', encoding='utf-8')
+                p1 = server.agent.router.projects.create('P1')
+                p2 = server.agent.router.projects.create('P2')
+                lf = server.agent.router.linked_folder
+                lf.connect({'mode': 'browser', 'session_id': 'sess-global', 'name': 'GlobalBrowser'})
+                lf.connect({'mode': 'server', 'root': str(folder_p), 'project_id': p2['id']})
+                # P2 has an explicit project mount -> must not be shadowed by global browser bridge
+                self.assertEqual(lf.status(p2['id'])['mode'], 'server')
+                self.assertEqual(lf.status(p2['id'])['scope'], 'project')
+                # P1 has no project mount -> falls back to global browser bridge
+                self.assertEqual(lf.status(p1['id'])['mode'], 'browser')
+                self.assertEqual(lf.status(p1['id'])['scope'], 'global')
+            finally:
+                server.server_close()
+
+    def test_qa_usage_event_cumulative_totals_and_no_spurious_unknown_on_steer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = ChatServer(0, Path(tmp) / 'data')
+            try:
+                chat = {
+                    'id': str(uuid4()), 'title': 'Steer Usage Test', 'revision': 0, 'shared': True, 'concepts': [],
+                    'model': 'gpt-6.1-sol', 'reasoning_effort': 'low',
+                    'messages': [
+                        {'id': str(uuid4()), 'role': 'user', 'content': 'run', 'status': 'complete'},
+                        {'id': str(uuid4()), 'role': 'assistant', 'content': '', 'status': 'pending'},
+                    ],
+                }
+                saved, _ = server.vault.save(chat)
+                calls = [0]
+                run_ready = threading.Event()
+                def fake_gen(history, config, tools, instructions, on_delta, cancelled, set_upstream,
+                             purpose='tool_loop', on_retry=None, on_thinking=None):
+                    calls[0] += 1
+                    run_ready.wait(2)
+                    if calls[0] == 1:
+                        # Simulate live steer interrupt during first call before receipt
+                        server.agent.steer_run(run_holder[0]['id'], {'message': 'switch now', 'interrupt_now': True})
+                        raise Cancelled()
+                    return {
+                        'id': 'resp-after-steer', 'items': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'switched'}]}],
+                        'calls': [], 'text': 'switched', 'model': 'gpt-6.1-sol',
+                        'usage': {'input_tokens': 200, 'output_tokens': 50, 'total_tokens': 250, 'input_tokens_details': {'cached_tokens': 100}},
+                    }
+                run_holder = []
+                server.agent.transport.generate = fake_gen
+                run = server.agent.create({
+                    'chat_id': saved['id'], 'answer_id': saved['messages'][1]['id'],
+                    'revision': saved['revision'], 'request_id': saved['messages'][1]['id'],
+                })
+                run_holder.append(run)
+                run_ready.set()
+                for _ in range(100):
+                    pub = server.agent.store.public(run['id'])
+                    if pub['status'] in ('completed', 'failed', 'cancelled'):
+                        break
+                    time.sleep(0.05)
+                pub = server.agent.store.public(run['id'])
+                self.assertEqual(pub['status'], 'completed')
+                self.assertEqual(pub['unknown_usage_requests'], 0)
+                usage_events = [e for e in server.agent.store.events(run['id'], limit=100) if e['type'] == 'usage']
+                self.assertEqual(len(usage_events), 1)
+                self.assertEqual(usage_events[0]['data']['run_total_tokens'], 250)
+                self.assertEqual(usage_events[0]['data']['run_cached_input_tokens'], 100)
+            finally:
+                server.server_close()
 
 
 if __name__ == '__main__':

@@ -151,7 +151,10 @@
   const controller=window.GPTProjects={
     get selectedProject(){return selected;},get ready(){return ready;},get listedProjects(){return listed();},get:project,refresh,assign,openSettings,moveChat,choose,
     projectForChat(id){return id?(pending.get(id)||assignments[id]||null):selected;},
-    adoptChat(id){if(selected)pending.set(id,selected);},
+    adoptChat(id, preferred = null){
+      const target = (preferred && listed().some(p => p.id === preferred)) ? preferred : selected;
+      if(target)pending.set(id,target);
+    },
     async ensureMembership(id){if(pending.has(id)){try{await assign(id,pending.get(id));}catch(error){pending.delete(id);throw error;}}},
     visibleChats(rows){return selected?rows.filter(c=>(pending.get(c.id)||assignments[c.id])===selected):rows;},
     selectForChat(id){if(selected&&id&&(pending.get(id)||assignments[id])!==selected){selected=visibleId(id);persist();navSignature='';}},

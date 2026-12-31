@@ -709,9 +709,9 @@
       return { text: source, blocks: [] };
     }
     const blocks = [];
-    const tokenFor = (expr, display, raw) => {
+    const tokenFor = (expr, display, raw, strict = false) => {
       const idx = blocks.length;
-      blocks.push({ expr, display, raw });
+      blocks.push({ expr, display, raw, strict });
       return `GPTMATHTOKEN${idx}END`;
     };
     let out = "", i = 0;
@@ -784,7 +784,7 @@
           }
         }
       }
-      // Inline math: single-line $...$ (avoiding currency like "$50 to $100")
+      // Inline math: single-line $...$ (avoiding currency like "$50 to $100" or "$50이며 변수는 $x$")
       if (source[i] === "$" && source[i + 1] !== "$" && source[i - 1] !== "\\" && source[i + 1] && !/\s/.test(source[i + 1])) {
         let end = -1;
         for (let k = i + 1; k < n; k++) {
@@ -792,15 +792,16 @@
           if (source[k] === "$" && source[k - 1] !== "\\") {
             if (!/\s/.test(source[k - 1]) && !/\d/.test(source[k + 1] || "")) {
               end = k;
-              break;
             }
+            // Never jump over another unescaped '$' into a later formula.
+            break;
           }
         }
         if (end > i + 1) {
           const expr = source.slice(i + 1, end);
-          // Skip plain numeric currency pairs like "$50"..."$100" when expr starts with digit + space
-          if (!/^\d[\d,.\s]*(?:원|달러|USD|to|and|~|-)/i.test(expr)) {
-            out += tokenFor(expr, false, source.slice(i, end + 1));
+          const looksCurrency = /^\d[\d,.]*(?:[\uAC00-\uD7AF]|\s+[a-zA-Z\uAC00-\uD7AF]|\s*(?:원|달러|불|USD|KRW|EUR|GBP|JPY|to|and|~)\b)/i.test(expr);
+          if (!looksCurrency) {
+            out += tokenFor(expr, false, source.slice(i, end + 1), true);
             i = end + 1;
             continue;
           }
@@ -829,20 +830,21 @@
         if (match.index > last) frag.append(document.createTextNode(value.slice(last, match.index)));
         const item = blocks[Number(match[1])];
         if (item && window.katex) {
-          const holder = document.createElement(item.display ? "div" : "span");
-          holder.className = item.display ? "math-display" : "math-inline";
           try {
-            holder.innerHTML = window.katex.renderToString(item.expr, {
+            const html = window.katex.renderToString(item.expr, {
               displayMode: item.display,
-              throwOnError: false,
+              throwOnError: !!item.strict,
               strict: false,
               trust: false,
               maxExpand: 1000,
             });
+            const holder = document.createElement(item.display ? "div" : "span");
+            holder.className = item.display ? "math-display" : "math-inline";
+            holder.innerHTML = html;
+            frag.append(holder);
           } catch {
-            holder.textContent = item.raw;
+            frag.append(document.createTextNode(item.raw));
           }
-          frag.append(holder);
         } else if (item) {
           frag.append(document.createTextNode(item.raw));
         }
@@ -891,8 +893,15 @@
     return null;
   }
   function cleanAutolink(link) {
-    const text = link.textContent || "";
+    const text = (link.textContent || "").trim();
     if (!/^(?:https?:\/\/|www\.)/i.test(text)) return;
+    const rawHref = (link.getAttribute("href") || "").trim();
+    // Only trim GFM autolinks whose href mirrors their text; never overwrite explicit Markdown links.
+    const isAutolink = rawHref === text
+      || rawHref === "http://" + text
+      || rawHref === "https://" + text
+      || rawHref === text + "/";
+    if (!isAutolink) return;
     const { clean, tail } = trimUrlTail(text);
     const url = normalizeExternalUrl(clean);
     if (!url) return;
@@ -900,7 +909,7 @@
       link.textContent = clean;
       link.setAttribute("href", url);
       link.after(document.createTextNode(tail));
-    } else if (/^www\./i.test(text) && /^http:\/\//i.test(link.getAttribute("href") || "")) {
+    } else if (/^www\./i.test(text) && /^http:\/\//i.test(rawHref)) {
       link.setAttribute("href", url);
     }
   }
@@ -1084,7 +1093,8 @@
     };
     if (typeof chat.subagents === "boolean") forked.subagents = chat.subagents;
     try {
-      window.GPTProjects?.adoptChat(forked.id);
+      const sourceProject = window.GPTProjects?.projectForChat?.(chat.id) || null;
+      window.GPTProjects?.adoptChat(forked.id, sourceProject);
       const saved = await saveChat(forked);
       Object.assign(forked, saved);
       chats.unshift(forked);
@@ -1516,25 +1526,47 @@
     $("knowledge").disabled = !vaultReady;
     if ($("settings-dialog")?.open) syncSettingsBusyLock();
   }
+  function clearStrayNewline(chatKey) {
+    requestAnimationFrame(() => {
+      if ((activeId || "new") === chatKey && $("prompt").value === "\n") {
+        $("prompt").value = "";
+        drafts.set(chatKey, "");
+        resizeInput();
+      }
+    });
+  }
   async function sendMessage(modeOverride, options = {}) {
-    const question = $("prompt").value.trim();
+    const explicit = typeof options.text === "string";
+    const question = (explicit ? options.text : $("prompt").value).trim();
     const draftKey = activeId || "new";
-    const staged = currentAttachments(draftKey);
+    const staged = explicit ? [] : currentAttachments(draftKey);
     if (staged.some(item => item.uploading)) return;
     const readyAttachments = staged.filter(item => item.id).map(({ id, name, size, mime, kind }) => ({ id, name, size, mime, kind }));
-    if (current()?.archived || !startupReady || (!question && (!readyAttachments.length || isBusy()))) return;
+    if (current()?.archived || !startupReady || (!question && (!readyAttachments.length || isBusy()))) {
+      if (!explicit && !$("prompt").value.trim() && $("prompt").value) {
+        $("prompt").value = "";
+        drafts.set(draftKey, "");
+        resizeInput();
+      }
+      return;
+    }
     if (isBusy()) {
       if (window.GPTPersistent?.activeRunForChat?.(activeId)) {
         const targetChatId = activeId;
-        drafts.set(targetChatId, "");
-        $("prompt").value = "";
-        resizeInput();
+        if (!explicit) {
+          drafts.set(targetChatId, "");
+          $("prompt").value = "";
+          resizeInput();
+          clearStrayNewline(targetChatId);
+        }
         try {
           await window.GPTPersistent.sendLiveMessage(targetChatId, question, { interruptNow: !!options.interruptNow });
           if (activeId === targetChatId) scrollBottom();
         } catch (error) {
-          drafts.set(targetChatId, question);
-          if (activeId === targetChatId) { $("prompt").value = question; resizeInput(); }
+          if (!explicit) {
+            drafts.set(targetChatId, question);
+            if (activeId === targetChatId) { $("prompt").value = question; resizeInput(); }
+          }
           showError(error.message || "메시지를 전달하지 못했습니다.");
         }
       }
@@ -1560,11 +1592,13 @@
     const userMsg = { id: crypto.randomUUID(), role: "user", content: question, status: "complete", note: "" };
     if (readyAttachments.length) userMsg.attachments = readyAttachments;
     chat.messages.push(userMsg);
-    for (const item of staged) if (item.localUrl) URL.revokeObjectURL(item.localUrl);
-    draftAttachments.delete(draftKey);
-    draftAttachments.delete(chat.id);
-    drafts.set(chat.id, "");
-    if (activeId === chat.id) { $("prompt").value = ""; renderComposerAttachments(); resizeInput(); }
+    if (!explicit) {
+      for (const item of staged) if (item.localUrl) URL.revokeObjectURL(item.localUrl);
+      draftAttachments.delete(draftKey);
+      draftAttachments.delete(chat.id);
+      drafts.set(chat.id, "");
+      if (activeId === chat.id) { $("prompt").value = ""; renderComposerAttachments(); resizeInput(); clearStrayNewline(chat.id); }
+    }
     await generate(chat);
   }
   async function generate(chat) {
@@ -1687,9 +1721,7 @@
           if (nextQueued) {
             setTimeout(() => {
               if (activeId === chat.id && !isBusy(chat)) {
-                $("prompt").value = nextQueued;
-                resizeInput();
-                sendMessage();
+                sendMessage(undefined, { text: nextQueued });
               }
             }, 120);
           }

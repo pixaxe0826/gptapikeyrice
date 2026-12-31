@@ -1635,9 +1635,17 @@ class RunManager:
             for extra in getattr(exc,'additional_receipts',[]):
                 self.record_aux(run,extra,purpose+'.continuation')
             receipt=getattr(exc,'receipt',None)
-            if receipt:self.record_aux(run,receipt,purpose)
-            else:self.store.event(run['id'],'usage.unknown',{'purpose':purpose,'note':'공급자 사용량을 받지 못했습니다.'})
-            if allow_steer and not self.cancelled(run['id']):
+            is_steer_interrupt = (
+                allow_steer
+                and not self.cancelled(run['id'])
+                and (self.persistent.has_interrupt(run['id']) or self._has_live_steer_interrupt(run['id']))
+            )
+            is_cancelled = isinstance(exc, Cancelled) or self.cancelled(run['id'])
+            if receipt:
+                self.record_aux(run,receipt,purpose)
+            elif not is_steer_interrupt and not is_cancelled:
+                self.store.event(run['id'],'usage.unknown',{'purpose':purpose,'note':'공급자 사용량을 받지 못했습니다.'})
+            if is_steer_interrupt:
                 if self.persistent.has_interrupt(run['id']):
                     self.persistent.clear_steer_signal(run['id'])
                     raise SteerInterrupt() from None
@@ -1657,6 +1665,11 @@ class RunManager:
         cost = estimate_cost(model, usage)
         if cost is not None:
             event_usage['estimated_usd'] = cost
+        totals = self.store.run_usage_totals(run_id)
+        event_usage['run_total_tokens'] = totals.get('total_tokens', 0)
+        if 'cached_input_tokens' in totals:
+            event_usage['run_cached_input_tokens'] = totals['cached_input_tokens']
+            event_usage['run_cache_measured_input_tokens'] = totals['cache_measured_input_tokens']
         event_usage['run_estimated_usd'] = self.store.run_cost_usd(run_id)
         self.store.event(run_id,'usage',event_usage)
 

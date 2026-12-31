@@ -6,7 +6,7 @@ import time
 from urllib import error, request
 from uuid import uuid4
 
-from config import validate_effort, validate_model
+from config import reasoning_profile, validate_effort, validate_model
 from provider import API_URL, APIError, output_text, read_events, terminal, token_usage
 from runtime_paths import tls_context
 
@@ -73,10 +73,13 @@ class ResponsesTransport:
             if any(t.get('type') in ('function','custom') for t in tools):body['parallel_tool_calls'] = True
         if config['reasoning_effort'] != 'default':
             body['reasoning'] = {'effort':config['reasoning_effort']}
-            if config.get('show_thinking'):
+            if config.get('show_thinking') and config['reasoning_effort'] != 'none':
                 body['reasoning']['summary'] = 'auto'
+        elif config.get('show_thinking') and reasoning_profile(config['model']).get('levels'):
+            body['reasoning'] = {'summary': 'auto'}
         key = self.key_store.load()
         payload = json.dumps(body, ensure_ascii=False).encode('utf-8')
+        summary_fallback_used = False
         headers = {
             'Authorization':'Bearer '+key, 'Content-Type':'application/json',
             'Accept':'text/event-stream', 'User-Agent':'GPTLocalAgent/2.0',
@@ -85,7 +88,8 @@ class ResponsesTransport:
             def redirect_request(self, *args, **kwargs): return None
         opener = request.build_opener(request.ProxyHandler({}), NoRedirect(),request.HTTPSHandler(context=tls_context()))
         max_retries = len(RETRY_BACKOFFS)
-        for attempt in range(max_retries + 1):
+        attempt = 0
+        while True:
             if cancelled():
                 raise Cancelled()
             emitted = [False]
@@ -100,7 +104,22 @@ class ResponsesTransport:
                 except error.HTTPError as exc:
                     status = exc.code
                     retry_after = parse_retry_after(exc.headers)
+                    err_body = ''
+                    if status == 400 and not summary_fallback_used and isinstance(body.get('reasoning'), dict) and 'summary' in body['reasoning']:
+                        try:
+                            err_body = exc.read(4096).decode('utf-8', errors='ignore')
+                        except OSError:
+                            err_body = ''
                     exc.close()
+                    if status == 400 and not summary_fallback_used and isinstance(body.get('reasoning'), dict) and 'summary' in body['reasoning']:
+                        low_body = err_body.lower()
+                        if any(tok in low_body for tok in ('summary', 'verified', 'reasoning')):
+                            summary_fallback_used = True
+                            body['reasoning'].pop('summary', None)
+                            if not body['reasoning']:
+                                body.pop('reasoning', None)
+                            payload = json.dumps(body, ensure_ascii=False).encode('utf-8')
+                            continue
                     note = {400:'모델·추론 수준·도구 또는 문맥 설정을 확인하세요.',401:'API 키 인증에 실패했습니다.',
                             403:'모델 또는 도구 접근 권한이 없습니다.',404:'모델을 사용할 수 없습니다.',429:'API 요청 한도·크레딧을 확인하세요.'}.get(status,'모델 서버에 연결하지 못했습니다.')
                     err = APIError(note, status if status in (400,401,403,404,429) else 502)
@@ -131,14 +150,17 @@ class ResponsesTransport:
                 if not retryable or emitted[0] or has_receipt or attempt >= max_retries:
                     raise
                 delay = retry_delay(attempt, exc)
+                attempt += 1
                 if on_retry:
-                    on_retry(attempt + 1, max_retries, delay, exc)
+                    on_retry(attempt, max_retries, delay, exc)
                 sleep_cancellable(delay, cancelled)
 
 
 def collect_response(upstream, on_delta, cancelled, on_thinking=None):
     text_parts, captured = [], {}
     complete = None
+    saw_thinking_delta = False
+    thinking_parts = 0
     try:
         if 'text/event-stream' in upstream.headers.get('Content-Type',''):
             for raw in read_events(upstream):
@@ -151,12 +173,23 @@ def collect_response(upstream, on_delta, cancelled, on_thinking=None):
                     text_parts.append(value)
                     if sum(map(len,text_parts))>2_000_000: raise APIError('응답 크기 제한을 초과했습니다.',502)
                     if value: on_delta(value)
+                elif kind == 'response.reasoning_summary_part.added' and on_thinking:
+                    if thinking_parts > 0:
+                        on_thinking('\n\n')
+                    thinking_parts += 1
                 elif kind == 'response.reasoning_summary_text.delta' and on_thinking:
                     value = event.get('delta', '')
                     if isinstance(value, str) and value:
+                        saw_thinking_delta = True
                         on_thinking(value)
                 elif kind == 'response.output_item.done':
-                    captured[event.get('output_index',len(captured))] = event.get('item',{})
+                    item = event.get('item', {})
+                    captured[event.get('output_index',len(captured))] = item
+                    if on_thinking and not saw_thinking_delta and isinstance(item, dict) and item.get('type') == 'reasoning':
+                        summaries = [s.get('text', '') for s in (item.get('summary') or [])
+                                     if isinstance(s, dict) and isinstance(s.get('text'), str) and s.get('text')]
+                        if summaries:
+                            on_thinking('\n\n'.join(summaries))
                 elif kind in ('response.completed','response.incomplete'):
                     complete=event.get('response',{}); break
                 elif kind in ('error','response.failed'):

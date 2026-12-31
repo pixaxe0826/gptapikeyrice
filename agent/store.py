@@ -258,6 +258,17 @@ class RunStore:
                 total += cost
         return round(total, 6)
 
+    def run_usage_totals(self, run_id):
+        """Return authoritative cumulative token & cache totals for a single run."""
+        with self.connect() as db:
+            receipts = [json.loads(row[0]) for row in db.execute('SELECT usage FROM receipts WHERE run_id=?', (run_id,))]
+        totals = {key: sum(row.get(key, 0) for row in receipts) for key in TOKEN_FIELDS}
+        observed = [(row.get('input_tokens', 0), *cache_counts(row)) for row in receipts]
+        if any(read is not None for _, read, _ in observed):
+            totals['cached_input_tokens'] = sum(read or 0 for _, read, _ in observed)
+            totals['cache_measured_input_tokens'] = sum(total for total, read, _ in observed if read is not None)
+        return totals
+
     def public(self, run_id):
         value = self.get(run_id)
         result = {k:value[k] for k in ('id','chat_id','answer_id','project_id','status','content','note','step','created_at','updated_at','cancel_requested')}

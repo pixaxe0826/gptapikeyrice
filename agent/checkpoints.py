@@ -22,7 +22,18 @@ class Checkpoints:
                 run_id TEXT PRIMARY KEY, restored_at TEXT NOT NULL)''')
 
     def listing(self, chat_id):
-        self.router.manager.server.vault.get(chat_id)
+        from uuid import UUID
+        from knowledge import VaultError
+        try:
+            chat_id = str(UUID(str(chat_id)))
+        except (ValueError, TypeError, AttributeError):
+            raise APIError('대화 ID를 확인하세요.') from None
+        try:
+            self.router.manager.server.vault.get(chat_id)
+        except (APIError, VaultError) as exc:
+            if getattr(exc, 'status', 500) == 404:
+                return []
+            raise
         with self.store.connect() as db:
             rows = db.execute('''SELECT r.id AS run_id, r.answer_id, r.created_at, r.status,
                 COUNT(DISTINCT f.path) AS file_count, u.restored_at
