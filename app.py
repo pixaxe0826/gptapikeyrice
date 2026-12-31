@@ -617,9 +617,14 @@ class Handler(BaseHTTPRequestHandler):
                             model = record.chat["model"]
                             effort = record.chat["reasoning_effort"]
                             record.answer.update(model=model, reasoning_effort=effort)
+                        from agent.annotations import format_annotations_for_model
+                        def _legacy_msg(m):
+                            text = format_annotations_for_model(m["content"], m.get("annotations")) if m["role"] == "user" and m.get("annotations") else m["content"]
+                            if m["role"] == "user" and m.get("attachments"):
+                                return self.server.agent.router.attachments.build_model_message(m["role"], text, m.get("attachments"), multimodal=False)
+                            return {"role": m["role"], "content": text}
                         messages = validate_messages([
-                            self.server.agent.router.attachments.build_model_message(m["role"], m["content"], m.get("attachments"), multimodal=False)
-                            if m["role"] == "user" and m.get("attachments") else {"role": m["role"], "content": m["content"]}
+                            _legacy_msg(m)
                             for m in record.chat["messages"][:-1]
                             if m["role"] == "user" or m["status"] == "complete"])
                         if type(body.get("use_knowledge", True)) is not bool:

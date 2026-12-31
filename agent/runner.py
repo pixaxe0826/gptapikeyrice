@@ -59,7 +59,11 @@ HEADLESS = object()
 
 def _message_hash(m):
     att_sig = json.dumps([a.get('id') for a in m.get('attachments', [])]) if m.get('attachments') else ''
-    return hashlib.sha256((m['role'] + '\n' + m['content'] + '\n' + att_sig).encode()).hexdigest()
+    ann_sig = json.dumps(
+        [[a.get('id'), a.get('kind'), a.get('message_id'), a.get('quote'), a.get('comment')] for a in m.get('annotations', [])],
+        ensure_ascii=False,
+    ) if m.get('annotations') else ''
+    return hashlib.sha256((m['role'] + '\n' + m['content'] + '\n' + att_sig + '\n' + ann_sig).encode()).hexdigest()
 
 
 class EmptyRouter:
@@ -170,13 +174,18 @@ class RunManager:
             mode = body.get('mode', chat.get('run_mode', 'act'))
             if mode not in ('plan', 'act'):
                 raise APIError('계획 또는 실행 모드를 선택하세요.')
+            from .annotations import format_annotations_for_model, summarize_annotations_prompt
             def build_msg(m):
+                text = format_annotations_for_model(m['content'], m.get('annotations')) if m['role'] == 'user' and m.get('annotations') else m['content']
                 if m['role'] == 'user' and m.get('attachments') and hasattr(self.router, 'attachments'):
-                    return self.router.attachments.build_model_message(m['role'], m['content'], m.get('attachments'))
-                return {'role': m['role'], 'content': m['content']}
+                    return self.router.attachments.build_model_message(m['role'], text, m.get('attachments'))
+                return {'role': m['role'], 'content': text}
             history=[build_msg(m) for m in visible]
             last_msg = visible[-1]
             prompt_text = last_msg['content']
+            if last_msg.get('annotations'):
+                ann_summary = summarize_annotations_prompt(last_msg['annotations'])
+                prompt_text = (prompt_text.strip() + '\n' + ann_summary).strip() if prompt_text.strip() else ann_summary
             if not prompt_text.strip() and last_msg.get('attachments'):
                 att_names = ', '.join(a['name'] for a in last_msg['attachments'][:5])
                 prompt_text = f'첨부 파일({att_names})을 확인해 주세요.'

@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="/static/settings.css">
   <link rel="stylesheet" href="/static/persistent.css">
   <link rel="stylesheet" href="/static/linked-folder.css">
+  <link rel="stylesheet" href="/static/annotations.css">
   <script src="/static/vendor/marked.js" defer></script>
   <script src="/static/vendor/purify.min.js" defer></script>
   <script src="/static/vendor/highlight.min.js" defer></script>
@@ -49,6 +50,7 @@
   <script src="/static/linked-folder.js" defer></script>
   <script src="/static/agent-progress.js" defer></script>
   <script src="/static/projects.js" defer></script>
+  <script src="/static/annotations.js" defer></script>
   <script src="/static/app.js" defer></script>
   <script src="/static/chat-actions.js" defer></script>
 </head>
@@ -95,6 +97,7 @@
         <button id="jump-bottom" class="jump-bottom" title="최신 응답으로" aria-label="최신 응답으로" hidden>↓</button>
         <div id="error-banner" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" aria-label="오류 알림 닫기">×</button></div>
         <form id="composer" class="composer">
+          <div id="composer-annotations" class="composer-annotations" aria-label="답글 및 주석" hidden></div>
           <div id="composer-attachments" class="composer-attachments" aria-label="첨부된 파일" hidden></div>
           <label class="sr-only" for="prompt">메시지</label>
           <textarea id="prompt" rows="1" maxlength="900000" placeholder="메시지 또는 코드" title="Enter 전송 · Shift+Enter 줄바꿈" spellcheck="false"></textarea>

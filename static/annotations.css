@@ -1,0 +1,507 @@
+/* Reply & Inline Annotation UI (Codex / Claude inspired, neutral dark & light modes) */
+:root {
+  --ann-mark-bg: rgba(245, 185, 66, 0.22);
+  --ann-mark-bg-hover: rgba(245, 185, 66, 0.34);
+  --ann-mark-border: rgba(245, 185, 66, 0.78);
+  --ann-sent-bg: rgba(255, 255, 255, 0.08);
+  --ann-sent-bg-hover: rgba(255, 255, 255, 0.14);
+  --ann-sent-border: rgba(255, 255, 255, 0.38);
+}
+
+:root[data-theme="light"] {
+  --ann-mark-bg: rgba(217, 138, 0, 0.17);
+  --ann-mark-bg-hover: rgba(217, 138, 0, 0.28);
+  --ann-mark-border: rgba(186, 112, 0, 0.72);
+  --ann-sent-bg: rgba(0, 0, 0, 0.06);
+  --ann-sent-bg-hover: rgba(0, 0, 0, 0.11);
+  --ann-sent-border: rgba(0, 0, 0, 0.34);
+}
+
+/* Floating text-selection toolbar */
+.ann-selection-bar {
+  position: fixed;
+  z-index: 65;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--dialog-bg);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+  user-select: none;
+  animation: ann-pop-in 0.12s ease-out;
+}
+
+.ann-selection-bar[hidden] { display: none; }
+
+.ann-selection-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ann-selection-btn:hover {
+  background: var(--hover);
+}
+
+.ann-selection-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  margin: 0 1px;
+}
+
+/* Inline annotation composer / viewer popover */
+.ann-popover {
+  position: fixed;
+  z-index: 70;
+  width: min(390px, calc(100vw - 24px));
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: var(--dialog-bg);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  animation: ann-pop-in 0.14s ease-out;
+}
+
+.ann-popover[hidden] { display: none; }
+
+.ann-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ann-popover-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ann-popover-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ann-popover-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.ann-popover-quote {
+  margin: 0;
+  padding: 6px 9px;
+  border-left: 2.5px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ann-popover-input {
+  width: 100%;
+  min-height: 64px;
+  max-height: 180px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.ann-popover-input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.ann-popover-body {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.ann-popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ann-popover-hint {
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.ann-popover-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ann-btn {
+  padding: 6px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.ann-btn:hover {
+  background: var(--hover);
+}
+
+.ann-btn.is-primary {
+  border: 0;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.ann-btn.is-primary:hover {
+  background: var(--accent-hover);
+}
+
+.ann-btn.is-danger {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: transparent;
+}
+
+.ann-btn.is-danger:hover {
+  background: var(--danger-bg);
+}
+
+/* Inline highlights inside assistant messages */
+mark.ann-mark {
+  background: var(--ann-mark-bg);
+  color: inherit;
+  border-radius: 3px;
+  padding: 1px 0;
+  border-bottom: 1.5px solid var(--ann-mark-border);
+  cursor: pointer;
+  transition: background 0.14s;
+}
+
+mark.ann-mark:hover {
+  background: var(--ann-mark-bg-hover);
+}
+
+mark.ann-mark.is-sent {
+  background: var(--ann-sent-bg);
+  border-bottom: 1.5px dotted var(--ann-sent-border);
+}
+
+mark.ann-mark.is-sent:hover {
+  background: var(--ann-sent-bg-hover);
+}
+
+.ann-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: 0.12em;
+  margin-left: 3px;
+  padding: 0 5px;
+  min-width: 18px;
+  height: 17px;
+  border-radius: 999px;
+  border: 1px solid var(--ann-mark-border);
+  background: var(--dialog-bg);
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ann-badge:hover {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+.ann-badge.is-sent {
+  border-color: var(--ann-sent-border);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.ann-badge.is-sent:hover {
+  background: var(--hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+/* Composer Reply & Annotation Tray (above #prompt) */
+.composer-annotations {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.composer-annotations[hidden] { display: none; }
+
+.composer-ann-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.composer-ann-head strong {
+  font-weight: 650;
+  color: var(--text);
+}
+
+.composer-ann-clear {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.composer-ann-clear:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.composer-ann-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.composer-ann-pill {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.composer-ann-pill.is-comment {
+  border-color: var(--ann-mark-border);
+  background: var(--ann-mark-bg);
+}
+
+.composer-ann-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+}
+
+.composer-ann-quote {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-ann-body:hover .composer-ann-quote {
+  color: var(--text);
+}
+
+.composer-ann-comment {
+  font-size: 12.5px;
+  color: var(--text);
+  font-weight: 500;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.composer-ann-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.composer-ann-actions button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.composer-ann-actions button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* Sent reply & annotation cards inside user message bubbles */
+.message-annotations {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(560px, 86%);
+  max-width: 86%;
+  margin-bottom: 6px;
+}
+
+.message-ann-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--border-strong);
+  text-align: left;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.message-ann-card.is-comment {
+  border-left-color: var(--ann-mark-border);
+}
+
+.message-ann-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.message-ann-tag {
+  font-weight: 650;
+  color: var(--text);
+}
+
+.message-ann-jump {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.message-ann-jump:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.message-ann-quote {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.message-ann-comment {
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Jump-to-source flash highlight */
+.ann-flash {
+  animation: ann-flash-ring 1.3s ease-out;
+}
+
+@keyframes ann-pop-in {
+  from { opacity: 0; transform: translateY(3px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes ann-flash-ring {
+  0% { box-shadow: 0 0 0 2px var(--accent); background: var(--ann-mark-bg-hover); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}

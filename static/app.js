@@ -228,7 +228,8 @@
     const visibleChats=query
       ? scopedChats.filter(chat=>
           (chat.title||"").toLowerCase().includes(query)
-          || (chat.messages||[]).some(m=>(m.content||"").toLowerCase().includes(query)))
+          || (chat.messages||[]).some(m=>(m.content||"").toLowerCase().includes(query)
+              || (m.annotations||[]).some(a=>(a.quote||"").toLowerCase().includes(query)||(a.comment||"").toLowerCase().includes(query))))
       : scopedChats;
     $("chat-count").textContent = query ? `${visibleChats.length}/${scopedChats.length}` : String(visibleChats.length);
     $("chat-list").replaceChildren();
@@ -273,6 +274,7 @@
       if(!await confirmAction('대화 삭제','“'+data.chat.title+'”을 삭제할까요? Markdown 원본은 로컬 휴지통에 보관됩니다.'))return;
       await api('/api/chats/archive',{chats:[{id:chatId,revision:data.chat.revision}]});
       chats=chats.filter(c=>c.id!==chatId);drafts.delete(chatId);unread.delete(chatId);chatErrors.delete(chatId);
+      window.GPTAnnotations?.clearDraft(chatId);
       if(activeId===chatId)activeId=null;
       persist();renderConversation();window.dispatchEvent(new CustomEvent('gpt-chat-deleted',{detail:{chat_id:chatId}}));
     }catch(error){showError(error.message);}
@@ -1083,11 +1085,25 @@
   async function forkChatAt(chat, messageId) {
     const idx = chat.messages.findIndex(m => m.id === messageId);
     if (idx < 0) return;
-    const sliced = chat.messages.slice(0, idx + 1).map(m => ({
-      ...structuredClone(m),
-      id: crypto.randomUUID(),
-      status: m.role === "user" ? "complete" : (m.status === "pending" ? "interrupted" : m.status),
-    }));
+    const idMap = new Map();
+    const sliced = chat.messages.slice(0, idx + 1).map(m => {
+      const nextId = crypto.randomUUID();
+      idMap.set(m.id, nextId);
+      return {
+        ...structuredClone(m),
+        id: nextId,
+        status: m.role === "user" ? "complete" : (m.status === "pending" ? "interrupted" : m.status),
+      };
+    });
+    for (const m of sliced) {
+      if (m.annotations?.length) {
+        m.annotations = m.annotations.map(a => ({
+          ...a,
+          id: crypto.randomUUID(),
+          message_id: idMap.get(a.message_id) || a.message_id,
+        }));
+      }
+    }
     const baseTitle = (chat.title || "새 대화").replace(/\s*\(분기\)$/, "").slice(0, 48);
     const forked = {
       id: crypto.randomUUID(),
@@ -1127,12 +1143,12 @@
     bar.className = "message-edit-actions";
     const cancelBtn = actionButton("취소", () => {
       box.remove();
-      content.hidden = !message.content && !!message.attachments?.length;
+      content.hidden = !message.content && (!!message.attachments?.length || !!message.annotations?.length);
       actions.hidden = false;
     });
     const runBtn = actionButton("저장 후 다시 실행", async () => {
       const nextText = ta.value.trim();
-      if (!nextText && !message.attachments?.length) return;
+      if (!nextText && !message.attachments?.length && !message.annotations?.length) return;
       runBtn.disabled = true;
       cancelBtn.disabled = true;
       preparations.add(chat.id); updateControls(); renderSidebar();
@@ -1180,10 +1196,19 @@
     const actions = document.createElement("div");
     actions.className = "message-actions";
     const copyButton = actionButton("복사", button => copy(
-      message.role === "assistant" ? window.GPTEvidenceDisplay.copy(message.content) : message.content, button,
+      message.role === "assistant"
+        ? window.GPTEvidenceDisplay.copy(message.content)
+        : (message.content || window.GPTAnnotations?.formatForLiveText?.("", message.annotations) || ""),
+      button,
     ));
     copyButton.title = message.role === "assistant" ? "Markdown 복사" : "메시지 복사";
     actions.append(copyButton);
+    if (message.role === "assistant" && !chat.archived && message.status !== "pending") {
+      const replyBtn = actionButton("답글", () => window.GPTAnnotations?.replyToMessage?.(message));
+      replyBtn.className = "message-reply-btn";
+      replyBtn.title = "이 답변을 인용해 답글 달기 (텍스트를 드래그해 부분 답글·주석도 가능)";
+      actions.append(replyBtn);
+    }
     if (message.role === "user" && !chat.archived) {
       const editBtn = actionButton("수정", () => openInlineEdit(article, message, chat));
       editBtn.className = "message-edit-btn";
@@ -1239,8 +1264,12 @@
       }
     }
     const content = article.querySelector(".message-content");
+    article.querySelector(".message-annotations")?.remove();
     article.querySelector(".message-attachments")?.remove();
     if (message.role === "user") {
+      if (message.annotations?.length && window.GPTAnnotations) {
+        content.before(window.GPTAnnotations.renderSentCards(message.annotations));
+      }
       if (message.attachments?.length) {
         const list = document.createElement("div");
         list.className = "message-attachments";
@@ -1248,7 +1277,7 @@
         content.before(list);
       }
       renderPlainTextWithLinks(content, message.content || "");
-      content.hidden = !message.content && !!message.attachments?.length;
+      content.hidden = !message.content && (!!message.attachments?.length || !!message.annotations?.length);
     } else if (!message.content && message.status === "pending") {
       const dots = document.createElement("div"); dots.className = "thinking";
       dots.setAttribute("aria-label", "답변 생성 중");
@@ -1279,6 +1308,7 @@
   function renderConversation() {
     window.GPTAgent?.selectChat(activeId);
     const chat = current();
+    window.GPTAnnotations?.setActiveChat(activeId, chat);
     $("prompt").value = drafts.get(activeId || "new") || "";
     $("error-banner").hidden = !chatErrors.has(activeId);
     if (chatErrors.has(activeId)) $("error-text").textContent = chatErrors.get(activeId);
@@ -1503,7 +1533,8 @@
     const canLiveChat = !!livePersistent && !archived && startupReady;
     const staged = currentAttachments();
     const hasUploading = staged.some(item => item.uploading);
-    const hasInput = !!$("prompt").value.trim() || (!busy && staged.some(item => !item.uploading && item.id));
+    const hasActionableAnn = !!window.GPTAnnotations?.hasActionableDraft?.(activeId);
+    const hasInput = !!$("prompt").value.trim() || hasActionableAnn || (!busy && staged.some(item => !item.uploading && item.id));
     $("send").disabled = (busy && !canLiveChat) || archived || !startupReady || hasUploading || !hasInput;
     $("prompt").readOnly=archived;
     $("prompt").placeholder = canLiveChat
@@ -1547,12 +1578,17 @@
   }
   async function sendMessage(modeOverride, options = {}) {
     const explicit = typeof options.text === "string";
+    const explicitAnns = Array.isArray(options.annotations);
     const question = (explicit ? options.text : $("prompt").value).trim();
     const draftKey = activeId || "new";
     const staged = explicit ? [] : currentAttachments(draftKey);
     if (staged.some(item => item.uploading)) return;
     const readyAttachments = staged.filter(item => item.id).map(({ id, name, size, mime, kind }) => ({ id, name, size, mime, kind }));
-    if (current()?.archived || !startupReady || (!question && (!readyAttachments.length || isBusy()))) {
+    const readyAnnotations = explicitAnns
+      ? options.annotations
+      : (explicit ? [] : (window.GPTAnnotations?.getDraft?.(draftKey) || []));
+    const hasActionableAnn = readyAnnotations.some(a => a.kind === "comment" && !!(a.comment || "").trim());
+    if (current()?.archived || !startupReady || (!question && !hasActionableAnn && (!readyAttachments.length || isBusy()))) {
       if (!explicit && !$("prompt").value.trim() && $("prompt").value) {
         $("prompt").value = "";
         drafts.set(draftKey, "");
@@ -1563,20 +1599,25 @@
     if (isBusy()) {
       if (window.GPTPersistent?.activeRunForChat?.(activeId)) {
         const targetChatId = activeId;
+        const livePayload = readyAnnotations.length && window.GPTAnnotations
+          ? window.GPTAnnotations.formatForLiveText(question, readyAnnotations)
+          : question;
         if (!explicit) {
           drafts.set(targetChatId, "");
           $("prompt").value = "";
           resizeInput();
           clearStrayNewline(targetChatId);
         }
+        if (!explicitAnns && readyAnnotations.length) window.GPTAnnotations?.consumeDraft(targetChatId);
         try {
-          await window.GPTPersistent.sendLiveMessage(targetChatId, question, { interruptNow: !!options.interruptNow });
+          await window.GPTPersistent.sendLiveMessage(targetChatId, livePayload, { interruptNow: !!options.interruptNow });
           if (activeId === targetChatId) scrollBottom();
         } catch (error) {
           if (!explicit) {
             drafts.set(targetChatId, question);
             if (activeId === targetChatId) { $("prompt").value = question; resizeInput(); }
           }
+          if (!explicitAnns && readyAnnotations.length) window.GPTAnnotations?.restoreDraft(targetChatId, readyAnnotations);
           showError(error.message || "메시지를 전달하지 못했습니다.");
         }
       }
@@ -1587,7 +1628,8 @@
     if(isBusy()||!vaultReady)return;
     let chat = current();
     if (!chat) {
-      const titleBase = question ? question.replace(/\s+/g, " ") : (readyAttachments[0]?.name || "첨부 파일");
+      const firstAnnText = readyAnnotations[0]?.comment || readyAnnotations[0]?.quote || "";
+      const titleBase = question ? question.replace(/\s+/g, " ") : (firstAnnText ? firstAnnText.replace(/\s+/g, " ") : (readyAttachments[0]?.name || "첨부 파일"));
       chat = { id: crypto.randomUUID(), title: titleBase.slice(0, 38), messages: [], revision:0, shared:true, concepts:[], model:defaultModel, reasoning_effort:reasoningByModel[defaultModel] || "default", run_mode:draftRunMode };
       if (draftSubagents !== null) chat.subagents = draftSubagents;
       draftSubagents = null;
@@ -1601,7 +1643,12 @@
     if (modeOverride === "act") chat.run_mode = modeOverride;
     const userMsg = { id: crypto.randomUUID(), role: "user", content: question, status: "complete", note: "" };
     if (readyAttachments.length) userMsg.attachments = readyAttachments;
+    if (readyAnnotations.length) userMsg.annotations = readyAnnotations;
     chat.messages.push(userMsg);
+    if (!explicitAnns && readyAnnotations.length) {
+      window.GPTAnnotations?.consumeDraft(draftKey);
+      if (chat.id !== draftKey) window.GPTAnnotations?.consumeDraft(chat.id);
+    }
     if (!explicit) {
       for (const item of staged) if (item.localUrl) URL.revokeObjectURL(item.localUrl);
       draftAttachments.delete(draftKey);
@@ -1982,10 +2029,16 @@
     }
     if (event.key === "Tab") {
       const input = $("prompt");
-      if (!event.shiftKey && isBusy() && window.GPTPersistent?.activeRunForChat?.(activeId) && input.value.trim()) {
+      const queuedAnns = window.GPTAnnotations?.getDraft?.(activeId) || [];
+      const hasActionable = queuedAnns.some(a => a.kind === "comment" && !!(a.comment || "").trim());
+      if (!event.shiftKey && isBusy() && window.GPTPersistent?.activeRunForChat?.(activeId) && (input.value.trim() || hasActionable)) {
         event.preventDefault();
-        const text = input.value.trim();
-        window.GPTPersistent.enqueueFollowUp(activeId, text);
+        const rawText = input.value.trim();
+        const payloadText = queuedAnns.length && window.GPTAnnotations
+          ? window.GPTAnnotations.formatForLiveText(rawText, queuedAnns)
+          : rawText;
+        if (queuedAnns.length) window.GPTAnnotations?.consumeDraft(activeId);
+        window.GPTPersistent.enqueueFollowUp(activeId, payloadText);
         drafts.set(activeId, "");
         input.value = "";
         resizeInput();
@@ -2196,6 +2249,10 @@
   }));
   window.addEventListener("beforeunload", persist);
   window.addEventListener("resize", syncSidebar);
+  window.GPTAnnotations?.configure({
+    onChange: updateControls,
+    onQuickSend: (directItems) => sendMessage(undefined, directItems ? { annotations: directItems, text: "" } : {}),
+  });
   initFontSizeControls(); syncSidebar(); loadState(); renderConversation(); resizeInput();
   Promise.all([loadVault(), status(), window.GPTProjects?.ready]).then(async ([, settingsReady, projectsReady]) => {
     startupReady = vaultReady && settingsReady && projectsReady !== false;

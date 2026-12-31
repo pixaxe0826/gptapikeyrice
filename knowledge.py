@@ -175,11 +175,17 @@ def checked_chat(value, *, incoming=False):
                 "mime": att_mime,
                 "kind": att_kind,
             })
+        clean_annotations = []
+        if role == "user" and item.get("annotations"):
+            from agent.annotations import validate_annotations
+            clean_annotations = validate_annotations(item.get("annotations"), error_cls=VaultError)
         msg_obj = {"id": mid, "role": role, "content": content,
                    "status": status, "note": note, "sources": clean_sources,
                    "model": model, "provider": provider_for(model), "usage": usage, "reasoning_effort": effort}
         if clean_attachments:
             msg_obj["attachments"] = clean_attachments
+        if clean_annotations:
+            msg_obj["annotations"] = clean_annotations
         chat["messages"].append(msg_obj)
         if role == 'assistant' and item.get('run_mode') == 'plan':
             chat['messages'][-1]['run_mode'] = 'plan'
@@ -204,6 +210,11 @@ def render_chat(chat):
     output = [comment("chat-v3" if chat.get('history') else "chat-v2", metadata), intro]
     for message in chat["messages"]:
         source_note = ""
+        if message.get("annotations"):
+            source_note += "\n\n답글·주석:\n" + "".join(
+                f"- [{('주석' if ann.get('kind') == 'comment' else '답글')}] \"{ann['quote'][:80].replace(chr(10), ' ')}\""
+                + (f" → {ann['comment'][:160].replace(chr(10), ' ')}\n" if ann.get('comment') else "\n")
+                for ann in message["annotations"])
         if message.get("attachments"):
             source_note += "\n\n첨부 파일:\n" + "".join(
                 f"- {att['name']} ({att['size']:,} bytes)\n"
